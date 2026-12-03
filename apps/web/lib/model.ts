@@ -127,9 +127,13 @@ export type TierChart = {
   previewMeta?: string;
 };
 // What an account knows about itself beyond its header facts, shown at the top of its overview: what the
-// company does, when a lookup returned it, then a few labelled lines. A line can name a person, and can
-// lead somewhere. It repeats nothing the header already says.
-export type Brief = { headline?: string; rows: { label: string; text: string; person?: string; href?: string }[] };
+// company does, when a lookup returned it, then a few labelled lines. It repeats nothing the header already
+// says. A line is a few short facts, never a paragraph: each part is a value, shown as a pill when it is a
+// label such as a buying role, with a count or a state beside it. A line can name a person, say in a few
+// words where its facts come from (`note`), and lead to the page that holds the detail (`href`, `more`).
+// Anything written at length, such as why a person was suggested, stays with the record it belongs to.
+export type BriefPart = { text: string; pill?: string; quiet?: string };
+export type Brief = { headline?: string; rows: { label: string; person?: string; parts: BriefPart[]; note?: string; href?: string; more?: string }[] };
 const allScopes: [string, string][] = [
   ['signals', 'Signals'],
   ['people', 'People'],

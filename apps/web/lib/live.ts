@@ -489,20 +489,23 @@ export const seniorityRank = (level?: string) => {
 };
 // The buying group's contact fields by how each lookup ended. `notLookedUp` covers a field no run has tried
 // and one a run left for lack of allowance. Both are retried by a refresh.
-export function contactOutcomes(account: LiveAccount) {
-  const count = { found: 0, missing: 0, failed: 0, notLookedUp: 0, pending: 0, phonesNotLookedUp: 0 };
-  for (const person of buyingGroup(account))
-    for (const name of ['email', 'phone'] as const) {
+// Work emails and phones are counted apart, since they are different lookups with different outcomes.
+export type FieldOutcome = { total: number; found: number; missing: number; failed: number; notLookedUp: number; pending: number };
+export function contactOutcomes(account: LiveAccount): { email: FieldOutcome; phone: FieldOutcome } {
+  const people = buyingGroup(account);
+  const of = (name: 'email' | 'phone'): FieldOutcome => {
+    const count = { total: people.length, found: 0, missing: 0, failed: 0, notLookedUp: 0, pending: 0 };
+    for (const person of people) {
       const state = fieldState(account, person[name]);
       if (state === 'found' && person[name].value) count.found++;
       else if (state === 'pending') count.pending++;
       else if (state === 'error') count.failed++;
-      else if (state === 'skipped') {
-        count.notLookedUp++;
-        if (name === 'phone') count.phonesNotLookedUp++;
-      } else count.missing++;
+      else if (state === 'skipped') count.notLookedUp++;
+      else count.missing++;
     }
-  return { total: buyingGroup(account).length * 2, ...count };
+    return count;
+  };
+  return { email: of('email'), phone: of('phone') };
 }
 export function titleGroups(people: LivePerson[]) {
   const labels = [...titleBands.map(([, label]) => label), 'Individual contributor titles'];

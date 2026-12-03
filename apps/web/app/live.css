@@ -325,15 +325,25 @@
 }
 
 /* ---------------------------------------------------------------- Account summary
-   The overview of a researched account opens on the approved summary block. Its lines can run long, and it
-   may have no headline above them. */
-.brief-text {
+   The overview of a researched account opens on the approved summary block. Each line is a few short
+   facts set side by side, which wrap as whole facts on a narrow screen, with the way to the detail at the
+   end of the line. The block may have no headline above its lines. */
+.brief-parts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 20px;
   flex: 1;
   min-width: 0;
 }
-a.brief-text:hover {
-  text-decoration: underline 1px;
-  text-underline-position: from-font;
+.brief-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.brief-row > .chip-link {
+  flex: none;
 }
 .brief-rows:first-child {
   margin-top: 0;
