@@ -1,0 +1,649 @@
+/* ---------------------------------------------------------------- Detail pages
+   The account's tabs and a person's own page, brought to the approved desktop overview: the same titled
+   sections and white cards, the same rows and hover tools, and one record inspector everywhere.
+   Loaded after desktop.css. Shared pieces come first. Everything that reshapes a page sits inside the
+   721px query, so a phone keeps the layout it already had. */
+
+/* ---------------------------------------------------------------- Record inspector
+   Every record opens in the overview's sheet. These are the pieces the tabs add to it. */
+/* The page's entrance stagger is for its blocks. The inspector slides in at once. */
+.body.enter > #sheet {
+  animation: drawer-in 0.16s ease-out;
+  animation-delay: 0s;
+}
+.sheet-state {
+  align-self: center;
+  padding-left: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.sheet-prose {
+  line-height: 20px;
+  color: var(--ink-body);
+}
+.sheet .steps li {
+  color: var(--ink-body);
+}
+.sheet-fields .with-icon .portrait {
+  margin-block: -1px;
+}
+/* A reaction or a capability is read in full, so it is not cut to three lines. */
+.post-text.full {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+  white-space: pre-line;
+}
+.rel > a.link {
+  align-self: flex-start;
+}
+/* The draft's recipient, with its verified status at the end of the row. It drops under a long address. */
+.sheet-to {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.draft-letter {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--card-edge);
+  border-radius: 12px;
+  background: #fff;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- Lists */
+.toolbar-note {
+  color: var(--muted);
+}
+.toolbar-end {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+}
+.back {
+  align-self: flex-start;
+}
+.back + .panel {
+  margin-top: -14px;
+}
+/* A band that names a group of rows inside one card. */
+.surface .group {
+  padding: 7px 16px;
+  border-top: 1px solid var(--line);
+  background: #fafafa;
+  font: 500 12px/16px var(--sans);
+  color: var(--muted);
+}
+.surface .group + .rows {
+  border-top: 1px solid var(--line);
+}
+
+/* Agentic tools: each category is a titled section, and each tool a row with its source. */
+.tool-row {
+  align-items: flex-start;
+  gap: 16px;
+  padding: 12px 16px;
+}
+.tool-row .c-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tool-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tool-row .sub {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.c-cite {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  max-width: 46%;
+  flex: none;
+  line-height: 18px;
+  text-align: right;
+}
+.c-cite time {
+  font-size: 12px;
+  color: var(--muted);
+}
+/* The overview lists each confirmed tool on one line: the tool, what was seen, and how firmly. */
+.tool-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 12px 16px;
+}
+.c-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tool-line .c-main {
+  grid-area: 2 / 1 / auto / -1;
+  color: var(--ink-3);
+}
+.c-use {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.panel-meta .category-signals {
+  gap: 4px 14px;
+}
+.panel-meta .category-signals span {
+  color: inherit;
+}
+.surface > .category-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+.surface > .category-note:first-child {
+  border-top: 0;
+}
+
+/* Contact on a person's page: the label, then the value with its status under it. A full work address and
+   the word beside it do not fit one line of the side column, so the status always takes the second. */
+.kv.contact > li {
+  align-items: flex-start;
+}
+.kv.contact .value {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+/* A person's page opens on their context, as the overview opens on its summary. */
+.brief-headline.person-lead {
+  font: 15px/22px var(--sans);
+  letter-spacing: 0;
+  text-wrap: pretty;
+}
+
+/* ---------------------------------------------------------------- Org chart, Posts and Activity */
+/* The snapshot date in the header leads to the research runs behind it. */
+a.snapshot {
+  transition: color 0.14s;
+}
+a.snapshot:hover {
+  color: var(--ink);
+  text-decoration: underline 1px;
+  text-underline-position: from-font;
+}
+
+/* Org chart: the toolbar and panels move as one block, so the block can make room for the inspector.
+   The open person scrolls into view clear of the sticky bar. */
+.org-page {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+}
+.org-page .node {
+  scroll-margin: calc(var(--bar-height, 52px) + 24px) 0 24px;
+}
+.c-team {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-3);
+}
+
+/* Posts: the byline names the author's role. The author list beside the posts narrows them in place. */
+.post .byline .pill {
+  height: 18px;
+}
+.profile-row .sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#post-results {
+  transition: opacity 0.2s;
+}
+html[data-searching] #post-results {
+  opacity: 0.5;
+  transition-delay: 0.15s;
+}
+
+/* Activity: a run names what it produced under its title. Enrichment shows coverage, then the lookups still
+   running under their own band. */
+.run-row .sub {
+  font-weight: 400;
+}
+.kv .bar {
+  width: 56px;
+  flex: none;
+}
+.panel-meta .status {
+  font-size: inherit;
+  color: inherit;
+}
+
+/* An author nobody would find posts for under the current channel and search steps back. */
+.profile-row.empty .name {
+  font-weight: 400;
+  color: var(--muted);
+}
+/* The search and, where the author list has no room, the author menu share one row. */
+.post-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pick {
+  position: relative;
+  display: none;
+  min-width: 0;
+  color: var(--muted);
+}
+.pick select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 32px;
+  max-width: 200px;
+  margin: 0;
+  padding: 0 30px 0 12px;
+  border: 1px solid var(--hair);
+  border-radius: 999px;
+  background: #fff;
+  font: 13px/16px var(--sans);
+  color: var(--ink);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.pick.on select {
+  border-color: var(--ink);
+  font-weight: 500;
+}
+.pick select:focus-visible {
+  outline: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px #317cff26;
+}
+.pick .icon {
+  position: absolute;
+  top: 50%;
+  right: 11px;
+  margin-top: -6px;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+/* Under the two-column layout the author list would sit below the posts it narrows, so the author menu in the
+   toolbar stands in for it. The menu carries the way back to everyone, so the list's header drops its own. */
+@media (max-width: 1099px) {
+  .side.facet,
+  .facet-clear {
+    display: none;
+  }
+  .pick {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+@media (max-width: 1023px) {
+  .person-row .c-team {
+    grid-column: 2 / -1;
+  }
+}
+
+@media (max-width: 720px) {
+  .chips + .toolbar-note,
+  .post-tools {
+    margin-top: 12px;
+  }
+  /* One 36px row on a phone: the author menu at its own width, the search in what is left. 16px type keeps
+     iOS from zooming the page when either is focused. */
+  .post-tools .search {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    margin-top: 0;
+  }
+  .pick select {
+    height: 36px;
+    max-width: 172px;
+    font-size: 16px;
+  }
+  .surface .kv + .group {
+    padding-inline: 14px;
+  }
+  .toolbar-end {
+    flex-wrap: wrap;
+    margin-top: 12px;
+  }
+  .toolbar-end .search {
+    margin-top: 0;
+  }
+  .tool-row {
+    flex-direction: column;
+    gap: 6px;
+  }
+  .c-cite {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 10px;
+    max-width: 100%;
+    text-align: left;
+  }
+  /* The header carries contact progress on a phone, and a person's page has no room for the stepper. */
+  #directory .contact-progress,
+  .person-head .sheet-steps {
+    display: none;
+  }
+  .person-head .s56 {
+    width: 52px;
+    height: 52px;
+  }
+}
+
+/* ---------------------------------------------------------------- Desktop workspace */
+@media (min-width: 721px) {
+  /* Filters and the list search take the control shape of the tab row: 28px tall, 6px corners. */
+  .toolbar {
+    min-height: 28px;
+  }
+  .chip {
+    height: 28px;
+    padding-inline: 10px;
+    border-color: var(--edge);
+    border-radius: 6px;
+    box-shadow: none;
+    line-height: 18px;
+    color: var(--ink-soft);
+  }
+  .chip:hover {
+    border-color: var(--edge);
+    background: var(--fill-1);
+    color: var(--ink);
+  }
+  .chip[aria-current],
+  .chip[aria-current]:hover {
+    border-color: var(--charcoal);
+    background: var(--charcoal);
+    box-shadow: none;
+    color: #fff;
+  }
+  .chip[aria-current] span {
+    color: rgb(255 255 255 / 64%);
+  }
+  .search {
+    gap: 6px;
+    width: 232px;
+    height: 28px;
+    padding: 0 5px 0 8px;
+    border-color: var(--edge);
+    border-radius: 6px;
+    color: var(--muted);
+  }
+  .search:focus-within {
+    width: 296px;
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px rgb(49 124 255 / 15%);
+  }
+  .search input::placeholder {
+    color: var(--muted);
+  }
+  .search kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+    border: 0;
+    background: var(--fill-2);
+    font: 11px/14px var(--sans);
+  }
+  .back {
+    gap: 2px;
+    height: 26px;
+    margin: 0 0 0 -6px;
+    padding: 0 8px 0 4px;
+    border-radius: 6px;
+    font: 500 13px/18px var(--sans);
+  }
+  .back:hover {
+    background: var(--fill-1);
+  }
+  .back + .panel {
+    margin-top: -18px;
+  }
+  .panel-head > .contact-progress:last-child {
+    margin-right: -8px;
+  }
+
+  /* A labelled group inside a list, such as the lookups still pending on Activity. */
+  .surface .group {
+    padding: 6px 16px;
+    background: rgb(0 0 0 / 2%);
+  }
+
+  /* Agentic tools */
+  .category-grid {
+    gap: 24px;
+  }
+  .tool-row {
+    min-height: 56px;
+    padding: 10px 16px;
+  }
+  .tool-row .sub {
+    line-height: 18px;
+    color: var(--ink-body);
+  }
+  .tool-name .dot,
+  .c-tool .dot,
+  .category-signals .dot {
+    width: 6px;
+    height: 6px;
+  }
+  /* On the overview each tool is one 40px line, like a signal. */
+  .tool-line {
+    display: flex;
+    gap: 12px;
+    min-height: 40px;
+    padding: 0 16px;
+    line-height: 18px;
+  }
+  .c-tool {
+    width: 124px;
+    flex: none;
+  }
+  .tool-line .c-main {
+    padding-block: 11px;
+    color: var(--ink-body);
+  }
+  .c-use {
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  /* Posts: the author menu takes the control shape of the filters and the search beside it. */
+  .pick select {
+    height: 28px;
+    padding: 0 26px 0 10px;
+    border-color: var(--edge);
+    border-radius: 6px;
+    line-height: 18px;
+  }
+  .pick.on select {
+    border-color: var(--charcoal);
+  }
+  .pick .icon {
+    right: 9px;
+  }
+  /* Posts: rows take the People list's measure, a 28px portrait and 16px sides. */
+  .post {
+    padding: 12px 16px;
+  }
+  .post > .portrait {
+    width: 28px;
+    height: 28px;
+    margin-right: -2px;
+  }
+  .profile-row {
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 16px;
+  }
+  .profile-row > .portrait {
+    margin-right: -2px;
+  }
+
+  /* Activity */
+  .run-row {
+    min-height: 52px;
+    padding: 8px 16px;
+  }
+  .run-row .c-time {
+    font-size: 13px;
+  }
+  .run-row .c-main,
+  .c-team {
+    line-height: 18px;
+    color: var(--ink-body);
+  }
+  .kv .bar {
+    background: var(--edge);
+  }
+
+  /* Row tools on the tabs. A card with a single row has no row above or below for a tip, so it sits beside. */
+  .post > .row-tools {
+    bottom: auto;
+    height: 44px;
+  }
+  .rows > li:only-child .tip {
+    top: 50%;
+    right: calc(100% + 6px);
+    bottom: auto;
+    transform: translateY(-50%);
+  }
+
+  /* People */
+  .open-seat {
+    padding: 11px 16px 11px 15px;
+    border-color: rgb(0 0 0 / 16%);
+    border-radius: 12px;
+    background: none;
+    line-height: 18px;
+    color: var(--ink-body);
+  }
+  .open-seat .portrait {
+    width: 28px;
+    height: 28px;
+    margin-right: -2px;
+  }
+  .open-seat .src {
+    font-size: 13px;
+  }
+
+  /* A person's page: identity with room around it, then the same sections and cards. */
+  .person-head {
+    border-bottom: 0;
+  }
+  .person-head-in {
+    position: relative;
+    padding-block: 28px 24px;
+  }
+  .person-head-in::after {
+    content: '';
+    position: absolute;
+    inset: auto var(--gutter) 0;
+    height: 1px;
+    background: var(--edge);
+  }
+  .person-head .company {
+    gap: 16px;
+  }
+  .person-head .company h1 {
+    font: 500 22px/28px var(--sans);
+    letter-spacing: -0.33px;
+  }
+  .person-head .company p {
+    margin-top: 2px;
+  }
+  .head-actions {
+    align-items: center;
+  }
+  .head-actions .btn {
+    padding-inline: 12px;
+    line-height: 18px;
+  }
+  .head-actions .sheet-steps {
+    margin-right: 6px;
+  }
+  .brief-headline.person-lead {
+    max-width: 760px;
+    font: 500 17px/24px var(--sans);
+    letter-spacing: -0.17px;
+  }
+  .kv > li {
+    min-height: 40px;
+    padding: 8px 16px;
+    font-size: 13px;
+  }
+  /* Rows align to their first line, so a one-line row stays 40px and a verified one grows by its status. */
+  .kv.contact > li {
+    min-height: 0;
+    padding-block: 11px;
+  }
+  .kv .none {
+    font-size: 13px;
+  }
+  .kv .copyable .mono {
+    font: 13px/18px var(--sans);
+  }
+  .kv .copy-mark {
+    opacity: 1;
+  }
+}
+/* Side columns match the overview's. */
+@media (min-width: 1100px) {
+  .rail,
+  .side {
+    width: 372px;
+  }
+  /* The chart is a picture, not a list of rows that read from the left, so an inspector over it would hide the
+     branch it was opened from. With the room for both, the Org chart tab moves aside by the inspector's width
+     and leaves 24px between them. The width is the one .sheet takes in desktop.css, and the last term allows
+     for the margin a canvas wider than the page already has. Too narrow for branches side by side, the chart
+     falls back to the outline a phone shows. */
+  html:has(#sheet) .org-page {
+    margin-right: max(
+      0px,
+      calc(
+        clamp(420px, var(--sheet-width, 576px), max(420px, min(880px, 100vw - var(--rail) - var(--inset) - 320px))) + 24px - var(--gutter) -
+          max(0px, (100vw - var(--rail) - var(--inset) - 1536px) / 2)
+      )
+    );
+  }
+}
+/* Fingers keep their larger targets on a touch screen wide enough for the desktop layout. */
+@media (min-width: 721px) and (pointer: coarse) {
+  .chip {
+    height: 38px;
+  }
+  .search,
+  .pick select {
+    height: 36px;
+  }
+}

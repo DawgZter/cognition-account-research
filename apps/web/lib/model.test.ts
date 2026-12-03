@@ -1,0 +1,405 @@
+// Fixture and view-model checks. Run with `npm test` (Node 24 strips the types).
+// Link, redirect and not-found behaviour of the running app is covered by scripts/smoke.mjs.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  account,
+  age,
+  buyingGroup,
+  categories,
+  contactCount,
+  contactFields,
+  contactGaps,
+  coveredCategories,
+  draftBasis,
+  draftChannel,
+  draftHref,
+  draftOrigin,
+  draftParts,
+  draftText,
+  evidence,
+  fallsDue,
+  filters,
+  found,
+  hasRecord,
+  legacyPath,
+  intentKeys,
+  matchPeople,
+  matchPosts,
+  movedSignals,
+  orgKeys,
+  orgLoose,
+  orgPlaced,
+  orgSource,
+  otherKeys,
+  overviewPosts,
+  pendingLookups,
+  people,
+  postAuthors,
+  posts,
+  relatedPosts,
+  relatedSignals,
+  runs,
+  searchIndex,
+  searchScopes,
+  section,
+  sheetHref,
+  sheetStack,
+  signalKeys,
+  signalWhen,
+  signals,
+  sourceName,
+  to,
+  toolResults,
+  toolsUsed,
+  topKey,
+  unverifiedTools,
+  vendors,
+  workContact,
+  workflows,
+} from './model.ts';
+import { searchOrder } from './search.ts';
+
+const legacy = (query: string, chart = false) => legacyPath(new URLSearchParams(query), chart);
+
+test('every fixture reference resolves and sources keep dates, excerpts and paths', () => {
+  for (const record of [...Object.values(signals), ...Object.values(people), ...Object.values(workflows), ...Object.values(toolsUsed), ...Object.values(runs)]) {
+    for (const key of record.evidence) {
+      assert.ok(evidence[key]?.date && evidence[key]?.quote && evidence[key]?.path, 'source ' + key);
+    }
+  }
+  for (const p of Object.values(people)) {
+    assert.ok(workflows[p.workflow] && p.draft && p.subject && p.short && p.email && p.phone, p.name);
+    assert.ok(p.profiles.every((key: string) => evidence[key]), p.name);
+  }
+  for (const w of Object.values(workflows)) {
+    assert.ok(!w.owner || people[w.owner], w.name);
+    assert.ok(w.tools.every((key: string) => toolsUsed[key]), w.name);
+  }
+  for (const key of posts) assert.ok(people[evidence[key]?.author], key);
+  // A signal names its owner and its workflow, and brings the outreach a draft opened from it carries.
+  for (const s of Object.values(signals)) {
+    assert.ok(people[s.person] && workflows[s.workflow], s.title);
+    assert.ok(s.subject && s.draft && s.question, s.title);
+  }
+  for (const run of Object.values(runs)) {
+    for (const [name, key] of run.outputs) assert.ok(hasRecord(section(name), key), `${run.name} -> ${name}/${key}`);
+  }
+  for (const [key] of account.summary.tools) assert.ok(toolsUsed[key], key);
+  for (const tool of Object.values(movedSignals)) assert.ok(toolsUsed[tool as string]);
+});
+
+test('bookmarks from the first preview map to the new routes', () => {
+  assert.equal(legacy(''), '/halden-freight');
+  assert.equal(legacy('account=halden-freight'), '/halden-freight');
+  assert.equal(legacy('account=halden-freight&tab=intent&id=staffing'), '/halden-freight/intent/staffing');
+  assert.equal(legacy('account=halden-freight&tab=footprint'), '/halden-freight/tools');
+  assert.equal(legacy('account=halden-freight&tab=footprint&id=factory&evidence=build'), '/halden-freight/tools/factory?evidence=build');
+  assert.equal(legacy('account=halden-freight&tab=footprint&q=OpenRouter&id=gateway'), '/halden-freight/tools/gateway?q=OpenRouter');
+  assert.equal(legacy('account=halden-freight&tab=footprint&id=comparisons'), '/halden-freight/tools/comparisons');
+  assert.equal(legacy('account=halden-freight&tab=people&filter=missing'), '/halden-freight/people?filter=missing');
+  assert.equal(legacy('account=halden-freight&tab=people&id=marcus&draft=email'), '/halden-freight/people/marcus?draft=email');
+  assert.equal(legacy('account=halden-freight&tab=posts&id=factory'), '/halden-freight/posts/factory');
+  assert.equal(legacy('account=halden-freight&tab=activity&id=replay'), '/halden-freight/activity/replay');
+  assert.equal(legacy('account=halden-freight&id=marcus', true), '/halden-freight/org/marcus');
+  assert.equal(legacy('account=halden-freight', true), '/halden-freight/org');
+  // Tool observations that used to be signals open the tool.
+  for (const [signal, tool] of Object.entries(movedSignals)) {
+    assert.equal(legacy('account=halden-freight&tab=intent&id=' + signal), '/halden-freight/tools/' + tool);
+  }
+  // Unknown accounts and sections stay unknown, so the app answers with its not-found page.
+  assert.equal(legacy('account=other'), '/other');
+  assert.equal(legacy('account=halden-freight&tab=nope'), '/halden-freight/nope');
+  assert.equal(to('people', 'marcus', { draft: 'email', q: '' }), '/halden-freight/people/marcus?draft=email');
+});
+
+test('Intent leads with the strongest signal and lists five others, latest date first', () => {
+  assert.equal(topKey(), 'staffing');
+  assert.equal(signalKeys().length, 6);
+  assert.deepEqual(otherKeys(), ['deadline', 'backlog', 'hiring', 'backfill', 'cto']);
+  assert.deepEqual(intentKeys().slice(0, 5), ['staffing', 'deadline', 'backlog', 'hiring', 'backfill']);
+  assert.deepEqual(relatedSignals('staffing'), ['deadline', 'hiring', 'backfill']);
+  for (const key of signalKeys()) assert.ok(sourceName(signals[key].evidence[0]));
+});
+
+test('ages count back from the snapshot, never from the clock', () => {
+  assert.equal(account.snapshot, '18 Jun 2026');
+  assert.equal(age('12 Jun 2026'), '6 days');
+  assert.equal(age('28 May 2026'), '3 weeks');
+  assert.equal(age('30 Apr 2026'), '7 weeks');
+  assert.equal(age('30 Jun 2026'), 'in 12 days');
+  assert.equal(age('18 Jun 2026'), '18 Jun');
+  assert.equal(age('Feb 2026'), '4 months');
+});
+
+test('Agentic tools groups findings by category and keeps unknowns', () => {
+  const { cards, loose, vendorMatches } = toolResults('');
+  assert.deepEqual(cards.map((card) => card.name), categories.map((c) => c.name));
+  assert.equal(coveredCategories(), 3);
+  assert.deepEqual(cards[0].findings.map(([k]) => k), ['devin', 'factory']);
+  assert.deepEqual(cards[0].checkedVendors, ['capy']);
+  assert.deepEqual(cards[3].labels, ['Unknown']);
+  assert.equal(cards[3].findings.length, 0);
+  assert.deepEqual(loose.map(([k]) => k), ['gateway']);
+  assert.equal(vendorMatches.length, 0);
+  assert.deepEqual(toolResults('OpenRouter').loose.map(([k]) => k), ['gateway']);
+  assert.equal(toolResults('cApY').vendorMatches[0][0], 'capy');
+  const none = toolResults('absent');
+  assert.equal(none.cards.length + none.loose.length + none.vendorMatches.length, 0);
+  // Vendors are product knowledge. None of them is an account tool.
+  assert.equal(Object.keys(vendors).length, 7);
+  for (const key of Object.keys(vendors)) assert.ok(!Object.hasOwn(toolsUsed, key));
+});
+
+test('people and post filters count from the fixture and combine with search', () => {
+  assert.equal(matchPeople('', '').length, 8);
+  assert.deepEqual(matchPeople('', 'buying'), buyingGroup);
+  assert.deepEqual(matchPeople('', 'missing'), ['priya', 'tomas', 'lena']);
+  assert.deepEqual(matchPeople('security', ''), ['ingrid']);
+  // A search stays applied when a filter is chosen.
+  assert.deepEqual(matchPeople('security', 'buying'), ['ingrid']);
+  assert.deepEqual(matchPeople('security', 'missing'), []);
+  assert.equal(matchPeople('nobody', '').length, 0);
+  assert.equal(posts.filter(filters.posts.tools[1]).length, 3);
+  assert.equal(posts.filter(filters.posts.x[1]).length, 3);
+  assert.equal(contactFields().filter(found).length, 4);
+  assert.equal(contactFields().length, 10);
+});
+
+test('contact progress opens the buying group still short a work email or phone, and every count is of work fields', () => {
+  // Marcus has both. Dana and Ingrid lack a phone, one pending and one not found. Priya and Tomás lack both.
+  assert.deepEqual(contactGaps(), ['dana', 'priya', 'tomas', 'ingrid']);
+  assert.deepEqual(matchPeople('', 'gaps'), contactGaps());
+  assert.deepEqual([people.dana.phone, people.ingrid.phone], ['Pending lookup', 'Not found']);
+  // Lena lacks both but is outside the buying group, so the progress does not lead to her.
+  assert.ok(!matchPeople('', 'gaps').includes('lena'));
+  assert.equal(to('people', null, { filter: 'gaps' }), '/halden-freight/people?filter=gaps');
+  // A profile counts the two work fields the progress counts, so the profiles add up to it.
+  assert.equal(contactCount('marcus'), '2 of 2 work fields');
+  assert.equal(contactCount('dana'), '1 of 2 work fields');
+  assert.equal(contactCount('priya'), '0 of 2 work fields');
+  assert.equal(
+    buyingGroup.reduce((n, k) => n + workContact(k).filter(found).length, 0),
+    contactFields().filter(found).length,
+  );
+});
+
+test('only a deadline is labelled due, and other signals keep their plain dates', () => {
+  assert.deepEqual(signalKeys().filter(fallsDue), ['deadline']);
+  assert.equal(signalWhen('deadline'), 'Due 30 Jun');
+  assert.equal(signalWhen('staffing'), '6 Jun');
+  assert.equal(signalWhen('backlog'), '18 Jun');
+  assert.equal(signalWhen('cto'), 'Feb');
+});
+
+test('posts narrow by channel, author and search together', () => {
+  assert.deepEqual(matchPosts('', ''), posts);
+  assert.deepEqual(matchPosts('java', ''), ['dates']);
+  // A search reads the author as well as the excerpt.
+  assert.deepEqual(matchPosts('Marcus', ''), ['blog', 'staffing']);
+  assert.deepEqual(matchPosts('', '', 'marcus'), ['blog', 'staffing']);
+  assert.deepEqual(matchPosts('', 'linkedin', 'marcus'), ['staffing']);
+  assert.deepEqual(matchPosts('', 'x', 'marcus'), []);
+  assert.deepEqual(matchPosts('nothing like this', ''), []);
+  // The Posts tab counts each control inside the other two: a channel within the chosen author and the search,
+  // an author within the chosen channel and the search.
+  const marcus = matchPosts('', '', 'marcus');
+  assert.equal(marcus.filter(filters.posts.x[1]).length, 0);
+  assert.equal(marcus.filter(filters.posts.linkedin[1]).length, 1);
+  assert.equal(marcus.filter(filters.posts.articles[1]).length, 1);
+  assert.deepEqual(
+    postAuthors().map(([k]) => [k, matchPosts('', 'x', k).length]),
+    [['priya', 1], ['tomas', 2], ['marcus', 0], ['wen', 0], ['jude', 0], ['dana', 0]],
+  );
+  assert.deepEqual(matchPosts('dependency', '', 'tomas'), ['review']);
+  const authors = postAuthors();
+  assert.deepEqual(authors.map(([k]) => k), ['priya', 'tomas', 'marcus', 'wen', 'jude', 'dana']);
+  assert.equal(authors.reduce((n, [, count]) => n + count, 0), posts.length);
+});
+
+test('the org chart orders people top-down and keeps the unplaced apart', () => {
+  assert.deepEqual(orgPlaced(), ['priya', 'marcus', 'tomas', 'dana', 'wen', 'ingrid']);
+  assert.deepEqual(orgLoose(), ['jude', 'lena']);
+  assert.deepEqual(orgKeys(), [...orgPlaced(), ...orgLoose()]);
+  assert.equal(orgKeys().length, Object.keys(people).length);
+  assert.deepEqual(orgKeys('buying'), ['priya', 'marcus', 'tomas', 'dana', 'ingrid']);
+  assert.ok(evidence[orgSource].quote.includes('report to the CTO'));
+});
+
+test('pending lookups list each person once with the fields still running', () => {
+  assert.deepEqual(pendingLookups(), [
+    ['dana', ['Phone']],
+    ['priya', ['Email', 'Phone']],
+    ['tomas', ['Email', 'Phone']],
+  ]);
+  const everyField = Object.values(people).flatMap((p) => [p.email, p.phone]);
+  assert.equal(pendingLookups().flatMap(([, fields]) => fields).length, everyField.filter((v) => v === 'Pending lookup').length);
+});
+
+test('drafts are built from the fixture and never invent an address', () => {
+  assert.deepEqual(draftParts('marcus', 'email').slice(0, 1), ['Hi Marcus,']);
+  assert.equal(draftParts('marcus', 'email').at(-1), 'Kai');
+  assert.equal(draftParts('marcus', 'linkedin').length, 1);
+  assert.match(draftText('marcus', 'email'), /^Subject: Retiring Dispatch v1\n\nHi Marcus,/);
+  assert.doesNotMatch(draftText('marcus', 'linkedin'), /Subject:/);
+  assert.ok(!found(people.priya.email) && !found(people.tomas.email));
+});
+
+test('a draft opened from a signal or a post carries it into the copy and its sources', () => {
+  // Marcus owns several signals. Each one drafts differently, and differently from his general draft.
+  const marcus = ['staffing', 'hiring', 'deadline'].map((signal) => draftText('marcus', 'email', { signal }));
+  assert.equal(new Set([...marcus, draftText('marcus', 'email')]).size, 4);
+  assert.match(marcus[0], /^Subject: Staffing the Dispatch v1 migration\n\nHi Marcus,\n\nYour post on retiring Dispatch v1 asked how others have staffed/);
+  assert.match(marcus[1], /^Subject: Engineering openings and the Dispatch migration\n\n[\s\S]*41 engineering openings on March 17 and 9 on June 15/);
+  assert.match(marcus[2], /^Subject: Dispatch v1 before June 30\n\n[\s\S]*one deadline/);
+  for (const [key, s] of Object.entries(signals)) {
+    const basis = draftBasis(s.person, { signal: key });
+    assert.deepEqual(basis.evidence, s.evidence, key);
+    // Both channels carry the same opening and question, so switching channel keeps what the draft is about.
+    for (const channel of ['email', 'linkedin']) {
+      const text = draftText(s.person, channel, { signal: key });
+      assert.ok(text.includes(s.draft) && text.includes(s.question), key + ' ' + channel);
+    }
+  }
+  // A post is cited as written and is the one source the draft rests on.
+  const review = draftBasis('tomas', { post: 'review' });
+  assert.equal(review.opening, 'On 28 May you posted on X: “Reviewing my 38th dependency upgrade this month. They all look the same.”');
+  assert.deepEqual(review.evidence, ['review']);
+  assert.match(draftBasis('priya', { post: 'interview' }).opening, /^On 14 May you told Freight Tech Weekly: “I was hired/);
+  assert.match(draftBasis('marcus', { post: 'blog' }).opening, /^On 6 Jun you wrote in the Engineering blog: “Retiring Dispatch v1/);
+  // Only the first paragraph of a long note is quoted.
+  assert.ok(!draftBasis('wen', { post: 'factory' }).opening.includes('\n'));
+  for (const key of posts) assert.ok(draftText(evidence[key].author, 'linkedin', { post: key }).includes(evidence[key].quote.split('\n')[0]), key);
+  // An origin counts only for the person it concerns. Anything else is that person's general draft.
+  assert.deepEqual(draftOrigin('marcus', { signal: 'hiring' }), { signal: 'hiring' });
+  assert.deepEqual(draftOrigin('dana', { signal: 'staffing' }), {});
+  assert.deepEqual(draftOrigin('marcus', { post: 'dates' }), {});
+  assert.deepEqual(draftOrigin('marcus', { signal: 'missing', post: 'blog' }), { post: 'blog' });
+  assert.equal(draftText('dana', 'email', { signal: 'staffing' }), draftText('dana', 'email'));
+  assert.deepEqual(draftBasis('marcus').evidence, people.marcus.evidence);
+});
+
+test('every draft action picks the channel that can reach the person and keeps where it was opened from', () => {
+  // Email once a work address is found, LinkedIn until then.
+  assert.deepEqual(
+    Object.keys(people).map((k) => [k, draftChannel(k)]),
+    [['marcus', 'email'], ['dana', 'email'], ['priya', 'linkedin'], ['tomas', 'linkedin'], ['ingrid', 'email'], ['wen', 'email'], ['jude', 'email'], ['lena', 'linkedin']],
+  );
+  for (const k of Object.keys(people)) assert.equal(draftChannel(k) === 'email', found(people[k].email), k);
+  assert.equal(draftHref('tomas', { signal: 'backlog' }), '/halden-freight/people/tomas?draft=linkedin&signal=backlog');
+  assert.equal(draftHref('marcus', { signal: 'deadline' }), '/halden-freight/people/marcus?draft=email&signal=deadline');
+  // A post drafts on the author's reachable channel, wherever the post itself appeared.
+  assert.equal(draftHref('tomas', { post: 'claude' }), '/halden-freight/people/tomas?draft=linkedin&post=claude');
+  assert.equal(draftHref('marcus', { post: 'staffing' }), '/halden-freight/people/marcus?draft=email&post=staffing');
+  assert.equal(draftHref('wen'), '/halden-freight/people/wen?draft=email');
+  // Switching channel keeps the origin and the People list the profile was opened from.
+  assert.equal(draftHref('marcus', { signal: 'deadline' }, 'linkedin', { filter: 'buying' }), '/halden-freight/people/marcus?filter=buying&draft=linkedin&signal=deadline');
+});
+
+test('an account with no intent signals still derives cleanly', () => {
+  const saved = { ...signals };
+  for (const key of Object.keys(signals)) delete signals[key];
+  try {
+    assert.equal(topKey(), undefined);
+    assert.deepEqual(otherKeys(), []);
+    assert.deepEqual(intentKeys(), []);
+    assert.equal(hasRecord('intent', 'deadline'), false);
+    assert.equal(hasRecord('tools', 'devin'), true);
+  } finally {
+    Object.assign(signals, saved);
+  }
+});
+
+test('the overview sheet address stacks a source on a post, a post on a person, and a person on a signal', () => {
+  assert.equal(sheetHref({}), '/halden-freight');
+  assert.equal(sheetHref({ signal: 'deadline', person: 'marcus' }), '/halden-freight?signal=deadline&person=marcus');
+  assert.deepEqual(sheetStack({}), { top: undefined, under: undefined, below: {} });
+  assert.deepEqual(sheetStack({ signal: 'deadline' }), { top: 'signal', under: undefined, below: {} });
+  // Order in the address does not matter. The layer order does.
+  assert.deepEqual(sheetStack({ evidence: 'linkedin-marcus', person: 'marcus', signal: 'deadline' }), {
+    top: 'evidence',
+    under: 'person',
+    below: { signal: 'deadline', person: 'marcus' },
+  });
+  assert.equal(sheetStack({ signal: 'deadline', view: 'related' }).top, 'signal');
+});
+
+test('a signal sheet steps in Intent order and relates signals and posts beyond its first source', () => {
+  assert.deepEqual(intentKeys(), ['staffing', 'deadline', 'backlog', 'hiring', 'backfill', 'cto']);
+  assert.deepEqual(relatedSignals('deadline'), ['staffing']);
+  assert.deepEqual(relatedPosts('deadline'), ['dates']);
+  for (const key of signalKeys()) assert.ok(!relatedPosts(key).includes(signals[key].evidence[0]), key);
+});
+
+test('the overview lists buyer posts and leaves tool feedback to Agentic tools', () => {
+  assert.deepEqual(overviewPosts(), ['dates', 'blog', 'review', 'metric', 'interview', 'staffing']);
+  assert.ok(overviewPosts().every((key) => posts.includes(key)));
+});
+
+test('account search covers every record kind, and every result opens a record that exists', () => {
+  const index = searchIndex();
+  const hits = (term: string) => index.filter((e) => [e.title, ...e.details].some((text) => text.toLowerCase().includes(term)));
+  const scopes = (term: string) => hits(term).map((e) => e.scope + ':' + e.key);
+  assert.deepEqual(scopes('java'), ['signals:deadline', 'people:marcus', 'people:priya', 'posts:dates', 'workflows:migration', 'facts:Tech stack']);
+  assert.deepEqual(scopes('droid'), ['people:wen', 'posts:factory', 'tools:factory', 'workflows:remote']);
+  assert.equal(index.filter((e) => e.scope === 'people').length, Object.keys(people).length);
+  assert.equal(index.filter((e) => e.scope === 'posts').length, posts.length);
+  // Every tool observed is listed, confirmed or not, with every workflow and every vendor reference.
+  assert.equal(index.filter((e) => e.scope === 'tools').length, Object.keys(toolsUsed).length);
+  assert.deepEqual(unverifiedTools().map(([k]) => k), ['gateway']);
+  assert.deepEqual(index.filter((e) => e.scope === 'workflows').map((e) => e.key), Object.keys(workflows));
+  assert.deepEqual(index.filter((e) => e.scope === 'vendors').map((e) => e.key), Object.keys(vendors));
+  assert.deepEqual(searchScopes.map(([key]) => key), [...new Set(index.map((e) => e.scope))]);
+  for (const entry of index) {
+    assert.ok(entry.title && entry.details.every(Boolean), entry.scope + ' ' + entry.key);
+    // Facts have nothing to open, so Enter copies them instead.
+    assert.equal(Boolean(entry.href), entry.scope !== 'facts', entry.key);
+    if (!entry.href) continue;
+    const address = new URL(entry.href, 'http://x');
+    assert.ok(address.pathname.startsWith('/halden-freight'));
+    for (const [name, key] of address.searchParams) {
+      if (name === 'signal') assert.ok(signals[key], key);
+      if (name === 'person') assert.ok(people[key], key);
+      if (name === 'post') assert.ok(posts.includes(key), key);
+    }
+    if (['tools', 'workflows', 'vendors'].includes(entry.scope)) {
+      assert.equal(address.pathname, '/halden-freight/tools/' + entry.key);
+      assert.ok(hasRecord('tools', entry.key), entry.key);
+    }
+    // A vendor reference cites the vendor's own pages, so it has no account source to open.
+    assert.equal(Boolean(entry.source), entry.scope !== 'vendors', entry.key + ' source');
+    if (entry.source) assert.ok(evidence[new URL(entry.source, 'http://x').searchParams.get('evidence')!], entry.key + ' source');
+  }
+});
+
+test('account search lists an exact record title first, and that first row is the one Enter opens', () => {
+  const index = searchIndex();
+  const order = searchScopes.map(([key]) => key);
+  const results = (term: string) => searchOrder(index, term, order);
+  const first = (term: string) => results(term)[0];
+  // The dialog highlights results(term)[0] and Enter opens it, so these are the records each search lands on.
+  assert.equal(first('Factory Droid').href, '/halden-freight/tools/factory');
+  assert.equal(first('  factory droid ').href, '/halden-freight/tools/factory');
+  // Wen's row mentions Factory Droid too. It follows the tool whose title it is.
+  assert.deepEqual(results('Factory Droid').map((e) => e.scope + ':' + e.key), ['tools:factory', 'people:wen']);
+  assert.deepEqual([first('Capy').scope, first('Capy').href, first('Capy').meta], ['vendors', '/halden-freight/tools/capy', 'No confirmed use']);
+  assert.deepEqual([first('OpenRouter').scope, first('OpenRouter').href, first('OpenRouter').meta], ['tools', '/halden-freight/tools/gateway', 'Unverified']);
+  assert.equal(first('Dispatch Java 8 migration').href, '/halden-freight/tools/migration');
+  assert.equal(first('Build-fix tickets').href, '/halden-freight/tools/remote');
+  // A person and their posts share a title. The person comes first.
+  assert.equal(first('Marcus Oyelaran').href, sheetHref({ person: 'marcus' }));
+  // A title match outranks text under a title, and a title that starts with the search outranks one that holds it.
+  assert.equal(first('droid').href, '/halden-freight/tools/factory');
+  assert.equal(first('devin').href, '/halden-freight/tools/devin');
+  // Ordering never drops or adds a match, and each scope's rows stay together so the list reads as it is stepped.
+  for (const term of ['', 'java', 'droid', 'review', 'e', 'absent']) {
+    const plain = index.filter((e) => [e.title, ...e.details].some((text) => text.toLowerCase().includes(term)));
+    const ordered = results(term);
+    assert.deepEqual(new Set(ordered), new Set(plain), term);
+    assert.equal(ordered.length, plain.length, term);
+    const runsOfScope = ordered.map((e) => e.scope).filter((scope, i, all) => scope !== all[i - 1]);
+    assert.equal(runsOfScope.length, new Set(runsOfScope).size, term);
+  }
+  // With nothing typed the list is the index as built.
+  assert.deepEqual(results(''), index);
+});

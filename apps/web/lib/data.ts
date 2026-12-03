@@ -1,5 +1,7 @@
+// @ts-nocheck
+// Fixture for the account pages. lib/model.ts re-exports these with loose types.
 // All identities, quotations, measurements, source paths, and dates are a fictional scenario.
-const account = {
+export const account = {
   name: 'Halden Freight',
   slug: 'halden-freight',
   domain: 'haldenfreight.com',
@@ -13,9 +15,25 @@ const account = {
     ['Revenue', '$410M est.'],
     ['Tech stack', 'Java, Angular, Postgres'],
   ],
+  rep: { name: 'Kai Brennan', initials: 'KB' },
+  // Confirmed tools in the order the account lists them, each with where it runs.
+  summary: {
+    tools: [
+      ['devin', 'Carrier App'],
+      ['factory', 'Build Tools pilot'],
+      ['claude'],
+      ['rabbit'],
+      ['greptile'],
+    ],
+  },
+  openSeat: {
+    title: 'VP, Product Engineering',
+    note: 'Product Engineering reports to the CTO. The VP is not identified.',
+    evidence: 'org',
+  },
 };
 
-const people = {
+export const people = {
   marcus: {
     name: 'Marcus Oyelaran',
     title: 'VP, Platform Engineering',
@@ -27,6 +45,8 @@ const people = {
     email: 'm.oyelaran@haldenfreight.com',
     phone: '+1 312 555 0142',
     handle: '@marcusoye',
+    short: 'Owns the Java 8 migration. Asked peers how to staff it.',
+    subject: 'Retiring Dispatch v1',
     context:
       'Owns the Java 8 migration. Asked peers how to staff the work while platform roles stay vacant.',
     draft:
@@ -45,6 +65,8 @@ const people = {
     photo: '31bkxxxkf8twx1kd1kysjg0vrj',
     email: 'd.kowalczyk@haldenfreight.com',
     phone: 'Pending lookup',
+    short: 'Runs developer-tool pilots.',
+    subject: 'Scoring a build-fix pilot',
     context:
       'Runs developer-tool pilots and uses merged pull requests per engineer as the evaluation metric.',
     draft:
@@ -63,6 +85,8 @@ const people = {
     email: 'Pending lookup',
     phone: 'Pending lookup',
     handle: '@priyaraman',
+    short: 'Set the Java 8 deadline. Holds the engineering budget.',
+    subject: 'The June 30 Dispatch deadline',
     context: 'Owns the engineering budget and set the Java 8 retirement deadline.',
     draft:
       'Your June 30 deadline for Dispatch caught my attention. A first batch of library upgrades could give Marcus an estimate for the remaining work.',
@@ -80,6 +104,8 @@ const people = {
     email: 'Pending lookup',
     phone: 'Pending lookup',
     handle: '@tomasarrieta',
+    short: 'Reviews dependency upgrades for Dispatch.',
+    subject: 'Reviewing dependency upgrades',
     context: 'Reviews dependency upgrades and carrier-sdk pull requests for Dispatch.',
     draft:
       'You mentioned reviewing 38 dependency upgrades in a month. I’d like to understand which parts of that review still need your judgment.',
@@ -97,6 +123,8 @@ const people = {
     photo: '0c46q4q00n497t8yc6gec2t6k7',
     email: 'i.solberg@haldenfreight.com',
     phone: 'Not found',
+    short: 'Reviews source-code access before a pilot.',
+    subject: 'Source access for a Dispatch pilot',
     context:
       'Reviews source-code access before a tool pilot. The trial checklist calls for a repository allowlist and named reviewers.',
     draft:
@@ -114,6 +142,8 @@ const people = {
     photo: '35ztkr1mcagfecv9mfn2cz42v4',
     email: 'w.li@haldenfreight.com',
     phone: 'Not looked up',
+    short: 'Runs the Factory Droid evaluation.',
+    subject: 'Your build-system evaluation',
     context: 'Runs the Factory Droid evaluation for Build Tools.',
     draft:
       'I saw your build-system evaluation runs in Halden’s sandboxes. I’d like to compare one of those tickets with a Devin run.',
@@ -132,6 +162,8 @@ Object.assign(people, {
     role: 'Devin admin',
     email: 'j.okafor@haldenfreight.com',
     phone: 'Not found',
+    short: 'Admin of a six-seat Devin workspace.',
+    subject: 'Carrier App and Devin',
     context: 'Set up a six-seat self-serve Devin workspace for Carrier App.',
     draft:
       'I understand Carrier App already has a six-seat Devin workspace. I’d like to learn from a change your team accepted.',
@@ -146,6 +178,8 @@ Object.assign(people, {
     role: 'Commercial contact',
     email: 'Not found',
     phone: 'Not looked up',
+    short: 'Signs software contracts above $50K.',
+    subject: 'Purchasing steps for a team pilot',
     context:
       'Signs software contracts above $50K. Participation in a developer-tool purchase is unconfirmed.',
     draft:
@@ -155,10 +189,10 @@ Object.assign(people, {
     workflow: 'remote',
   },
 });
-const buyingGroup = ['marcus', 'dana', 'priya', 'tomas', 'ingrid'];
+export const buyingGroup = ['marcus', 'dana', 'priya', 'tomas', 'ingrid'];
 
 // Snapshots live in the fixture. Display their original-looking paths as text only.
-const evidence = {
+export const evidence = {
   blog: {
     source: 'Engineering blog',
     path: 'haldenfreight.example/engineering/retiring-dispatch-v1',
@@ -225,6 +259,7 @@ const evidence = {
   },
   queue: {
     source: 'GitHub',
+    label: 'Dispatch pull requests',
     path: 'github.example/halden/dispatch/pulls',
     date: '18 Jun 2026',
     type: 'Repository observation',
@@ -255,6 +290,7 @@ const evidence = {
   },
   rabbit: {
     source: 'Pull request review',
+    label: 'carrier-sdk #418',
     path: 'github.example/halden/carrier-sdk/pull/418',
     date: '17 Jun 2026',
     type: 'Repository observation',
@@ -302,7 +338,7 @@ const evidence = {
   },
 };
 
-const profileNames = {
+export const profileNames = {
   marcus: 'marcusoyelaran',
   dana: 'danakowalczyk',
   priya: 'priyaraman',
@@ -340,6 +376,7 @@ for (const [key, p] of Object.entries(people)) {
 Object.assign(evidence, {
   build: {
     source: 'Build queue',
+    label: 'Build Tools pull requests',
     path: 'github.example/halden/build-tools/pulls',
     date: '17 Jun 2026',
     type: 'Repository observation',
@@ -368,6 +405,7 @@ Object.assign(evidence, {
   },
   greptile: {
     source: 'Repository configuration',
+    label: 'shipper-web reviews',
     path: 'github.example/halden/shipper-web/blob/main/greptile.json',
     date: '17 Jun 2026',
     type: 'Repository observation',
@@ -376,6 +414,7 @@ Object.assign(evidence, {
   },
   attribution: {
     source: 'Commit history',
+    label: 'carrier-sdk commit history',
     path: 'github.example/halden/carrier-sdk/commits',
     date: '18 Jun 2026',
     type: 'Repository observation',
@@ -384,6 +423,7 @@ Object.assign(evidence, {
   },
   gateway: {
     source: 'CI workflow',
+    label: 'carrier-sdk CI workflow',
     path: 'github.example/halden/carrier-sdk/blob/main/.github/workflows/model.yml',
     date: '18 Jun 2026',
     type: 'Weak signal',
@@ -391,7 +431,7 @@ Object.assign(evidence, {
     context: 'CI configuration only. Active traffic and the consuming agent are unknown.',
   },
 });
-const posts = [
+export const posts = [
   'factory',
   'dates',
   'workspace',
@@ -402,93 +442,119 @@ const posts = [
   'interview',
   'staffing',
 ];
-const signals = {
-  deadline: {
-    title: 'Core dispatch system must be upgraded by June 30',
-    kind: 'Deadline',
-    evidence: ['blog', 'dates'],
-    person: 'marcus',
-    workflow: 'migration',
-    reading: 'Platform could pilot a batch of Java 8 upgrades before June 30.',
-    gap: 'Remaining library count as of June 18.',
-  },
+// The first signal is the strongest supported one. Overview and Intent both lead with it.
+// `date` is when the event happened or falls due. Each source keeps its own date.
+// `subject`, `draft` and `question` are the outreach a draft opened from the signal carries. Each restates
+// only what the signal's own sources say, and is addressed to the signal's owner.
+export const signals = {
   staffing: {
     title: 'VP Platform asked peers how they staffed a similar migration',
     kind: 'Public ask',
+    date: '6 Jun 2026',
     evidence: ['blog', 'staffing'],
     person: 'marcus',
     workflow: 'migration',
     reading: 'Marcus is evaluating staffing options for the migration.',
     gap: 'Pilot budget and approval authority.',
+    subject: 'Staffing the Dispatch v1 migration',
+    draft:
+      'Your post on retiring Dispatch v1 asked how others have staffed a migration like it. With 214 internal libraries and no platform backfills this half, I’d like to show how a first batch could be staffed with Devin.',
+    question: 'If a pilot batch looked useful, who would need to approve it?',
   },
-  hiring: {
-    title: 'Open engineering roles fell from 41 to 9 in 90 days',
-    kind: 'Hiring constraint',
-    evidence: ['jobs', 'staffing'],
+  deadline: {
+    title: 'Java 8 retirement deadline',
+    kind: 'Deadline',
+    date: '30 Jun 2026',
+    evidence: ['blog', 'dates'],
     person: 'marcus',
     workflow: 'migration',
-    reading: 'Platform backfills are on hold through June.',
-    gap: 'Hiring plans outside Platform.',
-  },
-  cto: {
-    title: 'New CTO joined to cut technical debt',
-    kind: 'New leader',
-    evidence: ['interview', 'org'],
-    person: 'priya',
-    workflow: 'migration',
-    reading: 'Priya holds the engineering budget for modernization.',
-    gap: 'Migration budget and vendor shortlist.',
+    reading: 'Platform could pilot a batch of Java 8 upgrades before June 30.',
+    gap: 'Remaining library count as of June 18.',
+    subject: 'Dispatch v1 before June 30',
+    draft:
+      'Your post on retiring Dispatch v1 gives the work one deadline, and Priya wrote that putting a date on the Java 8 work made the debt real. I’d like to scope a batch of upgrades that could run before June 30.',
+    question: 'How many of the 214 libraries are still to be upgraded?',
   },
   backlog: {
-    title: 'Code changes waiting on review quadrupled in 12 weeks',
-    kind: 'Review backlog',
+    title: 'Changes awaiting review rose from 15 to 61',
+    qualifier: 'since 26 Mar, sampled Dispatch repos',
+    kind: 'Workload',
+    date: '18 Jun 2026',
     evidence: ['queue', 'review', 'rabbit'],
     person: 'tomas',
     workflow: 'maintenance',
     reading: 'Dispatch has 46 more changes awaiting review than in March.',
     gap: 'Share of the backlog attributable to dependency upgrades.',
+    subject: 'The Dispatch review queue',
+    draft:
+      'The Dispatch repositories we sampled had 15 changes awaiting review on March 26 and 61 on June 18. You also mentioned reviewing your 38th dependency upgrade in a month.',
+    question: 'How much of that queue is dependency upgrades?',
   },
-  buildPilot: {
-    title: 'Factory Droid opened 23 build-fix PRs in six weeks',
-    kind: 'Active pilot',
-    evidence: ['build', 'sandboxes'],
-    person: 'wen',
-    workflow: 'remote',
-    reading: 'Droid already handles tickets from the Build Tools queue. Fourteen pilot PRs merged.',
-    gap: 'Share of eligible tickets and the vendor decision after evaluation.',
+  hiring: {
+    title: 'Open engineering roles fell from 41 to 9',
+    qualifier: 'since 17 Mar',
+    kind: 'Hiring',
+    date: '15 Jun 2026',
+    evidence: ['jobs', 'staffing'],
+    person: 'marcus',
+    workflow: 'migration',
+    reading: 'Platform backfills are on hold through June.',
+    gap: 'Hiring plans outside Platform.',
+    subject: 'Engineering openings and the Dispatch migration',
+    draft:
+      'Halden’s careers page listed 41 engineering openings on March 17 and 9 on June 15, and you wrote that Platform is not backfilling roles this half. I’d like to understand what that leaves for the migration.',
+    question: 'Which migration work is waiting on roles that will not be filled this half?',
   },
-  reviewBot: {
-    title: 'CodeRabbit flagged a null check on carrier-sdk PR #418',
-    kind: 'Tool usage',
-    evidence: ['rabbit'],
-    person: 'tomas',
-    workflow: 'maintenance',
-    reading: 'A coding pilot can retain the existing PR review step.',
-    gap: 'Review contract owner and renewal date.',
+  backfill: {
+    title: 'Platform Engineering is not backfilling roles this half',
+    kind: 'Hiring',
+    date: '30 Apr 2026',
+    evidence: ['staffing'],
+    person: 'marcus',
+    workflow: 'migration',
+    reading: 'The migration has to be staffed from the current Platform team.',
+    gap: 'Whether contractors or tools are in scope.',
+    subject: 'Doing more with the team you have',
+    draft:
+      'You wrote that Platform is not backfilling roles this half and is doing more with the team it has. I’d like to show where Devin could take upgrade work off that team.',
+    question: 'Are contractors or tools in scope for the migration?',
   },
-  terminal: {
-    title: 'Tomás reported using Claude Code to debug Dispatch tests',
-    kind: 'Practitioner statement',
-    evidence: ['claude', 'attribution'],
-    person: 'tomas',
-    workflow: 'local',
-    reading: 'Tomás drives terminal sessions. Remote task delegation is unconfirmed.',
-    gap: 'Team seats and eligibility for remote execution.',
-  },
-  seats: {
-    title: 'Carrier App merged 17 Devin PRs in 30 days',
-    kind: 'Existing customer',
-    evidence: ['workspaceStats', 'workspace'],
-    person: 'jude',
-    workflow: 'carrier',
-    reading: 'Engineers started 41 sessions and merged 17 PRs in 30 days.',
-    gap: 'Expansion sponsor and security approval.',
+  cto: {
+    title: 'New CTO joined to pay down technical debt',
+    kind: 'Leadership',
+    date: 'Feb 2026',
+    evidence: ['interview', 'org'],
+    person: 'priya',
+    workflow: 'migration',
+    reading: 'Priya holds the engineering budget for modernization.',
+    gap: 'Migration budget and vendor shortlist.',
+    subject: 'Paying the debt down on a schedule',
+    draft:
+      'You told Freight Tech Weekly you were hired to pay the debt down on a schedule, not someday. I’d like to understand how the modernization work is budgeted.',
+    question: 'Is there a migration budget and a vendor shortlist yet?',
   },
 };
 
-const toolsUsed = {
+// Earlier signal addresses for tool observations now open the matching Agentic tools record.
+export const movedSignals = { buildPilot: 'factory', reviewBot: 'rabbit', terminal: 'claude', seats: 'devin' };
+
+export const toolsUsed = {
   factory: {
     name: 'Factory Droid',
+    category: 'Cloud agent',
+    details: [
+      ['Team', 'Developer Productivity · Build Tools'],
+      ['Owner', { person: 'dana' }],
+      ['Pilot lead', { person: 'wen' }],
+      ['Used for', 'Build-fix tickets to PRs'],
+      ['Usage', '23 PRs opened, 14 merged, 6 weeks'],
+      ['Runs in', 'Halden-hosted sandboxes'],
+      ['Contract', null],
+      ['Decision after pilot', null],
+    ],
+    questions: ['Share of build tickets assigned to Droid', 'Vendor spend and the post-pilot decision'],
+    signal: 'Pilot',
+    summary: 'Build Tools merged 14 of 23 pilot PRs.',
     location: 'Build Tools',
     feedbackPost: 'factory',
     mode: 'Halden-hosted sandboxes',
@@ -500,6 +566,18 @@ const toolsUsed = {
   },
   rabbit: {
     name: 'CodeRabbit',
+    category: 'Code review',
+    details: [
+      ['Team', 'Platform Engineering · Dispatch'],
+      ['Reviewer', { person: 'tomas' }],
+      ['Used for', 'PR review in carrier-sdk'],
+      ['Usage', 'Requested a fix on PR #418'],
+      ['Contract owner', null],
+      ['Other repositories', null],
+    ],
+    questions: ['Who owns the CodeRabbit contract', 'Coverage outside carrier-sdk'],
+    signal: 'Repository use',
+    summary: 'Reviews pull requests in carrier-sdk.',
     location: 'Dispatch · carrier-sdk',
     mode: 'Pull request review',
     team: 'Platform Engineering · Dispatch',
@@ -510,6 +588,18 @@ const toolsUsed = {
   },
   claude: {
     name: 'Claude Code',
+    category: 'Coding agent',
+    details: [
+      ['Team', 'Platform Engineering · Dispatch'],
+      ['User', { person: 'tomas' }],
+      ['Used for', 'Debugging failing tests locally'],
+      ['Usage', 'Co-author line on 31% of sampled commits'],
+      ['Seats', null],
+      ['Remote sessions', null],
+    ],
+    questions: ['Team seat count', 'Which test failures need interactive debugging'],
+    signal: 'Individual use',
+    summary: 'Tomás debugs Dispatch tests from his terminal.',
     location: 'Dispatch',
     mode: 'Local CLI',
     team: 'Platform Engineering · Dispatch',
@@ -520,6 +610,19 @@ const toolsUsed = {
   },
   devin: {
     name: 'Devin',
+    category: 'Cloud agent',
+    details: [
+      ['Team', 'Product Engineering · Carrier App'],
+      ['Admin', { person: 'jude' }],
+      ['Used for', 'Small fixes delegated by engineers'],
+      ['Usage', '6 seats, 41 sessions, 17 merged PRs in 30 days'],
+      ['Plan', 'Self-serve'],
+      ['Enterprise sponsor', null],
+      ['Security approval', null],
+    ],
+    questions: ['Who approved the six seats', 'Repositories the workspace can access'],
+    signal: 'Workspace usage',
+    summary: 'Carrier App ran 41 sessions across 6 seats.',
     location: 'Carrier App',
     mode: 'Cloud sessions',
     team: 'Product Engineering · Carrier App',
@@ -530,6 +633,17 @@ const toolsUsed = {
   },
   gateway: {
     name: 'OpenRouter',
+    category: 'Model gateway',
+    details: [
+      ['Team', 'Platform Engineering'],
+      ['Seen in', 'carrier-sdk CI workflow'],
+      ['Active traffic', null],
+      ['Consuming agent', null],
+      ['Spend', null],
+    ],
+    questions: ['Whether the key is in active use'],
+    signal: 'Unconfirmed',
+    summary: 'A key name appears in carrier-sdk CI. Active use is unknown.',
     location: 'carrier-sdk CI',
     mode: 'Model gateway',
     team: 'Platform Engineering',
@@ -540,6 +654,17 @@ const toolsUsed = {
   },
   greptile: {
     name: 'Greptile',
+    category: 'Code review',
+    details: [
+      ['Team', 'Product Engineering'],
+      ['Used for', 'PR review in shipper-web'],
+      ['Usage', 'Configuration and review comments'],
+      ['Contract owner', null],
+      ['Other repositories', null],
+    ],
+    questions: ['Contract owner', 'Other repositories covered'],
+    signal: 'Repository use',
+    summary: 'Reviews pull requests in shipper-web.',
     location: 'Product Engineering · shipper-web',
     mode: 'Pull request review',
     team: 'Product Engineering',
@@ -550,7 +675,14 @@ const toolsUsed = {
   },
 };
 
-const workflows = {
+export const agenticCategories = [
+  { name: 'Cloud agent', checked: ['capy'] },
+  { name: 'Coding agent' },
+  { name: 'Code review' },
+  { name: 'Workflow automation' },
+];
+
+export const workflows = {
   remote: {
     name: 'Build-fix tickets',
     team: 'Developer Productivity',
@@ -661,7 +793,7 @@ const workflows = {
 };
 
 // Vendor references are independent of Halden's dated account observations.
-const vendorComparisons = {
+export const vendorComparisons = {
   capy: {
     name: 'Capy',
     summary: 'Isolated sessions and multi-session coordination',
@@ -787,7 +919,7 @@ const vendorComparisons = {
   },
 };
 
-const runs = {
+export const runs = {
   refresh: {
     name: 'Dispatch refresh',
     date: '18 Jun 2026',
