@@ -6,7 +6,7 @@ const id = params.get('id');
 const snapshot = params.get('evidence');
 const tabs = {
   overview: 'Overview',
-  footprint: 'Tools',
+  footprint: 'Coding tools',
   intent: 'Intent',
   people: 'People',
   org: 'Org chart',
@@ -74,7 +74,7 @@ function shell(body) {
     <div class="actions"><button data-action="copy">${icon('copy')} Copy link</button><button data-action="refresh">Refresh</button></div></div>
     <div class="wrap"><div class="identity"><div class="profile">${mark}<div><h1>${account.name}</h1><p>${account.description}</p></div></div>
     <a class="progress" href="${url('people')}" title="Email and phone fields for the five-person buying group"><span>Finding contacts <b>${resolved} of ${contacts.length}</b></span><progress value="${resolved}" max="${contacts.length}" aria-label="Buying group contact fields"></progress></a></div>
-    <dl class="facts">${list([['Website', account.domain], ...account.facts, ['Engineering tools', link('View tools', 'footprint')]], ([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
+    <dl class="facts">${list([['Website', account.domain], ...account.facts, ['Coding tools', link('View tools', 'footprint')]], ([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
     <nav class="tabs" aria-label="Account sections">${list(entries(tabs), ([k, v]) => `<a href="${url(k)}" ${k === tab ? 'aria-current="page"' : ''}>${v}${counts[k] ? `<span>${counts[k]}</span>` : ''}</a>`)}</nav></div></header>
     <main id="content" class="wrap" tabindex="-1">${body}</main><footer class="wrap">Fictional account data and sample portraits · ${account.snapshot}</footer>`;
 }
@@ -148,6 +148,7 @@ function overview() {
   ];
   const summary = `<div class="brief"><h2>Java 8 migration due June 30, with platform hiring on hold</h2><p>Marcus has 214 Dispatch libraries in scope and no platform backfills this half. The review queue grew from 15 changes to 61 in 12 weeks.</p></div>
     <div class="stats">${list(stats, ([label, value, key]) => `<a href="${url('intent', key)}"><small>${label}</small><strong>${value}</strong></a>`)}</div>
+    <div class="note"><b>Coding tools</b><span>Build Tools is piloting ${link('Factory Droid', 'footprint', 'factory')}. The team merged 14 of its first 23 pull requests.</span></div>
     <div class="note"><b>Risk</b><span>${personLink('ingrid')} reviews tools that need source-code access.</span></div>
     <div class="next"><div><small>Next step</small>Ask ${personLink('marcus')} for a first batch that Dispatch can review before June 30.</div>${draftButtons('marcus')}</div>`;
   return `<div class="overview-grid"><div class="stack">${panel('Summary', summary, 'summary')}${panel('Intent ' + badge(counts.intent), signalTable(entries(signals).slice(0, 5)), 'intent', more('All signals', 'intent'))}</div>
@@ -345,7 +346,7 @@ function toolResults(query) {
 function footprint() {
   const query = params.get('q') || '';
   return panel(
-    'Engineering tools',
+    'Coding tools',
     `<div class="tool-filter"><input type="search" id="tool-search" aria-label="Search tools"
       placeholder="Search tools" value="${e(query)}"></div><div id="tool-results">${toolResults(query)}</div>`,
     'footprint',

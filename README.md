@@ -21,4 +21,4 @@ npm test
 npm run build
 ```
 
-The corresponding editable design is in [Paper](https://app.paper.design/file/01M974HBGHYAJ5HHKYG8QNE696/p-1-0).
+The editable [account screens](https://app.paper.design/file/01M974HBGHYAJ5HHKYG8QNE696/p-1-0) and [three coding tools layouts](https://app.paper.design/file/01M974HBGHYAJ5HHKYG8QNE696/p-2-0) are in Paper. The web prototype uses the table layout for now.
