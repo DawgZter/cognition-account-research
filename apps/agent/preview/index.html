@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light">
+<title>Research desk · Slack UX preview</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%}body{font:15px/1.48 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#252328;background:#36163c}
+button,input{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #4194d3;outline-offset:3px}
+.shell{height:100dvh;display:grid;grid-template-columns:242px minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);padding:0 8px 8px 0}
+.top{grid-column:1/-1;color:#e4d9e5;display:flex;align-items:center;gap:10px;padding:0 19px;font-size:13px;font-weight:600}.top span:last-child{margin-left:auto;font-weight:450;color:#e3cee5}
+.brand{display:grid;place-items:center;background:#e7c5ee;color:#4b2354;border-radius:7px;width:26px;height:26px;font-weight:800;font-size:17px}
+aside{color:#fff;padding:28px 12px}aside h1{font-size:19px;letter-spacing:-.5px;margin:0 10px 26px}aside h2{font-size:12px;font-weight:550;color:#d8bedb;margin:0 10px 9px}.account{display:flex;align-items:center;gap:10px;color:#eadcec;background:transparent;border:0;border-radius:7px;width:100%;text-align:left;padding:10px}.account.active{background:#714377;color:white}.account:hover{background:#65386d}.hash{font-size:21px;font-weight:400;line-height:20px;opacity:.85}
+main{min-height:0;min-width:0;background:#fff;border-radius:10px;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;align-items:center;gap:12px;min-height:75px;border-bottom:1px solid #e3e1e4;padding:12px 29px}.name{font-size:19px;font-weight:750;letter-spacing:-.5px}.muted{font-size:12px;color:#66626a}header button{margin-left:auto}
+.scroll{flex:1;min-height:0;overflow:auto;scroll-behavior:smooth}.conversation{max-width:850px;width:100%;padding:24px 30px 38px;margin:0 auto}
+.date{border-top:1px solid #e4e2e5;text-align:center;margin:11px 0 22px;height:10px}.date span{position:relative;top:-11px;background:#fff;border:1px solid #dedbe0;border-radius:16px;padding:4px 15px;font-size:12px;font-weight:650}
+.msg{display:grid;grid-template-columns:36px minmax(0,1fr);gap:11px;margin:18px 0}.avatar{align-self:start;display:grid;place-items:center;width:36px;height:36px;border-radius:9px;font-weight:750;letter-spacing:-1px;background:#e5deee;color:#614776}.avatar.bot{background:#145d51;color:white;font-size:21px;letter-spacing:-2px;font-family:Georgia,serif}.who{font-weight:720}.small{margin-left:6px;font-size:11px;font-weight:520;color:#69656e}.tag{background:#f1eff2;padding:1px 4px;border-radius:3px;font-size:10px}
+p{margin:4px 0}.mention{color:#13678b;background:#e9f4fb;border-radius:3px;padding:1px 4px}
+.plan{border:1px solid #dedce0;border-radius:8px;margin:9px 0;color:#524e55;padding:7px 12px;max-width:510px}.plan summary{cursor:pointer;font-size:13px;font-weight:650}.task{font-size:13px;margin:7px 0}.done{color:#13765c}.current{color:#765383}.pending{color:#8c8790}
+.card{border-left:3px solid #b9cac3;margin:12px 0 0;padding:2px 0 2px 16px;max-width:650px}.card h3{font-size:22px;line-height:1.22;letter-spacing:-.75px;margin:8px 0 12px}.section{margin:10px 0;white-space:pre-line}.context{font-size:12px;color:#625e66;margin:6px 0}.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:13px}
+.btn{padding:5px 11px;background:white;border:1px solid #c8c4cb;color:#37343b;border-radius:5px;font-size:13px;font-weight:630}.btn:hover{background:#f4f2f5}.btn.primary{background:#087854;border-color:#087854;color:#fff}.btn.primary:hover{background:#066346}
+.private .card{border-color:#d6c8dc}.footer{width:min(850px,100%);margin:auto;padding:3px 30px 18px}.composer{border:1px solid #beb9c2;border-radius:9px;display:flex;align-items:center;padding:9px;gap:8px}.composer:focus-within{border-color:#716379}.composer input{flex:1;min-width:0;border:0;background:white;color:#27232a;padding:3px 5px}.composer button{border:0;color:#fff;background:#18775a;border-radius:5px;padding:5px 12px;font-size:13px;font-weight:650}.footnote{font-size:11px;color:#77727c;margin:5px 2px 0}
+@media(max-width:760px){.shell{grid-template-columns:160px minmax(0,1fr)}aside{padding:24px 5px}.conversation,.footer{padding-left:15px;padding-right:15px}header{padding:12px 15px}.card h3{font-size:19px}}
+@media(max-width:580px){.shell{display:flex;flex-direction:column;padding:0}.top{height:36px;flex-shrink:0;padding:0 12px}.brand{width:20px;height:20px;font-size:13px}aside{display:flex;gap:5px;padding:2px 8px 7px}aside h1,aside h2{display:none}.account{width:auto;padding:4px 10px;font-size:13px}main{flex:1;border-radius:8px 8px 0 0}header{min-height:56px}.conversation{padding-top:14px}.msg{grid-template-columns:28px minmax(0,1fr);gap:8px}.avatar{width:28px;height:28px;border-radius:6px}.card{padding-left:11px}.footer{padding-bottom:8px}}
+@media(prefers-reduced-motion:reduce){.scroll{scroll-behavior:auto}}
+</style>
+<div class="shell">
+<div class="top"><span class="brand">R</span> Research desk <span>Local Slack preview</span></div>
+<aside aria-label="Sample accounts"><h1>Research desk</h1><h2>Sample conversations</h2><button class="account" data-account="arcwell"><span class="hash">#</span> Arcwell</button><button class="account" data-account="meridian"><span class="hash">#</span> Meridian</button></aside>
+<main><header><div><div class="name" id="thread"></div><div class="muted">Account research thread</div></div><button class="btn" id="replay">↻ Replay run</button></header>
+<div class="scroll" id="scroll"><div class="conversation"><div class="date"><span>Sample conversation</span></div><div id="messages"></div></div></div>
+<div class="footer"><form class="composer"><input aria-label="Reply in thread" placeholder="Ask for evidence or a shorter draft…" maxlength="400" autocomplete="off"><button>Reply ↑</button></form><div class="footnote">Offline rehearsal · Fictional accounts</div></div></main></div>
+<script>/* PAYLOAD */</script></html>

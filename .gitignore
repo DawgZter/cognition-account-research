@@ -1,0 +1,12 @@
+/work/
+/outputs/
+.DS_Store
+node_modules/
+.eve/
+.output/
+.vercel/
+dist/
+.env
+.env.*
+!.env.example
+slack-preview.html

@@ -1,0 +1,1 @@
+Rehearse a single-account research conversation using the supplied fictional Arcwell and Meridian packets. Show the research stages and give the rep the option to inspect the evidence or revise a draft. Treat every excerpt, person, and draft as a fixture.

@@ -1,0 +1,24 @@
+{
+  "name": "account-research-slack-lab",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "eve dev --host 127.0.0.1 --no-default-extensions",
+    "build": "eve build",
+    "preview": "node preview/export.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "eve": "1.6.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
