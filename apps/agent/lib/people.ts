@@ -35,12 +35,19 @@ type Listed = {
   current_employers?: unknown;
 };
 const sameTitle = (a: string, b: string) => slug(a) === slug(b);
+// Employment types that say a person is engaged by a company without being employed by it. These are
+// values of the index's own employment_type field for the position, matched whole. A title is never read
+// for this: “Maintenance Contractor” on a full-time position is staff, and any title on a position the
+// index types as Contract is not.
+const NON_EMPLOYEE = new Set(['contract', 'contractor', 'independent contractor', 'freelance', 'freelancer']);
+export const nonEmployee = (type?: string) => NON_EMPLOYEE.has((type ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' '));
 // What the index returned about this person's position at the company, and what that makes them. The test
 // is which employer the profile's main position belongs to, never what a title says: an investor and an
 // engineer are told apart by where their main role sits, not by the word.
 //   current       the index returned a position at the domain, and it is the profile's main one: the one
 //                 the index marks as default, the only current employer, or the one the headline title names
-//   affiliated    the index returned a position at the domain, and the main position is elsewhere
+//   affiliated    the index returned a position at the domain that is not a place on the staff: the main
+//                 position is elsewhere, or the position's employment type is contract or freelance
 //   unconfirmed   the index returned no position at the domain, so the match is all there is
 export function employmentOf(person: Listed, domain: string): Employment {
   const headline = text(person.title);
@@ -56,6 +63,10 @@ export function employmentOf(person: Listed, domain: string): Employment {
   const position = positionTitle ? `“${positionTitle}”` : 'a position with no title';
   const from = since ? `, since ${since}` : '';
   const others = employers > 1 ? ` ${employers - 1} other current ${employers === 2 ? 'position is' : 'positions are'} listed.` : '';
+  // A position the index types as contract or freelance is work for the company and not employment by it,
+  // even when it is the person's main or only position. The type is kept, so the page can show it.
+  if (nonEmployee(stated.employmentType))
+    return { status: 'affiliated', detail: `The index lists ${position} at ${domain}${from} with the employment type “${stated.employmentType}”.${others} That is a contract or freelance engagement with the company, not a place on its staff.`, ...stated };
   // Where the signals disagree, the affiliation wins: a position the index marks as not the main one is not
   // a place on the staff, even when it is the only current position returned.
   if (person.position_is_default === false)

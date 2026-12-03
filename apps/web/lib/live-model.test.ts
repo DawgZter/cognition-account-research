@@ -307,6 +307,39 @@ test('an affiliation wins over a second source, an unsure identity is not corrob
   assert.deepEqual(m.account.org.preview.map((band: any) => band.label), ['C-Suite · Tier 1', 'Engineering & Technical · Tier 1']);
 });
 
+test('a contract or freelance position is shown as an engagement, not staff, on records already saved', () => {
+  // As production saved it: a role search returned the person, the index marks the position as their main
+  // one, and the position's employment type is Contract. Both sources place a role there. Neither says employee.
+  const saved = structuredClone(list);
+  Object.assign(saved.orgChart.rows[0], { title: 'Maintenance Contractor', employment: position('current', { function: 'Operations', seniority: 'Senior', employmentType: 'Contract', positionTitle: 'Maintenance Contractor' }) });
+  saved.orgChart.rows[1].employment = position('current', { function: 'Engineering', seniority: 'Director', employmentType: 'Freelance' });
+  const shown = createModel(fromLive(saved));
+  const chart = shown.account.org;
+  // Neither is staff or listed as staff, and neither heads the overview's preview.
+  assert.deepEqual(Object.keys(groupsOf(shown)), ['Listed by the index', 'Other affiliations', 'Unconfirmed matches']);
+  assert.deepEqual(groupsOf(shown)['Listed by the index'], ['Rex Walls']);
+  assert.ok(!chart.preview.some((band: any) => band.label === 'Operations' || band.cards.some((card: any) => card.tag === 'Senior')));
+  // They stay discoverable under Other affiliations, apart from investors, with the type the index gives as the tag.
+  const affiliations = chart.groups.find((entry: any) => entry.name === 'Other affiliations');
+  assert.deepEqual(affiliations.bands.map((band: any) => [band.label, band.cards.map((card: any) => [card.name, card.title, card.tag])]), [
+    ['Main position elsewhere', [['Ida Rhodes', 'Investor here · General Partner', 'Affiliated']]],
+    ['Contract or freelance', [['Mae Jemison', 'Maintenance Contractor', 'Contract'], ['Annie Easley', 'Head of Developer Productivity', 'Freelance']]],
+  ]);
+  assert.match(affiliations.meta, /not a staff role, per the people index/);
+  assert.match(chart.note, /3 other affiliations/);
+  // A published person on a contract says so in their own record, with the type and where it came from.
+  const employment = shown.people.mae.rows.find((row: any) => row.label === 'Employment');
+  assert.equal(employment.value, 'Contract or freelance, not on the staff');
+  assert.match(employment.note, /^The people index gives this position the employment type “Contract”\./);
+  // Only the stated type decides. The same title on a full-time position stays staff, and a title is never read.
+  const fullTime = structuredClone(saved);
+  fullTime.orgChart.rows[0].employment.employmentType = 'Full-time';
+  assert.deepEqual(groupsOf(createModel(fromLive(fullTime))).Staff, ['Mae Jemison']);
+  const titled = structuredClone(list);
+  titled.orgChart.rows[0].title = 'Contract Manager';
+  assert.deepEqual(groupsOf(createModel(fromLive(titled))).Staff, ['Mae Jemison']);
+});
+
 test('the overview opens on a short summary and leaves out what is not collected', () => {
   // What the company does is the provider's text. The header carries the short form, so nothing is said twice.
   const brief = listed.account.brief;

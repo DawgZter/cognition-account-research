@@ -16,6 +16,7 @@ import {
   hosted,
   initials,
   isActive,
+  isContract,
   isPeopleList,
   isStalled,
   liveBase,
@@ -132,7 +133,11 @@ export function fromLive(account: LiveAccount): Dataset {
       rows: [
         role && { label: 'Buying role', value: `${role.label} · ${role.basis === 'evidence' ? 'source cited by the agent' : 'read from the job title'}`, note: role.rationale },
         // Both sources, when both speak: what the role search returned, then what the index lists.
-        employment && { label: 'Employment', value: standingWords[standingOf(account, row!)], note: [standingOf(account, row!) === 'corroborated' ? person.evidence.company[0] : '', employment.detail].filter(Boolean).join(' ') },
+        // A position the index types as contract or freelance says so, with the type as the index gives it.
+        employment &&
+          (isContract(account, row!)
+            ? { label: 'Employment', value: 'Contract or freelance, not on the staff', note: `The people index gives this position the employment type “${employment.employmentType}”. ${employment.detail}` }
+            : { label: 'Employment', value: standingWords[standingOf(account, row!)], note: [standingOf(account, row!) === 'corroborated' ? person.evidence.company[0] : '', employment.detail].filter(Boolean).join(' ') }),
         // A people list places no one in a department. It gives the function and seniority of the position instead, when the index states them.
         listed
           ? { label: 'Function', value: [employment?.function, employment?.seniority].filter(Boolean).join(' · ') || person.team, unknown: 'Not stated by the index' }
@@ -227,13 +232,20 @@ export function fromLive(account: LiveAccount): Dataset {
     const listGroups: TierGroup[] = [];
     if (staff.length) listGroups.push({ name: 'Staff', count: staff.length, bands: staffBands.bands, meta: 'A role search and the people index both place them here · ' + (staffBands.stated ? 'by function, most senior first' : 'by job title') });
     if (indexOnly.length) listGroups.push({ name: 'Listed by the index', count: indexOnly.length, bands: indexBands.bands, meta: 'One provider lists a main position here. No second lookup confirms it' });
-    // The position each holds here is the title shown, since that is what ties them to the company.
+    // Two kinds of affiliation, kept apart. Someone whose main position is elsewhere shows the position
+    // held here, since that is what ties them to the company. Someone engaged on a contract shows their
+    // role, tagged with the employment type exactly as the index gives it.
+    const contract = affiliated.filter((row) => isContract(account, row)),
+      elsewhere = affiliated.filter((row) => !isContract(account, row));
     if (affiliated.length)
       listGroups.push({
         name: 'Other affiliations',
         count: affiliated.length,
-        bands: [{ label: 'Main position elsewhere', cards: affiliated.map((row) => ({ ...card(row, 'Affiliated'), title: employment.get(row.id)!.positionTitle ? `${employment.get(row.id)!.positionTitle} here · ${row.title || 'main title not listed'}` : row.title || 'Title not listed' })) }],
-        meta: 'A current position here, such as investor, board member or adviser. Not staff',
+        bands: [
+          { label: 'Main position elsewhere', cards: elsewhere.map((row) => ({ ...card(row, 'Affiliated'), title: employment.get(row.id)!.positionTitle ? `${employment.get(row.id)!.positionTitle} here · ${row.title || 'main title not listed'}` : row.title || 'Title not listed' })) },
+          { label: 'Contract or freelance', cards: contract.map((row) => card(row, employment.get(row.id)!.employmentType)) },
+        ].filter((band) => band.cards.length),
+        meta: 'A position here that is not a staff role, per the people index: investor, board member, adviser, or a contract engagement',
       });
     if (unconfirmed.length) listGroups.push({ name: 'Unconfirmed matches', count: unconfirmed.length, bands: [{ label: 'Index match only', cards: unconfirmed.map((row) => card(row, 'Unconfirmed')) }], meta: 'Matched by the index. No position confirms they work here' });
     const total = chart.totalReported && chart.totalReported > chart.rows.length ? `${chart.rows.length} of ${chart.totalReported} index matches` : plural(chart.rows.length, 'index match', 'index matches') + (chart.truncated ? ', and the index may hold more' : '');

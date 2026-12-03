@@ -521,3 +521,28 @@ test('what a company does is read from its own lookup, and a failed recheck keep
   // A domain that never resolved still reads as unresolved: there was nothing to keep.
   assert.equal((await readAccount('missing.example')).identity.status, 'unresolved');
 });
+
+test('a position the index types as contract or freelance is an engagement, not staff, whatever its title', async () => {
+  const { employmentOf, nonEmployee, toRow } = await import('../lib/people.ts');
+  const listed = (type, extra = {}) => ({ full_name: 'Rex Walls', title: 'Maintenance Contractor', position_title: 'Maintenance Contractor', position_started: '2025-01-01', position_function: 'Operations', position_seniority: 'Senior', position_employment_type: type, position_is_default: true, position_at_domain: true, current_employers: 1, ...extra });
+  // The index marks the position as his main and only one. Its employment type still says he is not employed there.
+  const contract = employmentOf(listed('Contract'), 'example.com');
+  assert.deepEqual([contract.status, contract.employmentType, contract.function], ['affiliated', 'Contract', 'Operations']);
+  assert.match(contract.detail, /“Maintenance Contractor” at example\.com, since 2025-01-01 with the employment type “Contract”\. That is a contract or freelance engagement with the company, not a place on its staff\./);
+  for (const type of ['Freelance', 'contractor', 'Independent Contractor', 'CONTRACT']) assert.equal(employmentOf(listed(type), 'example.com').status, 'affiliated', type);
+  // Only the type decides. The same title on a full-time position is staff, and a type that is not stated changes nothing.
+  for (const type of ['Full-time', 'Part-time', 'Internship', 'Self-employed', null]) assert.equal(employmentOf(listed(type), 'example.com').status, 'current', String(type));
+  assert.equal(employmentOf({ ...listed('Full-time'), title: 'Contract Manager', position_title: 'Contract Manager' }, 'example.com').status, 'current');
+  assert.deepEqual([nonEmployee('Contract'), nonEmployee('Contract Manager'), nonEmployee(undefined)], [true, false, false]);
+  // The saved row keeps the type, and cannot be published on the list's word alone.
+  const row = toRow(listed('Contract'), 'example.com');
+  assert.deepEqual([row.employment.status, row.employment.employmentType], ['affiliated', 'Contract']);
+  await admit('contractor.example');
+  await updateAccount('contractor.example', (account) => {
+    // As an earlier version of the play saved it: a contract position marked as current.
+    account.orgChart = { ...account.orgChart, status: 'available', provider: 'deepline', source: 'Deepline people index', rows: [{ ...row, employment: { ...row.employment, status: 'current' } }] };
+  });
+  await assert.rejects(research.publishPerson('contractor.example', { orgRowId: row.id, relevance: 'Maintains the building.' }), /employment type “Contract”, which is a contract or freelance engagement and not a place on the staff/);
+  assert.deepEqual((await readAccount('contractor.example')).people, {});
+  await research.settleRun('contractor.example', 'completed');
+});

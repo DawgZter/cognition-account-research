@@ -2,7 +2,7 @@
 // the same evidence in the same way. Each operation writes to the account as soon as its lookup settles.
 import { deployed, playRef, ProviderError, runPlay } from './deepline.ts';
 import { enrichPhoto, saveListedPhotos, startOrgPhotoPass } from './photos.ts';
-import { companyPeople, type PeopleResult } from './people.ts';
+import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle } from './roles.ts';
 import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type Person, type Run } from './store.ts';
@@ -334,10 +334,13 @@ export async function publishPerson(domain: string, entry: Publication) {
       // A row of a people list is a match, and only one the index confirms on the staff can be published
       // on the list's word alone. An investor, an adviser or an unconfirmed match needs a lookup of their
       // own (find_people) to show they work here, and is then published by that lookup's key.
-      if (listed && row.employment?.status !== 'current')
+      // A list saved before contract positions were told apart can still mark one as current. The type decides.
+      if (listed && (row.employment?.status !== 'current' || nonEmployee(row.employment.employmentType)))
         throw new Error(
           `“${row.name}” cannot be published from the people list alone. ` +
-            (row.employment?.status === 'affiliated'
+            (nonEmployee(row.employment?.employmentType)
+              ? `The index gives their position at this company the employment type “${row.employment!.employmentType}”, which is a contract or freelance engagement and not a place on the staff.`
+              : row.employment?.status === 'affiliated'
               ? 'The index shows a position at this company while their main position is elsewhere, which is an affiliation and not a place on the staff.'
               : 'The index matched them to this company and returned no position to confirm it.') +
             ' Publish them only if find_people returns them as a current employee, using the key it gives.',

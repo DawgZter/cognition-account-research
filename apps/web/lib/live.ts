@@ -445,6 +445,12 @@ export const isPeopleList = (account: LiveAccount) => account.orgChart.provider 
 export function employmentOf(account: LiveAccount, row: OrgRow): Employment {
   return row.employment ?? { status: 'unconfirmed', detail: `Matched by the people index for ${account.domain}. The saved list holds no position to confirm current employment. A refresh reads it.` };
 }
+// Employment types that say a person is engaged by a company without being employed by it. These are
+// values of the index's own employment_type field for the position, matched whole. A title is never read
+// for this: “Maintenance Contractor” on a full-time position is staff, and any title on a position the
+// index types as Contract is not.
+const NON_EMPLOYEE = new Set(['contract', 'contractor', 'independent contractor', 'freelance', 'freelancer']);
+export const nonEmployee = (type?: string) => NON_EMPLOYEE.has((type ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' '));
 const profileOf = (url?: string) => url?.match(/linkedin\.com\/in\/([^/?#]+)/i)?.[1]?.toLowerCase();
 // Whether a second, independent lookup places the row's person at the company: a role search returned them
 // with evidence of their current employer, their identity is not in question, and the row is provably
@@ -458,15 +464,20 @@ export function corroborated(account: LiveAccount, row: OrgRow) {
   return mine && theirs ? mine === theirs : account.orgChart.rows.filter((other) => other.personKey === person.key).length === 1;
 }
 // Where a row of a people list stands, from both sources. An affiliation the index states wins over
-// everything else: an investor a role search also returned is still an investor.
+// everything else: an investor a role search also returned is still an investor, and so is a contractor.
+// Two sources placing a role at the company do not make its holder an employee when the position itself
+// is typed as contract or freelance. That is read here from the saved type, so a record saved with such a
+// position marked as current is shown correctly without being researched again.
 //   corroborated  a role search and the list both place the person at the company
 //   listed        only the index says their main position is here
-//   affiliated    the index shows a position here and a main position elsewhere
+//   affiliated    the index shows a position here that is not a place on the staff: a main position
+//                 elsewhere, or a contract or freelance engagement
 //   unconfirmed   the index matched them and returned no position
 export type Standing = 'corroborated' | 'listed' | 'affiliated' | 'unconfirmed';
+export const isContract = (account: LiveAccount, row: OrgRow) => nonEmployee(employmentOf(account, row).employmentType);
 export function standingOf(account: LiveAccount, row: OrgRow): Standing {
   const index = employmentOf(account, row).status;
-  if (index === 'affiliated') return 'affiliated';
+  if (index === 'affiliated' || isContract(account, row)) return 'affiliated';
   if (corroborated(account, row)) return 'corroborated';
   return index === 'current' ? 'listed' : 'unconfirmed';
 }
