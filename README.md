@@ -4,11 +4,12 @@ A Slack agent and a persistent account page for sales research. This repository 
 
 | Directory | Contents |
 | --- | --- |
-| [apps/web](apps/web) | Editable desktop account overview and org-chart mockups with fictional account data and sample portraits. |
+| [apps/web](apps/web) | Browsable account prototype covering the overview, engineering tools and workflows, intent, people, org chart, posts and research activity. |
 | [apps/agent](apps/agent) | Vercel Eve Slack starter with a deterministic research fixture, Block Kit interactions and local webhook tests. |
 | [Product spec](docs/account-research.md) | Account resolution, progressive enrichment, research, and planned provider integrations. |
+| [Competitive landscape](docs/competitive-landscape.md) | Sourced product capabilities, deployment examples and questions for assessing a particular buying opportunity. |
 
-Open [the overview](apps/web/index.html) locally or serve the pages with `python3 -m http.server 8000 --directory apps/web`. The overview and org chart use static sample data. The agent runs its own fixtures. A shared account store and live enrichment are future implementation work.
+Open [the overview](apps/web/index.html) locally or serve the pages with `python3 -m http.server 8000 --directory apps/web`. Detail views have shareable URLs. The account, people and evidence use fictional data, and the agent runs its own fixtures. A shared account store and live enrichment are future implementation work.
 
 For the Slack starter, use Node 24 or newer.
 

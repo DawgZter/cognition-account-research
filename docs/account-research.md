@@ -23,6 +23,16 @@ For X posts, display the actual author's handle and X avatar. A matched Crustdat
 
 Keep source links and dates with the relevant intent signal or post. Omit the standalone Sources panel and navigation tab. These provider calls describe the intended integration. The Paper examples use fictional identities and sample portraits.
 
+## Engineering tools and competitive context
+
+Research the team's engineering workflow alongside its firmographics. Record the tool, team or repository, local or hosted execution, who initiates work, who reviews it, adoption scope, dated evidence and any unresolved questions. A tool mentioned by an employee, a bounded pilot and a production default have different implications. Preserve the original product name on dated evidence.
+
+The compact account view should answer which tools a team uses, whether it is evaluating them, and what a named user or buyer has said about the experience. Record an assessment with its speaker, date and scope. A merge rate is an outcome; it does not tell us whether the buyer likes the tool or wants to switch. Unknown use and a confirmed decision to decline a product are separate states.
+
+A post can substantiate several facts while keeping a single evidence record. For example, a platform lead's dated account of a Droid pilot can update the tool's usage and feedback fields. If the lead also says the team will select a vendor next month, that decision is an intent signal. The summary can surface the upcoming decision and link to the underlying records. The rep can open the original post in context from either record. A post that only mentions routine tool use stays available as evidence without creating a new intent event.
+
+The name and layout of the tools section are under design review. The broader vendor landscape belongs in product knowledge. A replacement opportunity requires overlap on the same workflow, and actual displacement requires evidence that work or budget moved. An incumbent's customer logo alone establishes neither. [Research and buyer questions](competitive-landscape.md)
+
 ## Agent and Play responsibilities
 
 Eve owns the conversation and chooses what to investigate next based on what it learned. The number and order of research steps are open. A primitive is a capability the agent can call, such as identifying a company, enriching a person, or collecting sourced account developments. A Deepline Play can run the provider sequence, fallback logic, validation and result handling inside that capability. Exa discovery and Context.dev source reading remain available for questions outside a Play’s coverage.
