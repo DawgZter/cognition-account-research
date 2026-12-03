@@ -2,19 +2,21 @@ import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { PickBox, SearchBox } from '../../../../../components/client.tsx';
 import { More, Panel, Portrait, Stay, type Keep } from '../../../../../components/parts.tsx';
-import { PostRow, PostSheet, SourceSheet } from '../../../../../components/records.tsx';
+import { NoPosts, PostRow, PostSheet, SourceSheet } from '../../../../../components/records.tsx';
 import { Chips, readSearch, type Search } from '../../../../../components/shell.tsx';
-import { matchPosts, nameFor, one, people, plural, postAuthors, posts, sheetLabel, to } from '../../../../../lib/model.ts';
+import { one, plural } from '../../../../../lib/model.ts';
+import { accountFor } from '../../../../../lib/scope.ts';
 
-type Props = { params: Promise<{ id?: string[] }>; searchParams: Search };
-const idOf = async (params: Props['params']) => {
+type Props = { params: Promise<{ account?: string; domain?: string; id?: string[] }>; searchParams: Search };
+const load = async (params: Props['params']) => {
+  const m = await accountFor(params);
   const id = (await params).id;
-  if (id && (id.length > 1 || !posts.includes(id[0]))) notFound();
-  return id?.[0];
+  if (id && (id.length > 1 || !m.posts.includes(id[0]))) notFound();
+  return { m, id: id?.[0] };
 };
 export async function generateMetadata({ params }: Props) {
-  const id = await idOf(params);
-  return { title: id ? nameFor('posts', id) : 'Posts' };
+  const { m, id } = await load(params);
+  return { title: id ? m.nameFor('posts', id) : 'Posts' };
 }
 
 // Everything the account's people said, newest first. The list narrows three ways at once: by channel, by one
@@ -22,10 +24,18 @@ export async function generateMetadata({ params }: Props) {
 // and closes back to it. The author is chosen from the list beside the posts, or from a menu where there is no
 // room for that list. Changing any one of the three keeps the other two.
 export default async function Posts({ params, searchParams }: Props) {
-  const id = await idOf(params);
+  const { m, id } = await load(params);
+  const { matchPosts, people, postAuthors, sheetLabel, to, unsupported } = m;
+  // Nothing is collected here for this account, so the tab says that instead of offering filters over nothing.
+  if (unsupported('posts'))
+    return (
+      <Panel title="Posts" kind="posts">
+        <NoPosts />
+      </Panel>
+    );
   const { q, filter, keep: list, source, sp } = await readSearch(searchParams, 'posts');
   const authors = postAuthors();
-  // An author the fixture has no posts for falls back to everyone, as an unknown filter does.
+  // An author the account has no posts for falls back to everyone, as an unknown filter does.
   const author = authors.some(([k]) => k === one(sp.author)) ? one(sp.author) : '';
   const keep: Keep = author ? { ...list, author } : list;
   const keys = matchPosts(q, filter, author);

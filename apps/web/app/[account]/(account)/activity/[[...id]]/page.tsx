@@ -2,35 +2,41 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { RowTools } from '../../../../../components/client.tsx';
 import { Lookup, Panel, Portrait, Stay, When } from '../../../../../components/parts.tsx';
-import { RunSheet, SourceSheet } from '../../../../../components/records.tsx';
+import { RunLog, RunNotice, RunSheet, SourceSheet, runStatusOf } from '../../../../../components/records.tsx';
 import { readSearch, type Search } from '../../../../../components/shell.tsx';
-import { contactFields, found, has, hasRecord, pendingLookups, people, plural, runFor, runs, section, shortDate, to } from '../../../../../lib/model.ts';
+import { found, plural, section, shortDate } from '../../../../../lib/model.ts';
+import { accountFor } from '../../../../../lib/scope.ts';
 
-type Props = { params: Promise<{ id?: string[] }>; searchParams: Search };
-const idOf = async (params: Props['params']) => {
+type Props = { params: Promise<{ account?: string; domain?: string; id?: string[] }>; searchParams: Search };
+// The open record is a run the account holds. The sample also has the replay a local refresh produces.
+const load = async (params: Props['params']) => {
+  const m = await accountFor(params);
   const id = (await params).id;
-  if (id && (id.length > 1 || !(id[0] === 'replay' || has(runs, id[0])))) notFound();
-  return id?.[0];
+  if (id && (id.length > 1 || !m.hasRecord('activity', id[0]))) notFound();
+  return { m, id: id?.[0] };
 };
 export async function generateMetadata({ params }: Props) {
-  const id = await idOf(params);
-  return { title: id ? runFor(id).name : 'Activity' };
+  const { m, id } = await load(params);
+  return { title: id ? m.runFor(id).name : 'Activity' };
 }
 
 // Where the snapshot came from: each research run with what it recorded, beside what enrichment has filled in
-// and which lookups are still running.
+// and which lookups are still running. An account researched from a domain also keeps a log of its latest
+// run, listed under the runs: each lookup as it settled, the role searches, and what the run concluded.
 export default async function Activity({ params, searchParams }: Props) {
-  const id = await idOf(params);
+  const { m, id } = await load(params);
+  const { contactFields, hasRecord, live, pendingLookups, people, portrait, runFor, runKeys, to, unsupported } = m;
   const { source } = await readSearch(searchParams);
   // The replay is listed while it is open. It is a local view of the snapshot, so it is not kept as a run.
-  const keys = [...(id === 'replay' ? ['replay'] : []), ...Object.keys(runs)];
-  const everyone = Object.values(people),
+  const keys = runKeys(id);
+  const everyone = Object.keys(people),
     contact = contactFields(),
     resolved = contact.filter(found).length,
     waiting = pendingLookups(),
     pending = waiting.reduce((n, [, fields]) => n + fields.length, 0);
-  const rows: [string, React.ReactNode][] = [
-    [
+  const rows: [string, React.ReactNode][] = [];
+  if (contact.length)
+    rows.push([
       'Buying group contact fields',
       // The overview's progress, with the same way on to the buying group still short a work email or phone.
       <>
@@ -41,12 +47,13 @@ export default async function Activity({ params, searchParams }: Props) {
           {resolved} of {contact.length}
         </Link>
       </>,
-    ],
-    ['Profile photos', `${everyone.filter((p) => p.photo).length} of ${everyone.length}`],
-    ['X profiles', `${everyone.filter((p) => p.handle).length} of ${everyone.length}`],
-  ];
+    ]);
+  rows.push(['Profile photos', `${everyone.filter((k) => portrait(k)).length} of ${everyone.length}`]);
+  // X handles are looked up with posts, so an account that collects no posts has no count to give.
+  if (!unsupported('posts')) rows.push(['X profiles', `${everyone.filter((k) => people[k].handle).length} of ${everyone.length}`]);
   return (
     <>
+      <RunNotice />
       <div className="split has-side">
         <div className="split-main">
           <Panel title="Research runs" n={keys.length}>
@@ -61,6 +68,7 @@ export default async function Activity({ params, searchParams }: Props) {
                 const r = runFor(k);
                 // The same records the inspector lists: the ones this account still holds.
                 const records = r.outputs.filter(([name, key]: [string, string]) => hasRecord(section(name), key)).length;
+                const status = runStatusOf(r);
                 return (
                   <li className={'row rowlink run-row' + (id === k ? ' selected' : '') + (k === 'replay' ? ' flash' : '')} key={k}>
                     <span className="c-time">{k === 'replay' ? 'Local replay' : <When date={r.date} label={shortDate(r.date) + ', ' + r.time} />}</span>
@@ -68,18 +76,19 @@ export default async function Activity({ params, searchParams }: Props) {
                       <Stay className="stretch name" href={to('activity', k)} swap={Boolean(id)} aria-current={id === k ? 'true' : undefined}>
                         {r.name}
                       </Stay>
+                      {/* A run with no saved sources says who ran it instead of counting none. */}
                       <span className="sub">
-                        {plural(records, 'record')} · {plural(r.evidence.length, 'source')}
+                        {plural(records, 'record')} · {r.sub ?? plural(r.evidence.length, 'source')}
                       </span>
                     </span>
                     <span className="c-main">{r.summary}</span>
                     <span className="c-by">
                       <span className="status">
-                        <i className="dot ok" />
-                        Completed
+                        <i className={'dot ' + status.dot} />
+                        {status.label}
                       </span>
                     </span>
-                    <RowTools href={to('activity', k)} swap={Boolean(id)} source={to('activity', k, { evidence: r.evidence[0] })} />
+                    <RowTools href={to('activity', k)} swap={Boolean(id)} source={r.evidence[0] ? to('activity', k, { evidence: r.evidence[0] }) : undefined} />
                   </li>
                 );
               })}
@@ -96,7 +105,8 @@ export default async function Activity({ params, searchParams }: Props) {
                   {plural(pending, 'lookup')} pending
                 </span>
               ) : (
-                'Complete'
+                // A researched account's enrichment is as settled as its latest run.
+                (live?.run.label ?? 'Complete')
               )
             }
           >
@@ -130,6 +140,7 @@ export default async function Activity({ params, searchParams }: Props) {
           </Panel>
         </div>
       </div>
+      <RunLog />
       {source ? (
         <SourceSheet k={source} closeHref={to('activity')} back={id ? { href: to('activity', id), label: runFor(id).name } : undefined} />
       ) : id ? (

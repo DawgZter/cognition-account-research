@@ -3,23 +3,34 @@ import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { SearchBox } from '../../../../../components/client.tsx';
 import { Dot, Icon, More, Panel } from '../../../../../components/parts.tsx';
-import { SourceSheet, ToolRow, ToolSheet, VendorRow, VendorSheet, WorkflowSheet } from '../../../../../components/records.tsx';
+import { NoTools, SourceSheet, ToolRow, ToolSheet, VendorRow, VendorSheet, WorkflowSheet } from '../../../../../components/records.tsx';
 import { readSearch, type Search } from '../../../../../components/shell.tsx';
-import { categories, coveredCategories, has, nameFor, to, toolResults, toolsUsed, vendors, workflows } from '../../../../../lib/model.ts';
+import { has } from '../../../../../lib/model.ts';
+import { accountFor } from '../../../../../lib/scope.ts';
 
-type Props = { params: Promise<{ id?: string[] }>; searchParams: Search };
-const idOf = async (params: Props['params']) => {
+type Props = { params: Promise<{ account?: string; domain?: string; id?: string[] }>; searchParams: Search };
+// The open record is one the account holds: a tool, a workflow, a vendor reference, or the vendor list itself.
+const load = async (params: Props['params']) => {
+  const m = await accountFor(params);
   const id = (await params).id;
-  if (id && (id.length > 1 || !(id[0] === 'comparisons' || has(toolsUsed, id[0]) || has(workflows, id[0]) || has(vendors, id[0])))) notFound();
-  return id?.[0];
+  if (id && (id.length > 1 || !m.hasRecord('tools', id[0]))) notFound();
+  return { m, id: id?.[0] };
 };
 export async function generateMetadata({ params }: Props) {
-  const id = await idOf(params);
-  return { title: id ? nameFor('tools', id) : 'Agentic tools' };
+  const { m, id } = await load(params);
+  return { title: id ? m.nameFor('tools', id) : 'Agentic tools' };
 }
 
 export default async function Tools({ params, searchParams }: Props) {
-  const id = await idOf(params);
+  const { m, id } = await load(params);
+  const { account, categories, coveredCategories, nameFor, to, toolResults, unsupported, vendors, workflows } = m;
+  // Nothing is collected here for this account, so the tab says that instead of listing empty categories.
+  if (unsupported('tools'))
+    return (
+      <Panel title="Agentic tools" kind="tools">
+        <NoTools />
+      </Panel>
+    );
   const { q, keep, source } = await readSearch(searchParams);
   // Vendor comparisons are product knowledge, kept apart from what was observed at the account.
   if (id === 'comparisons' || has(vendors, id)) {
@@ -30,7 +41,7 @@ export default async function Tools({ params, searchParams }: Props) {
           <Icon name="left" size={14} />
           Agentic tools
         </Link>
-        <Panel title="Vendor comparisons" n={Object.keys(vendors).length} meta="No confirmed use at Halden">
+        <Panel title="Vendor comparisons" n={Object.keys(vendors).length} meta={'No confirmed use at ' + account.short}>
           <ul className="rows">
             {Object.keys(vendors).map((k) => (
               <VendorRow k={k} selected={open} swap={Boolean(open)} key={k} />
@@ -55,7 +66,7 @@ export default async function Tools({ params, searchParams }: Props) {
           Evidence in {coveredCategories()} of {categories.length} categories
         </p>
         <div className="toolbar-end">
-          <More href={to('tools', 'comparisons')}>Vendor comparisons</More>
+          {Object.keys(vendors).length > 0 && <More href={to('tools', 'comparisons')}>Vendor comparisons</More>}
           <Suspense>
             <SearchBox label="Search tools" />
           </Suspense>
@@ -113,7 +124,7 @@ export default async function Tools({ params, searchParams }: Props) {
           <Panel title="Vendor comparisons" n={vendorMatches.length}>
             <ul className="rows">
               {vendorMatches.map(([k]) => (
-                <VendorRow k={k} note="No confirmed use at Halden" key={k} />
+                <VendorRow k={k} note={'No confirmed use at ' + account.short} key={k} />
               ))}
             </ul>
           </Panel>

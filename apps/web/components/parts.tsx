@@ -1,13 +1,34 @@
 // Shared, server-rendered building blocks. Class names match app/globals.css.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { age, found, initials, parseDate, people, sourceKind, sourceName, to } from '../lib/model.ts';
+import { found, initials, parseDate } from '../lib/model.ts';
+import { model } from '../lib/scope.ts';
 import { CopyValue } from './client.tsx';
 import { Glyph, Icon, Line } from './icons.tsx';
 
 export { Glyph, Icon, Line };
-export const SourceIcon = ({ k, size = 12 }: { k: string; size?: number }) =>
-  sourceKind(k) === 'doc' ? <Icon name="doc" size={size} /> : <Glyph name={sourceKind(k)} size={size} />;
+// An account's own mark: the glyph drawn for it, its logo, or the first letter of its name.
+export type AccountMark = { glyph?: string; logo?: string; letter?: string };
+export function Mark({ mark, size = 48, className = '' }: { mark: AccountMark; size?: number; className?: string }) {
+  if (mark.glyph) return <Glyph name={mark.glyph} size={size} className={className} />;
+  if (mark.logo)
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img className={(className + ' logo-mark').trim()} src={mark.logo} alt="" width={size} height={size} />
+    );
+  return (
+    <span className={(className + ' monogram').trim()} style={{ width: size, height: size, fontSize: Math.round(size / 2.6) }} aria-hidden="true">
+      {mark.letter}
+    </span>
+  );
+}
+// A source on the account's own site carries the account's mark.
+export function SourceIcon({ k, size = 12 }: { k: string; size?: number }) {
+  const { account, sourceKind } = model();
+  const kind = sourceKind(k);
+  if (kind === 'doc') return <Icon name="doc" size={size} />;
+  return kind === 'company' ? <Mark mark={account.mark} size={size} /> : <Glyph name={kind} size={size} />;
+}
 
 // Links that keep the reader where they are. Records open beside the list, so the page must not jump.
 // `swap` replaces the open record in history instead of stacking another entry behind it.
@@ -20,37 +41,48 @@ export type Keep = Record<string, string>;
 export const srcHref = (k: string, keep: Keep = {}) => '?' + new URLSearchParams({ ...keep, evidence: k });
 export const Src = ({ k, keep, children }: { k: string; keep?: Keep; children?: ReactNode }) => (
   <Stay className="src" href={srcHref(k, keep)}>
-    {children ?? sourceName(k)}
+    {children ?? model().sourceName(k)}
   </Stay>
 );
 export const When = ({ date, label }: { date: string; label?: string }) => (
   <time dateTime={parseDate(date).iso} title={date}>
-    {label ?? age(date)}
+    {label ?? model().age(date)}
   </time>
 );
-export const Portrait = ({ k, size = 32 }: { k: string; size?: number }) =>
-  people[k].photo ? (
-    // Portraits are small local files, so plain images avoid an optimizer round trip.
+// A portrait, or initials when none is on record. `src` is the image's address on this server.
+// `lazy` is for long lists, such as an org chart of several hundred people.
+export const Face = ({ src, name, size = 32, lazy }: { src?: string | null; name: string; size?: number; lazy?: boolean }) =>
+  src ? (
+    // Portraits are small files served by this app, so plain images avoid an optimizer round trip.
     // eslint-disable-next-line @next/next/no-img-element
-    <img className={'portrait s' + size} src={`/profile-${people[k].photo}.jpg`} alt="" width={size} height={size} decoding="async" />
+    <img className={'portrait s' + size} src={src} alt="" width={size} height={size} loading={lazy ? 'lazy' : undefined} decoding="async" />
   ) : (
     <span className={'portrait initials s' + size} aria-hidden="true">
-      {initials(people[k].name)}
+      {initials(name)}
     </span>
   );
+export function Portrait({ k, size = 32 }: { k: string; size?: number }) {
+  const { people, portrait } = model();
+  return <Face src={portrait(k)} name={people[k].name} size={size} />;
+}
 const roleTone: Record<string, string> = { Champion: 'dark', Security: 'amber', 'Devin admin': 'blue' };
 export const Pill = ({ children, tone = '' }: { children: ReactNode; tone?: string }) => (
   <span className={('pill ' + (tone || '')).trim()}>{children}</span>
 );
-export const Role = ({ k }: { k: string }) => <Pill tone={roleTone[people[k].role]}>{people[k].role}</Pill>;
+// A person's part in the purchase. An account can set the pill's tone itself, as a researched account does to
+// tell a role with a cited source from one read off a job title. No role on record shows no pill.
+export function Role({ k }: { k: string }) {
+  const p = model().people[k];
+  return p.role ? <Pill tone={p.roleTone ?? roleTone[p.role]}>{p.role}</Pill> : null;
+}
 export const Count = ({ n }: { n: number }) => <span className="count">{n}</span>;
 export const Dot = ({ signal = '' }: { signal?: string }) => (
   <i className={'dot' + (signal === 'Pilot' ? ' amber' : signal === 'Unknown' || signal === 'Unconfirmed' ? ' hollow' : '')} />
 );
 export const Who = ({ k, size = 18, className = 'who', href, children }: { k: string; size?: number; className?: string; href?: string; children?: ReactNode }) => (
-  <Link className={className} href={href ?? to('people', k)} prefetch={false} scroll={!href}>
+  <Link className={className} href={href ?? model().to('people', k)} prefetch={false} scroll={!href}>
     <Portrait k={k} size={size} />
-    <span>{children ?? people[k].name}</span>
+    <span>{children ?? model().people[k].name}</span>
   </Link>
 );
 // A lookup still to come. The ring and bar animate only while a refresh runs. The words stay for anyone not

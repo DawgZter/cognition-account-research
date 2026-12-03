@@ -1,0 +1,531 @@
+// Reads researched accounts from the store the agent writes. Server only: pages import this, client components never do.
+// The document shapes are defined in apps/agent/lib/store.ts. This side only reads them.
+import { existsSync, readFileSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+
+export const SCHEMA = 1;
+export type Field = { status: 'pending' | 'found' | 'missing' | 'error' | 'skipped'; value?: string; source?: string; validated?: boolean; validation?: string; lineType?: string; detail?: string; checkedAt?: string };
+export type Photo = { status: Field['status']; file?: string; type?: string; source?: string; detail?: string; tried?: string[]; checkedAt?: string };
+export type LivePerson = {
+  key: string;
+  name: string;
+  firstName: string;
+  lastName: string;
+  title: string;
+  linkedinUrl?: string;
+  location?: string;
+  source: string;
+  confidence?: string;
+  needsReview?: boolean;
+  foundBy: string[];
+  evidence: { role: string[]; company: string[]; identity: string[] };
+  observedAt: string;
+  publishedAt?: string;
+  buyingRole?: { label: string; basis: 'title' | 'evidence'; rationale: string };
+  relevance?: string;
+  team?: string;
+  email: Field;
+  phone: Field;
+  // A portrait the agent saved after checking it belongs to this person.
+  photo?: Photo;
+  org?: { department?: string; jobFunction?: string; tier?: number; subTier?: number; lastUpdated?: string; source: string };
+};
+export type OrgRow = { id: string; name: string; firstName: string; lastName: string; title: string; department: string; jobFunction?: string; tier?: number; subTier?: number; lastUpdated?: string; personKey?: string; photo?: Photo; linkedinUrl?: string; location?: string };
+export type Step = { at: string; label: string; status: 'running' | 'done' | 'failed' | 'skipped'; detail?: string; source?: string };
+export type LiveAccount = {
+  schema: number;
+  domain: string;
+  createdAt: string;
+  updatedAt: string;
+  identity: { status: 'pending' | 'resolved' | 'unresolved' | 'error'; source: string; checkedAt?: string; detail?: string; name?: string; linkedinUrl?: string; industry?: string; headcount?: number; hq?: string; hqCountry?: string; foundedYear?: number; totalFundingUsd?: number; fundingStage?: string; lastFundingDate?: string };
+  run: { id: string; kind: 'first' | 'refresh'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; mode: 'agent' | 'scripted'; model: string; sessionId?: string; startedAt: string; updatedAt: string; finishedAt?: string; error?: string; summary?: string; steps: Step[] };
+  history: { id: string; kind: string; status: string; mode: string; model: string; startedAt: string; finishedAt?: string; error?: string }[];
+  people: Record<string, LivePerson>;
+  searches: { at: string; question: string; roles: string[]; found: number; newPeople: number; missReason?: string; error?: string }[];
+  orgChart: {
+    status: 'not_run' | 'pending' | 'available' | 'unavailable' | 'error';
+    source: string;
+    // "deepline" is a plain list of people with titles: no department, no tier. Absent means ZoomInfo.
+    provider?: 'zoominfo' | 'deepline';
+    checkedAt?: string;
+    detail?: string;
+    company?: { id: string; name: string; website: string };
+    totalReported?: number;
+    filter?: string;
+    truncated?: boolean;
+    // What the latest read returned: the allowance, ZoomInfo's totals, and the people actually kept.
+    fetched?: { limit: number; companyTotal?: number; reported?: number; pages: number; returned: number; unique: number; repeated: number; unnamed: number; order: string };
+    rows: OrgRow[];
+    // The photo pass over the rows. It runs on after the research run, a batch at a time.
+    photos?: { status: 'running' | 'paused' | 'done'; updatedAt: string; error?: string };
+    // Reserved for edges a provider states. Nothing writes them yet, and the pages draw none.
+    reportingLines: unknown[];
+  };
+  recommendation?: { person: string; rationale: string; basis: 'agent' | 'scripted'; at: string };
+  coverage: { role: string; status: 'covered' | 'searched' | 'waiting' | 'limited'; people: string[]; note: string }[];
+  gaps: { at: string; question: string; reason: string }[];
+  stopReason?: string;
+  // Set by this reader, never stored: the record came from the snapshot bundled with the app, not the live store.
+  bundled?: true;
+};
+
+// ---------------------------------------------------------------- Store
+// Only a local workspace looks for the repository around it. The ignore comments keep the build from
+// packaging the whole project with the server because of this walk: a hosted copy never runs it.
+function repositoryRoot(from = process.cwd()) {
+  for (let dir = resolve(/*turbopackIgnore: true*/ from); ; dir = dirname(dir)) {
+    if (existsSync(join(/*turbopackIgnore: true*/ dir, 'apps', 'web', 'package.json'))) return dir;
+    if (dirname(dir) === dir) return resolve(/*turbopackIgnore: true*/ from);
+  }
+}
+// Where this copy of the app reads accounts from.
+//   files     a local workspace: the folder the agent beside it writes
+//   blob      a deployed copy with the hosted store connected: the private Vercel Blob store the hosted
+//             agent writes. Research and refresh work, and the page fills in as the agent saves.
+//   snapshot  a deployed copy with no store: the accounts bundled in apps/web/hosted-accounts, read-only
+// Vercel sets VERCEL. GTM_HOSTED_SNAPSHOT=1 turns the read-only mode on anywhere, to try it locally, and
+// ACCOUNT_STORE=blob points a local copy at the hosted records.
+export type StoreMode = 'files' | 'blob' | 'snapshot';
+export const deployed = () => Boolean(process.env.VERCEL);
+export function storeMode(): StoreMode {
+  if (process.env.GTM_HOSTED_SNAPSHOT) return 'snapshot';
+  const wanted = process.env.ACCOUNT_STORE;
+  if (wanted === 'blob' || (deployed() && wanted !== 'files')) return process.env.BLOB_READ_WRITE_TOKEN || wanted === 'blob' ? 'blob' : 'snapshot';
+  return 'files';
+}
+// A read-only copy: nothing is researched or refreshed here, and a record saved mid-run reads as settled.
+export const hosted = () => storeMode() === 'snapshot';
+// The snapshot has the store's own layout: <domain>.json, and photos/<domain>/<file> for the portraits
+// those records name. next.config.ts traces the folder into every server route.
+export const HOSTED_DIR = 'hosted-accounts';
+const bundledDir = () => join(process.cwd(), HOSTED_DIR);
+export const storeDir = () =>
+  hosted()
+    ? bundledDir()
+    : process.env.ACCOUNT_STORE_DIR
+      ? resolve(/*turbopackIgnore: true*/ process.env.ACCOUNT_STORE_DIR)
+      : join(/*turbopackIgnore: true*/ repositoryRoot(), 'work', 'accounts');
+export const HOSTED_NOTE = 'This hosted copy shows saved research. New research and refresh run from a local workspace.';
+export const BUNDLED_NOTE = 'This account is a saved snapshot bundled with the app. Copy it to the hosted store with “npm run seed:hosted” before refreshing it here, so the saved record is kept.';
+// What the entry form does on a read-only copy: open the saved account, or say plainly that there is none.
+export async function openSaved(input: unknown): Promise<{ ok: true; href: string } | { ok: false; error: string }> {
+  const domain = normalizeDomain(input);
+  if (!domain) return { ok: false, error: 'Enter a company domain, such as vercel.com.' };
+  if (await readLive(domain)) return { ok: true, href: liveBase(domain) };
+  return { ok: false, error: `${domain} has no saved research here. ${HOSTED_NOTE}` };
+}
+
+// ---------------------------------------------------------------- The research agent
+// AGENT_URL, then this deployment's own address (the agent is a service of the same Vercel project, under
+// /eve/v1), then the address a running `eve dev` recorded for the agent beside this app, then the port
+// `npm run dev` uses.
+export function agentUrl() {
+  let url = process.env.AGENT_URL;
+  if (!url && deployed() && process.env.VERCEL_URL) url = 'https://' + process.env.VERCEL_URL;
+  if (!url) {
+    try {
+      url = JSON.parse(readFileSync(join(/*turbopackIgnore: true*/ repositoryRoot(), 'apps', 'agent', '.eve', 'dev-server-state.v1.json'), 'utf8')).url;
+    } catch {
+      /* No dev server has run for the agent. */
+    }
+  }
+  return (typeof url === 'string' && url ? url : 'http://127.0.0.1:4317').replace(/\/$/, '');
+}
+// The agent's research routes start paid lookups, so on a deployment they accept one caller: this
+// project's own server code, proved by the project's OIDC token. The token is minted by Vercel for each
+// request and never reaches the browser. A deployment behind Deployment Protection also needs the
+// project's automation bypass secret for one service to reach the other.
+export async function agentHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (!deployed()) return headers;
+  const token = await projectToken();
+  // Without one the agent answers 401 and the caller reports it.
+  if (token) headers.authorization = 'Bearer ' + token;
+  if (process.env.VERCEL_AUTOMATION_BYPASS_SECRET) headers['x-vercel-protection-bypass'] = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+  return headers;
+}
+// Vercel hands every function invocation the project's token. The helper reads it from the invocation,
+// and the request header is the same token by the other door.
+async function projectToken(): Promise<string | null> {
+  try {
+    const { getVercelOidcToken } = await import('@vercel/oidc');
+    const token = await getVercelOidcToken();
+    if (token) return token;
+  } catch {
+    /* Try the request's own header. */
+  }
+  try {
+    const { headers } = await import('next/headers');
+    return (await headers()).get('x-vercel-oidc-token');
+  } catch {
+    return null;
+  }
+}
+export type AgentReply = { status: number; body: any | null };
+// One call to the agent. Null when it could not be reached at all.
+export async function askAgent(path: string, init: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number } = {}): Promise<AgentReply | null> {
+  try {
+    const response = await fetch(agentUrl() + path, {
+      method: init.method ?? 'GET',
+      headers: await agentHeaders(),
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(init.timeoutMs ?? 30_000),
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  } catch {
+    return null;
+  }
+}
+// Why the agent did not do what was asked, in words the person at the page can act on.
+export function agentProblem(reply: AgentReply | null) {
+  if (!reply) return deployed() ? 'The research service is not answering. Check that the agent service deployed with this app.' : `The research agent is not answering at ${agentUrl()}. Start it with “npm run dev” in the repository root, then try again.`;
+  if (typeof reply.body?.error === 'string') return reply.body.error as string;
+  // Deployment Protection answers with its own sign-in page, which is not the agent's JSON.
+  if (deployed() && [301, 302, 307, 308, 401, 403].includes(reply.status))
+    return `The research service refused this app’s request (${reply.status}). With Deployment Protection on, enable Protection Bypass for Automation for the project so VERCEL_AUTOMATION_BYPASS_SECRET is set, then redeploy.`;
+  return `The research agent returned ${reply.status}.`;
+}
+
+// ---------------------------------------------------------------- Hosted store
+// The few Blob reads this app makes. Tests replace them with an in-memory stand-in.
+export type BlobReader = { text(path: string): Promise<string | null>; bytes(path: string): Promise<Buffer | null>; list(prefix: string): Promise<string[]> };
+let injected: BlobReader | null = null;
+export const setBlobReader = (reader: BlobReader | null) => void (injected = reader);
+let real: Promise<BlobReader> | null = null;
+function blobReader(): Promise<BlobReader> {
+  if (injected) return Promise.resolve(injected);
+  return (real ??= (async () => {
+    const token = process.env.BLOB_READ_WRITE_TOKEN;
+    if (!token) throw new Error('BLOB_READ_WRITE_TOKEN is not set.');
+    const blob = await import('@vercel/blob');
+    const access = 'private' as const;
+    return {
+      // Records change while research runs, so they are read from origin and never from the CDN.
+      async text(path) {
+        const found = await blob.get(path, { access, token, useCache: false });
+        return found?.statusCode === 200 ? await new Response(found.stream).text() : null;
+      },
+      async bytes(path) {
+        const found = await blob.get(path, { access, token });
+        return found?.statusCode === 200 ? Buffer.from(await new Response(found.stream).arrayBuffer()) : null;
+      },
+      async list(prefix) {
+        const paths: string[] = [];
+        for (let cursor: string | undefined; ; ) {
+          const page = await blob.list({ prefix, token, cursor, limit: 1000 });
+          paths.push(...page.blobs.map((entry) => entry.pathname));
+          if (!page.hasMore || !page.cursor) return paths;
+          cursor = page.cursor;
+        }
+      },
+    };
+  })());
+}
+// The same prefix the agent writes under.
+const blobPrefix = () => (process.env.ACCOUNT_STORE_PREFIX || 'accounts').replace(/^\/+|\/+$/g, '');
+
+const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+// Mirrors the agent's rule, so the address a rep lands on is the one the agent stores under.
+export function normalizeDomain(input: unknown): string | null {
+  if (typeof input !== 'string' || !input.trim()) return null;
+  let host = input.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  if (host.includes('@')) host = host.slice(host.lastIndexOf('@') + 1);
+  host = host.split(/[/?#]/)[0].replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, '');
+  const labels = host.split('.');
+  return labels.length >= 2 && host.length <= 253 && labels.every((label) => LABEL.test(label)) && /^[a-z]{2,}$/.test(labels.at(-1)!) ? host : null;
+}
+const parse = (text: string | null) => {
+  if (!text) return null;
+  try {
+    const account = JSON.parse(text) as LiveAccount;
+    return account.schema === SCHEMA ? account : null;
+  } catch {
+    // Caught between the agent's write and rename. The next poll reads it.
+    return null;
+  }
+};
+const fromFile = (dir: string, domain: string) => readFile(join(dir, domain + '.json'), 'utf8').then(parse, () => null);
+export async function readLive(domain: string): Promise<LiveAccount | null> {
+  if (normalizeDomain(domain) !== domain) return null;
+  if (storeMode() !== 'blob') return fromFile(storeDir(), domain);
+  const live = parse(await (await blobReader()).text(`${blobPrefix()}/${domain}.json`));
+  if (live) return live;
+  // Not in the live store yet. A record bundled with the app is still shown, marked as the snapshot it is.
+  const bundled = await fromFile(bundledDir(), domain);
+  return bundled ? { ...bundled, bundled: true } : null;
+}
+const jsonNames = (names: string[]) => names.filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -5));
+export async function listLive(): Promise<LiveAccount[]> {
+  let domains: string[];
+  if (storeMode() === 'blob') {
+    const prefix = blobPrefix() + '/';
+    const stored = (await (await blobReader()).list(prefix)).map((path) => path.slice(prefix.length)).filter((name) => !name.includes('/'));
+    domains = [...new Set([...jsonNames(stored), ...jsonNames(await readdir(bundledDir()).catch(() => [] as string[]))])];
+  } else domains = jsonNames(await readdir(storeDir()).catch(() => [] as string[]));
+  const accounts = await Promise.all(domains.map((domain) => readLive(domain)));
+  return accounts.filter((account): account is LiveAccount => Boolean(account)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+// ---------------------------------------------------------------- Portraits
+const PHOTO_FILE = /^[a-z0-9-]+\.(jpg|png|webp)$/;
+const photoTypes: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+const stem = (file: string) => file.slice(0, file.lastIndexOf('.'));
+// The image files an account's record names, for a published person or an org chart row.
+const namedPhotos = (account: LiveAccount) =>
+  new Map(
+    [...Object.values(account.people).filter((person) => person.publishedAt).map((person) => person.photo), ...account.orgChart.rows.map((row) => row.photo)]
+      .filter((photo): photo is Photo & { file: string } => Boolean(photo?.status === 'found' && photo.file && PHOTO_FILE.test(photo.file)))
+      .map((photo) => [stem(photo.file), photo.file]),
+  );
+// An org chart page asks for hundreds of portraits at once. In the hosted store each check would read the
+// whole record again, so what the record names is remembered for a moment. A name it does not know yet
+// (a portrait saved since) is checked against a fresh read before it is refused.
+const remembered = new Map<string, { at: number; bundled: boolean; files: Map<string, string> }>();
+async function photoIndex(domain: string, key: string) {
+  const fresh = async () => {
+    const account = await readLive(domain);
+    if (!account) return null;
+    const entry = { at: Date.now(), bundled: Boolean(account.bundled), files: namedPhotos(account) };
+    if (storeMode() === 'blob') remembered.set(domain, entry);
+    return entry;
+  };
+  const known = storeMode() === 'blob' ? remembered.get(domain) : undefined;
+  if (known && Date.now() - known.at < 30_000 && (known.files.has(key) || Date.now() - known.at < 2_000)) return known;
+  return fresh();
+}
+// A saved image by its file name without the extension, or null. Only a file that the account's own
+// record names for a published person or an org chart row is ever read.
+export async function readPhoto(domain: string, key: string): Promise<{ bytes: Buffer; type: string } | null> {
+  if (normalizeDomain(domain) !== domain) return null;
+  const index = await photoIndex(domain, key);
+  const file = index?.files.get(key);
+  if (!index || !file) return null;
+  const type = photoTypes[file.split('.').at(-1)!];
+  try {
+    if (storeMode() === 'blob' && !index.bundled) {
+      const bytes = await (await blobReader()).bytes(`${blobPrefix()}/photos/${domain}/${file}`);
+      return bytes ? { bytes, type } : null;
+    }
+    return { bytes: await readFile(join(index.bundled ? bundledDir() : storeDir(), 'photos', domain, file)), type };
+  } catch {
+    return null;
+  }
+}
+// The address of a saved portrait on this server, or null when there is none and initials are shown.
+export const photoSrc = (account: LiveAccount, photo?: Photo | null) =>
+  photo?.status === 'found' && photo.file && PHOTO_FILE.test(photo.file) ? `${liveBase(account.domain)}/photo/${stem(photo.file)}?v=${(photo.checkedAt ?? '').replace(/\D/g, '').slice(0, 14)}` : null;
+// A published person's own portrait first, then the one saved for their org chart row.
+export const portraitOf = (person?: LivePerson | null, row?: OrgRow | null) => (person?.photo?.status === 'found' ? person.photo : row?.photo?.status === 'found' ? row.photo : (person?.photo ?? row?.photo));
+// The chart's totals in plain words: how many people are shown, out of how many ZoomInfo lists in the
+// departments read, and how many it lists at the company in all.
+export function chartScope(account: LiveAccount) {
+  const chart = account.orgChart;
+  // A people list has no total: the index says only whether it had more than it was asked for.
+  if (chart.provider === 'deepline') return plural(chart.rows.length, 'person', 'people') + (chart.truncated ? ', and the index may list more' : '');
+  const reported = chart.fetched?.reported ?? chart.totalReported;
+  const departments = chart.filter?.split(/,\s*/).join(', ');
+  const shown = reported && reported !== chart.rows.length ? `${chart.rows.length} of ${reported} people` : plural(chart.rows.length, 'person', 'people');
+  const company = chart.fetched?.companyTotal && chart.fetched.companyTotal !== reported ? ` (${chart.fetched.companyTotal} at the company)` : '';
+  return `${shown}${departments ? ' in ' + departments : ''}${company}`;
+}
+// How far the photo pass over the org chart has got. A pass that last wrote minutes ago has stopped.
+// The agent marks a running pass alive at least every 30 seconds, so three minutes of silence means it stopped.
+export function orgPhotos(account: LiveAccount, nowMs = Date.now()) {
+  const rows = account.orgChart.rows;
+  const state = account.orgChart.photos;
+  // Nothing runs on a read-only copy or for a bundled snapshot, whatever state it was saved in.
+  const running = !hosted() && !account.bundled && state?.status === 'running' && nowMs - Date.parse(state.updatedAt) < 3 * 60_000;
+  return { total: rows.length, found: rows.filter((row) => row.photo?.status === 'found').length, waiting: rows.filter((row) => !row.photo?.checkedAt).length, running };
+}
+
+// ---------------------------------------------------------------- Addresses
+export const liveBase = (domain: string) => '/accounts/' + domain;
+export function liveTo(domain: string, section = '', key?: string | null, query: Record<string, string | undefined> = {}) {
+  const q = new URLSearchParams();
+  for (const [name, value] of Object.entries(query)) if (value) q.set(name, value);
+  return liveBase(domain) + (section ? '/' + section : '') + (key ? '/' + encodeURIComponent(key) : '') + (q.size ? '?' + q : '');
+}
+
+// ---------------------------------------------------------------- People
+const roleOrder = ['Champion', 'Owner', 'Evaluator', 'Possible evaluator', 'Sponsor', 'Possible sponsor', 'Approver', 'Practitioner', 'Security', 'Procurement', 'Contact'];
+const rank = (person: LivePerson) => {
+  const at = roleOrder.indexOf(person.buyingRole?.label ?? '');
+  return at < 0 ? roleOrder.length : at;
+};
+// Published people, the recommended first contact leading, then by buying role.
+export function buyingGroup(account: LiveAccount) {
+  const first = account.recommendation?.person;
+  return Object.values(account.people)
+    .filter((person) => person.publishedAt)
+    .sort((a, b) => Number(b.key === first) - Number(a.key === first) || rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+// Research in progress. A read-only copy has no agent, so a snapshot taken mid-run reads as settled.
+// A run still marked open that has saved nothing for twenty minutes has stopped: every lookup that settles
+// writes to the record, so the agent would let a refresh replace it, and the page stops waiting for it.
+export const STALLED_MS = 20 * 60_000;
+const open = (account: LiveAccount) => account.run.status === 'running' || account.run.status === 'queued';
+export const isStalled = (account: LiveAccount, nowMs = Date.now()) => open(account) && nowMs - Date.parse(account.run.updatedAt) >= STALLED_MS;
+export const isActive = (account: LiveAccount, nowMs = Date.now()) => !hosted() && !account.bundled && open(account) && !isStalled(account, nowMs);
+// What a rendered page was built from, as one comparable value, and whether anything is still writing.
+// The page keeps the version it was rendered with and asks for the current one: when they differ, the
+// record has moved on (a run started elsewhere, a refresh, photos arriving) and the page reads it again.
+export function liveState(account: LiveAccount, nowMs = Date.now()) {
+  const photos = account.orgChart.photos;
+  const active = isActive(account, nowMs) || orgPhotos(account, nowMs).running;
+  return { version: [account.updatedAt, account.run.id, account.run.status, photos?.status ?? '', active ? 'active' : isStalled(account, nowMs) ? 'stalled' : 'idle'].join('|'), active };
+}
+// A field still marked pending after the run ended was never looked up.
+export const fieldState = (account: LiveAccount, field: Field): Field['status'] => (field.status === 'pending' && !isActive(account) ? 'skipped' : field.status);
+export function contactProgress(account: LiveAccount) {
+  const fields = buyingGroup(account).flatMap((person) => [person.email, person.phone]);
+  return { total: fields.length, found: fields.filter((f) => f.status === 'found').length, pending: isActive(account) ? fields.filter((f) => f.status === 'pending').length : 0 };
+}
+export const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => part[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+export const displayName = (account: LiveAccount) => account.identity.name || account.domain;
+
+// ---------------------------------------------------------------- Org chart
+const departmentOrder = [/c-suite|executive/i, /engineer|technical|technology/i, /\bit\b|information/i, /product/i, /operations/i];
+const departmentRank = (name: string) => {
+  const at = departmentOrder.findIndex((pattern) => pattern.test(name));
+  return at < 0 ? departmentOrder.length : at;
+};
+// ZoomInfo ranks tiers from 1. It returns 0 for a person it has not placed, which is no tier at all.
+export const tierOf = (placement: { tier?: number }) => (placement.tier && placement.tier > 0 ? placement.tier : null);
+export const tierLabel = (placement: { tier?: number; subTier?: number }) => (tierOf(placement) == null ? '' : 'Tier ' + placement.tier + (placement.subTier ? '.' + placement.subTier : ''));
+export type Department = { name: string; rows: OrgRow[]; tiers: { tier: number | null; rows: OrgRow[] }[]; inGroup: number };
+// Rows grouped by department and tier. Tiers rank people within a department and say nothing about who reports to whom.
+export function departments(account: LiveAccount): Department[] {
+  const published = new Set(buyingGroup(account).map((person) => person.key));
+  const byName = new Map<string, OrgRow[]>();
+  for (const row of account.orgChart.rows) byName.set(row.department || 'No department listed', [...(byName.get(row.department || 'No department listed') ?? []), row]);
+  return [...byName.entries()]
+    .map(([name, rows]) => {
+      const sorted = [...rows].sort((a, b) => (tierOf(a) ?? 99) - (tierOf(b) ?? 99) || (a.subTier ?? 99) - (b.subTier ?? 99) || a.name.localeCompare(b.name));
+      const tiers: Department['tiers'] = [];
+      for (const row of sorted) {
+        const tier = tierOf(row);
+        if (tiers.at(-1)?.tier !== tier) tiers.push({ tier, rows: [] });
+        tiers.at(-1)!.rows.push(row);
+      }
+      return { name, rows: sorted, tiers, inGroup: sorted.filter((row) => row.personKey && published.has(row.personKey)).length };
+    })
+    .sort((a, b) => departmentRank(a.name) - departmentRank(b.name) || b.inGroup - a.inGroup || b.rows.length - a.rows.length || a.name.localeCompare(b.name));
+}
+// With no provider tiers, people can only be grouped by what their title says. This is a reading aid, not a hierarchy.
+const titleBands: [RegExp, string][] = [
+  [/\b(chief|cto|cio|cpo|ceo|coo|founder|president)\b/i, 'Executive titles'],
+  [/\b(s?vp|evp|vice president)\b/i, 'Vice president titles'],
+  [/\b(head|director)\b/i, 'Head and director titles'],
+  [/\b(manager|lead)\b/i, 'Manager and lead titles'],
+];
+// The same reading aid for the rows of a people list, which arrive with a title and nothing else.
+export function rowTitleGroups(rows: OrgRow[]) {
+  const labels = [...titleBands.map(([, label]) => label), 'Other titles'];
+  const band = (title: string) => titleBands.find(([pattern]) => pattern.test(title))?.[1] ?? labels.at(-1)!;
+  return labels.map((label) => ({ label, rows: rows.filter((row) => band(row.title) === label).sort((a, b) => a.name.localeCompare(b.name)) })).filter((group) => group.rows.length);
+}
+export const isPeopleList = (account: LiveAccount) => account.orgChart.provider === 'deepline';
+export function titleGroups(people: LivePerson[]) {
+  const labels = [...titleBands.map(([, label]) => label), 'Individual contributor titles'];
+  const band = (title: string) => titleBands.find(([pattern]) => pattern.test(title))?.[1] ?? labels.at(-1)!;
+  return labels.map((label) => ({ label, people: people.filter((person) => band(person.title) === label) })).filter((group) => group.people.length);
+}
+
+// ---------------------------------------------------------------- Formatting
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// Dates are shown in UTC so the server and the browser agree.
+export function day(iso?: string) {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? `${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}` : '';
+}
+export function time(iso?: string) {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC` : '';
+}
+export const dayTime = (iso?: string) => [day(iso), time(iso)].filter(Boolean).join(', ');
+export function money(usd?: number) {
+  if (!usd) return '';
+  if (usd >= 1e9) return '$' + (usd / 1e9).toFixed(usd >= 1e10 ? 0 : 1).replace(/\.0$/, '') + 'B';
+  if (usd >= 1e6) return '$' + Math.round(usd / 1e6) + 'M';
+  return '$' + Math.round(usd / 1e3) + 'K';
+}
+// Providers report sources and misses as codes such as no_provider_candidates or series_f. Shown to a rep, they read as words.
+export const words = (text?: string) => (text ?? '').replace(/\b[a-z0-9]+(?:_[a-z0-9]+)+\b/g, (code) => code.replaceAll('_', ' '));
+export const sentenceCase = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+// Evidence arrives as key=value pairs, such as title=Vice President of Engineering.
+export function evidencePair(line: string): [string, string] | null {
+  const at = line.indexOf('=');
+  if (at < 1 || /\s/.test(line.slice(0, at))) return null;
+  return [sentenceCase(words(line.slice(0, at)).replaceAll('_', ' ')), line.slice(at + 1)];
+}
+export const plural = (n: number, word: string, many = word + 's') => n + ' ' + (n === 1 ? word : many);
+// What the header says for a run. A run that stopped saving is named as that, not as still researching.
+export const runState = (account: LiveAccount) => (isStalled(account) ? 'Research stopped responding' : runLabel[account.run.status]);
+export const runLabel: Record<string, string> = { queued: 'Starting', running: 'Researching', completed: 'Research complete', failed: 'Research failed', cancelled: 'Research stopped' };
+
+// ---------------------------------------------------------------- Account search
+// What "Search account" looks through: the buying group, everyone on the org chart, and the company facts.
+// The shape is the one the shared search dialog takes. A person opens their inspector, an org chart
+// row opens its department, and a fact copies.
+export type LiveSearchEntry = { scope: string; key: string; title: string; details: string[]; meta?: string; tag?: string; tone?: string; photo?: string; initials?: string; href?: string };
+export const liveSearchScopes: [string, string][] = [
+  ['people', 'Buying group'],
+  ['org', 'Org chart'],
+  ['facts', 'Facts'],
+];
+export function liveSearchIndex(account: LiveAccount): LiveSearchEntry[] {
+  const published = buyingGroup(account);
+  const keys = new Set(published.map((person) => person.key));
+  const rowOf = new Map(account.orgChart.rows.filter((row) => row.personKey).map((row) => [row.personKey!, row]));
+  const face = (name: string, photo?: Photo | null) => ({ photo: photoSrc(account, photo) ?? undefined, initials: initials(name) });
+  const id = account.identity;
+  const facts: [string, string | undefined][] = [
+    ['Website', account.domain],
+    ['Headquarters', id.hq],
+    ['Employees', id.headcount?.toLocaleString('en-US')],
+    ['Industry', id.industry],
+    ['Founded', id.foundedYear ? String(id.foundedYear) : undefined],
+    ['Funding', id.totalFundingUsd ? money(id.totalFundingUsd) : undefined],
+    ['LinkedIn', id.linkedinUrl],
+  ];
+  return [
+    ...published.map((person): LiveSearchEntry => ({
+      scope: 'people',
+      key: person.key,
+      title: person.name,
+      details: [person.title, person.relevance ?? '', person.email.status === 'found' ? (person.email.value ?? '') : ''].filter(Boolean),
+      meta: person.org?.department ?? person.team,
+      tag: person.buyingRole?.label,
+      tone: person.buyingRole?.basis === 'evidence' ? 'dark' : '',
+      ...face(person.name, portraitOf(person, rowOf.get(person.key))),
+      href: liveTo(account.domain, '', null, { person: person.key }),
+    })),
+    ...account.orgChart.rows
+      .filter((row) => !(row.personKey && keys.has(row.personKey)))
+      .map((row): LiveSearchEntry => ({
+        scope: 'org',
+        key: row.id,
+        title: row.name,
+        details: [row.title, row.department].filter(Boolean),
+        meta: [row.department, tierLabel(row)].filter(Boolean).join(' · '),
+        ...face(row.name, row.photo),
+        href: isPeopleList(account) ? liveTo(account.domain, 'org') : liveTo(account.domain, 'org', null, { dept: row.department || 'No department listed' }),
+      })),
+    ...facts.filter((fact): fact is [string, string] => Boolean(fact[1])).map(([label, value]): LiveSearchEntry => ({ scope: 'facts', key: label, title: label, details: [value] })),
+  ];
+}
+// The inspector a page shows: the published person named in ?person=, or none.
+export const openPerson = (account: LiveAccount, key: string | string[] | undefined) => {
+  const person = account.people[(Array.isArray(key) ? key[0] : key) ?? ''];
+  return person?.publishedAt ? person : undefined;
+};

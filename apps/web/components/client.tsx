@@ -1,12 +1,12 @@
 'use client';
 // The interactive pieces. Everything else renders on the server.
-// Nothing here imports the fixture: servers pass what each piece needs, so the data stays out of the browser bundle.
+// Nothing here imports an account's data: servers pass what each piece needs, so the data stays out of the browser bundle.
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from 'react';
 import { searchOrder } from '../lib/search.ts';
 import { sheetWidth } from '../lib/sheet.ts';
-import { Glyph, Icon, Line, RailGlyph } from './icons.tsx';
+import { Icon, Line, RailGlyph } from './icons.tsx';
 
 const narrowQuery = '(max-width: 720px)';
 const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
@@ -208,7 +208,8 @@ export function ChromeSync() {
   return null;
 }
 export type Tab = { key: string; label: string; href: string; count?: number };
-export function TabBar({ home, name, tabs, snapshot }: { home: string; name: string; tabs: Tab[]; snapshot: string }) {
+// `mark` is the account's own mark and `actions` its header actions, both rendered on the server for the account.
+export function TabBar({ home, name, tabs, mark, actions }: { home: string; name: string; tabs: Tab[]; mark: ReactNode; actions: ReactNode }) {
   const pathname = usePathname();
   const current = tabs.find((t) => (t.href === home ? pathname === home : pathname === t.href || pathname.startsWith(t.href + '/')))?.key;
   const nav = useRef<HTMLElement>(null);
@@ -237,7 +238,7 @@ export function TabBar({ home, name, tabs, snapshot }: { home: string; name: str
     <div className="tabbar">
       <div className="wrap">
         <Link className="tabbar-id" href={home} tabIndex={-1} aria-hidden="true">
-          <Glyph name="halden" size={22} />
+          {mark}
           <span>{name}</span>
         </Link>
         <nav className="tabs" aria-label="Account sections" ref={nav}>
@@ -269,13 +270,7 @@ export function TabBar({ home, name, tabs, snapshot }: { home: string; name: str
         </nav>
         <SearchTrigger className="search-trigger" />
         {/* Once the header has scrolled away the bar carries its actions. */}
-        <div className="tabbar-actions">
-          <RefreshStatus snapshot={snapshot} href={tabs.find((tab) => tab.key === 'activity')?.href} />
-          <CopyButton className="btn" done="Link copied">
-            Copy link
-          </CopyButton>
-          <RefreshButton />
-        </div>
+        <div className="tabbar-actions">{actions}</div>
       </div>
     </div>
   );
@@ -283,9 +278,10 @@ export function TabBar({ home, name, tabs, snapshot }: { home: string; name: str
 
 // The page body. Its blocks rise into place when a section is reached by navigating, and never on the first
 // page from the server, where an entrance fade would only delay the content the reader came for.
+// `home` is the account's own address, so the section is whatever follows it.
 let settled = false;
-export function Body({ children }: { children: ReactNode }) {
-  const section = usePathname().split('/')[2] || '';
+export function Body({ home, children }: { home: string; children: ReactNode }) {
+  const section = usePathname().slice(home.length).split('/')[1] || '';
   const [view, setView] = useState({ section, enter: settled });
   if (view.section !== section) setView({ section, enter: true });
   useEffect(() => {
@@ -466,28 +462,41 @@ export function RefreshButton() {
   );
 }
 // `href` is the Activity tab: the snapshot date leads to the research runs behind it.
-export function RefreshStatus({ snapshot, href }: { snapshot: string; href?: string }) {
-  const on = useRefreshing();
-  if (on)
-    return (
-      <span className="snapshot busy">
+// `run` is the state of real research on an account researched from a domain: busy while it runs, then how
+// it ended. Without it the status follows the sample's local replay.
+export type RunState = { busy: boolean; failed?: boolean; label: string };
+export function RefreshStatus({ snapshot, href, run }: { snapshot: string; href?: string; run?: RunState }) {
+  const replaying = useRefreshing();
+  if (run ? run.busy : replaying) {
+    const busy = (
+      <>
         <svg className="spinner" width={14} height={14} viewBox="0 0 14 14" aria-hidden="true">
           <circle cx="7" cy="7" r="5.2" />
           <path d="M7 1.8a5.2 5.2 0 0 1 5.2 5.2" />
         </svg>
-        <b>Refreshing</b>
-        <span>Showing {snapshot}</span>
-      </span>
+        <b>{run ? 'Researching' : 'Refreshing'}</b>
+        <span>{run ? 'Findings appear as they are saved' : 'Showing ' + snapshot}</span>
+      </>
     );
+    // Research in progress can be followed on Activity. A replay has no run to open until it ends.
+    return run && href ? (
+      <Link className="snapshot busy" href={href} prefetch={false}>
+        {busy}
+      </Link>
+    ) : (
+      <span className="snapshot busy">{busy}</span>
+    );
+  }
+  const label = run ? run.label : 'Snapshot ' + snapshot;
   return href ? (
-    <Link className="snapshot" href={href} prefetch={false} title="Research runs">
+    <Link className={'snapshot' + (run?.failed ? ' failed' : '')} href={href} prefetch={false} title="Research runs">
       <i />
-      Snapshot {snapshot}
+      {label}
     </Link>
   ) : (
     <span className="snapshot">
       <i />
-      Snapshot {snapshot}
+      {label}
     </span>
   );
 }
@@ -630,6 +639,7 @@ export function OrgChart({
   root,
   branches,
   seat,
+  title,
   selected,
   full,
   swap,
@@ -641,6 +651,7 @@ export function OrgChart({
   root: string;
   branches: (string | null)[];
   seat: ReactNode;
+  title: string;
   selected?: string;
   full?: boolean;
   swap?: boolean;
@@ -719,7 +730,7 @@ export function OrgChart({
       <header className="panel-head">
         <h2>
           <Icon name="org" />
-          {full ? 'Engineering' : 'Org chart'}
+          {title}
           {count != null && <span className="count">{count}</span>}
         </h2>
         <div className="panel-actions">
@@ -900,6 +911,7 @@ export type SearchEntry = {
   meta?: string;
   tag?: string;
   tone?: string;
+  // The address of a portrait.
   photo?: string;
   initials?: string;
   href?: string;
@@ -1108,7 +1120,7 @@ export function AccountSearch({ entries, scopes, name }: { entries: SearchEntry[
                     >
                       {entry.photo ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img className="portrait" src={`/profile-${entry.photo}.jpg`} alt="" width={22} height={22} />
+                        <img className="portrait" src={entry.photo} alt="" width={22} height={22} />
                       ) : entry.initials ? (
                         <span className="portrait initials">{entry.initials}</span>
                       ) : (

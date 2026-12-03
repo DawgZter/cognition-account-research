@@ -6,10 +6,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test lib/model.test.ts",
-    "smoke": "node scripts/smoke.mjs"
+    "test": "node --test lib/model.test.ts lib/live.test.ts lib/live-model.test.ts",
+    "smoke": "node scripts/smoke.mjs",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@vercel/blob": "2.9.0",
+    "@vercel/oidc": "5.0.2",
     "next": "16.5.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

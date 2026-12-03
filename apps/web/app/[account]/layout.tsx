@@ -1,9 +1,15 @@
-import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { account } from '../../lib/model.ts';
+import { AppShell } from '../../components/shell.tsx';
+import { accountFor, type AccountParams } from '../../lib/scope.ts';
 
-// One fictional account for now. Any other slug is an unknown record.
-export default async function AccountLayout({ children, params }: { children: ReactNode; params: Promise<{ account: string }> }) {
-  if ((await params).account !== account.slug) notFound();
-  return children;
+// One layout for every account: the sample at /halden-freight, and an account researched from a domain at
+// /accounts/<domain>, whose route files re-export this one. An address that names no account is not found.
+export async function generateMetadata({ params }: { params: AccountParams }) {
+  const { account } = await accountFor(params);
+  return { title: { default: account.name, template: '%s · ' + account.name }, description: account.about };
+}
+
+export default async function AccountLayout({ children, params }: { children: ReactNode; params: AccountParams }) {
+  const m = await accountFor(params);
+  return <AppShell m={m}>{children}</AppShell>;
 }

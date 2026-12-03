@@ -1,43 +1,71 @@
 // Crawls a running build and checks that every in-app link resolves.
-// Usage: node scripts/smoke.mjs [origin]   (default http://127.0.0.1:61234)
+// Usage: node scripts/smoke.mjs [origin] [account address ...]   (default http://127.0.0.1:61234)
+// The sample account at /halden-freight is always crawled. Name more accounts to crawl them the same way,
+// such as /accounts/vercel.com for one researched from a domain: they are drawn by the same pages.
 const origin = process.argv[2] || 'http://127.0.0.1:61234';
-const seen = new Set(['/halden-freight']);
-const queue = [...seen];
+const sample = '/halden-freight';
+const seen = new Set();
 const failures = [];
 const fail = (path, why) => failures.push(path + '  ' + why);
 
-while (queue.length) {
-  const path = queue.shift();
-  const response = await fetch(origin + path, { redirect: 'manual' });
-  if (response.status !== 200) {
-    fail(path, 'status ' + response.status);
-    continue;
-  }
-  const html = await response.text();
-  const body = html.replace(/<script[\s\S]*?<\/script>/g, '');
-  if (/Record not found|\bundefined\b|>null<|\[object Object\]/.test(body)) fail(path, 'renders a missing value');
-  if (!/<title>[^<]+ · Halden Freight<\/title>/.test(html)) fail(path, 'title');
-  for (const [, src] of body.matchAll(/<img[^>]+src="([^"]+)"/g)) {
-    if (!seen.has('asset:' + src)) {
-      seen.add('asset:' + src);
-      if ((await fetch(origin + src)).status !== 200) fail(path, 'image ' + src);
-    }
-  }
-  for (const [, raw] of body.matchAll(/<a[^>]+href="([^"]+)"/g)) {
-    const href = raw.replaceAll('&amp;', '&');
-    if (href.startsWith('#')) continue;
-    const dest = new URL(href, origin + path);
-    if (dest.origin !== origin) {
-      // Only vendor comparison pages cite outside pages.
-      if (dest.protocol !== 'https:' || !path.includes('/tools/')) fail(path, 'outside link ' + dest.href);
+// Follows every link under one account. The sample's pages are all titled for it, and only its vendor
+// comparisons cite outside pages. A researched account links out to the company's own site and profiles.
+async function crawl(base) {
+  const queue = [base];
+  seen.add(base);
+  let name = base === sample ? 'Halden Freight' : null;
+  while (queue.length) {
+    const path = queue.shift();
+    const response = await fetch(origin + path, { redirect: 'manual' });
+    if (response.status !== 200) {
+      fail(path, 'status ' + response.status);
       continue;
     }
-    const next = dest.pathname + dest.search;
-    if (!seen.has(next)) {
-      seen.add(next);
-      queue.push(next);
+    const html = await response.text();
+    const body = html.replace(/<script[\s\S]*?<\/script>/g, '');
+    if (/Record not found|\bundefined\b|>null<|\[object Object\]|\bNaN\b/.test(body)) fail(path, 'renders a missing value');
+    // Every page of an account is titled "<page> · <account>". The overview names the account for the rest.
+    const title = html.match(/<title>([^<]+)<\/title>/)?.[1].replaceAll('&amp;', '&') ?? '';
+    name ??= title.split(' · ').at(-1);
+    if (!title.includes(' · ') || !title.endsWith(' · ' + name)) fail(path, 'title ' + title);
+    // No page of another account may show the sample's values.
+    if (base !== sample && /Halden|haldenfreight|profile-[a-z0-9]{26}\.jpg/.test(body)) fail(path, 'shows the sample account’s data');
+    for (const [, src] of body.matchAll(/<img[^>]+src="([^"]+)"/g)) {
+      const address = src.replaceAll('&amp;', '&');
+      if (!seen.has('asset:' + address)) {
+        seen.add('asset:' + address);
+        if (address.startsWith('/') && (await fetch(origin + address)).status !== 200) fail(path, 'image ' + address);
+      }
+    }
+    for (const [, raw] of body.matchAll(/<a[^>]+href="([^"]+)"/g)) {
+      const href = raw.replaceAll('&amp;', '&');
+      if (href.startsWith('#')) continue;
+      const dest = new URL(href, origin + path);
+      if (dest.origin !== origin) {
+        if (dest.protocol !== 'https:' || (base === sample && !path.includes('/tools/'))) fail(path, 'outside link ' + dest.href);
+        continue;
+      }
+      // The rail and the breadcrumb lead to the entry page, which is checked on its own below.
+      if (dest.pathname === '/') continue;
+      if (dest.pathname !== base && !dest.pathname.startsWith(base + '/')) {
+        fail(path, 'leaves the account for ' + dest.pathname);
+        continue;
+      }
+      const next = dest.pathname + dest.search;
+      if (!seen.has(next)) {
+        seen.add(next);
+        queue.push(next);
+      }
     }
   }
+}
+for (const base of [sample, ...process.argv.slice(3)]) await crawl(base.replace(/\/$/, ''));
+
+// The entry page lists the accounts and always offers the sample.
+{
+  const response = await fetch(origin + '/');
+  const html = await response.text();
+  if (response.status !== 200 || !html.includes('name="domain"') || !html.includes('href="' + sample + '"')) fail('/', 'expected the entry page with the domain field and the sample account');
 }
 
 // Bookmarks from the first preview and unknown records.
@@ -47,7 +75,6 @@ const expectRedirect = async (from, to) => {
   if (![307, 308].includes(response.status) || new URL(location, origin).pathname + new URL(location, origin).search !== to)
     fail(from, `expected redirect to ${to}, got ${response.status} ${location}`);
 };
-await expectRedirect('/', '/halden-freight');
 await expectRedirect('/index.html', '/halden-freight');
 await expectRedirect('/index.html?account=halden-freight&tab=intent&id=staffing', '/halden-freight/intent/staffing');
 await expectRedirect('/index.html?account=halden-freight&tab=footprint&id=factory&evidence=build', '/halden-freight/tools/factory?evidence=build');
@@ -57,12 +84,30 @@ await expectRedirect('/index.html?account=halden-freight&tab=people&id=marcus&dr
 await expectRedirect('/index.html?account=halden-freight&tab=activity&id=replay', '/halden-freight/activity/replay');
 await expectRedirect('/org-chart.html?account=halden-freight&id=marcus', '/halden-freight/org/marcus');
 await expectRedirect('/halden-freight/intent/seats', '/halden-freight/tools/devin');
-for (const path of ['/other', '/halden-freight/nope', '/halden-freight/people/constructor', '/halden-freight/posts/queue', '/halden-freight?evidence=missing', '/halden-freight?signal=missing', '/halden-freight?person=missing', '/halden-freight?post=build', '/halden-freight/intent/missing']) {
+for (const path of ['/halden-freight/nope', '/halden-freight/nope/deeper', '/halden-freight/people/marcus/extra', '/halden-freight/people/constructor', '/halden-freight/posts/queue', '/halden-freight?evidence=missing', '/halden-freight?signal=missing', '/halden-freight?person=missing', '/halden-freight?post=build', '/halden-freight/intent/missing']) {
   const response = await fetch(origin + path, { redirect: 'follow' });
   const html = await response.text();
   // Next streams the not-found view for dynamic routes, so the link can arrive in the page payload.
   const wayBack = /href(="|\\":\\")\/halden-freight["\\]/.test(html);
   if (response.status !== 404 || !html.includes('Record not found') || !wayBack) fail(path, 'expected a 404 with a way back, got ' + response.status);
+}
+
+// The same holds for every other account crawled: an unknown section or record under it is a 404 inside
+// that account, with the way back to its own overview and nothing of the sample's.
+for (const base of process.argv.slice(3).map((entry) => entry.replace(/\/$/, ''))) {
+  for (const path of [base + '/nope', base + '/nope/deeper', base + '/people/constructor', base + '/org/missing', base + '?person=missing', base + '?evidence=missing']) {
+    const response = await fetch(origin + path, { redirect: 'follow' });
+    const html = await response.text();
+    const wayBack = html.includes('href="' + base + '"') || html.includes('href\\":\\"' + base + '\\"');
+    if (response.status !== 404 || !html.includes('Record not found') || !wayBack || /Halden|halden-freight/.test(html.replace(/<script[\s\S]*?<\/script>/g, ''))) fail(path, 'expected a 404 with a way back to ' + base + ', got ' + response.status);
+  }
+}
+
+// An address that names no account is not found either, and leads to the accounts instead of into one.
+for (const path of ['/other', '/accounts/not-researched.example', '/accounts/not a domain']) {
+  const response = await fetch(origin + encodeURI(path), { redirect: 'follow' });
+  const html = await response.text();
+  if (response.status !== 404 || !/href(="|\\":\\")\/["\\]/.test(html) || /Halden/.test(html.replace(/<script[\s\S]*?<\/script>/g, ''))) fail(path, 'expected a 404 that leads to the accounts, got ' + response.status);
 }
 
 const pages = [...seen].filter((entry) => !entry.startsWith('asset:')).length;

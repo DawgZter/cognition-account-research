@@ -2,7 +2,11 @@
 // Link, redirect and not-found behaviour of the running app is covered by scripts/smoke.mjs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
+import { found, legacyPath, movedSignals, sample, section, sheetStack } from './model.ts';
+import { searchOrder } from './search.ts';
+
+// These checks read the sample account's model.
+const {
   account,
   age,
   buyingGroup,
@@ -20,13 +24,10 @@ import {
   evidence,
   fallsDue,
   filters,
-  found,
   hasRecord,
-  legacyPath,
   intentKeys,
   matchPeople,
   matchPosts,
-  movedSignals,
   orgKeys,
   orgLoose,
   orgPlaced,
@@ -42,9 +43,7 @@ import {
   runs,
   searchIndex,
   searchScopes,
-  section,
   sheetHref,
-  sheetStack,
   signalKeys,
   signalWhen,
   signals,
@@ -57,8 +56,7 @@ import {
   vendors,
   workContact,
   workflows,
-} from './model.ts';
-import { searchOrder } from './search.ts';
+} = sample;
 
 const legacy = (query: string, chart = false) => legacyPath(new URLSearchParams(query), chart);
 

@@ -3,10 +3,17 @@
 // All identities, quotations, measurements, source paths, and dates are a fictional scenario.
 export const account = {
   name: 'Halden Freight',
+  // The name the account goes by in a sentence, such as "No confirmed use at Halden".
+  short: 'Halden',
   slug: 'halden-freight',
   domain: 'haldenfreight.com',
   description: 'Freight brokerage and logistics software',
   snapshot: '18 Jun 2026',
+  // Run times are shown in the account's own zone.
+  timezone: 'CT',
+  mark: { glyph: 'halden' },
+  footnote: 'Fictional account data and sample portraits',
+  about: 'Account research for Halden Freight. Fictional fixture data.',
   facts: [
     ['Headquarters', 'Chicago, IL'],
     ['Employees', '2,400'],
@@ -31,6 +38,8 @@ export const account = {
     note: 'Product Engineering reports to the CTO. The VP is not identified.',
     evidence: 'org',
   },
+  // The chart's top and the order of the branches under it. `null` is where the open seat sits.
+  org: { root: 'priya', branches: ['marcus', 'dana', null, 'ingrid'] },
 };
 
 export const people = {
@@ -972,4 +981,12 @@ export const runs = {
       'Identified four contact fields in the buying group.',
     ],
   },
+};
+
+// A refresh replays the fixed snapshot. It never advances evidence timestamps.
+export const replayRun = {
+  ...runs.refresh,
+  name: 'Account refresh',
+  summary: 'Four buying-group contact fields available. Source dates unchanged.',
+  steps: ['Loaded the saved Dispatch queue.', 'Recounted work email and phone fields.'],
 };

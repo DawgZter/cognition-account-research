@@ -2,26 +2,32 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Body, StepKeys } from '../../../../components/client.tsx';
 import { More, Panel, Portrait, Role, SheetStepper, Who, type Keep } from '../../../../components/parts.tsx';
-import { ContactRows, DraftLinks, DraftSheet, OwnPostRow, ProfileRows, SignalHead, SignalRow, SourceSheet, contactMeta } from '../../../../components/records.tsx';
+import { ContactRows, DraftLinks, DraftSheet, FactPanels, OwnPostRow, ProfileRows, SignalHead, SignalRow, SourceSheet, contactMeta, extraRows, hasProfiles } from '../../../../components/records.tsx';
 import { Foot, PersonTrail, TopBar, readSearch, type Search } from '../../../../components/shell.tsx';
-import { account, buyingGroup, draftOrigin, evidence, has, matchPeople, one, people, posts, reportsOf, signalKeys, signals, to, toolsUsed, workflows } from '../../../../lib/model.ts';
+import { has, one } from '../../../../lib/model.ts';
+import { accountFor } from '../../../../lib/scope.ts';
 
-type Props = { params: Promise<{ id: string }>; searchParams: Search };
-const idOf = async (params: Props['params']) => {
+type Props = { params: Promise<{ account?: string; domain?: string; id: string }>; searchParams: Search };
+const load = async (params: Props['params']) => {
+  const m = await accountFor(params);
   const { id } = await params;
-  if (!has(people, id)) notFound();
-  return id;
+  if (!has(m.people, id)) notFound();
+  return { m, k: id };
 };
 export async function generateMetadata({ params }: Props) {
-  return { title: people[await idOf(params)].name };
+  const { m, k } = await load(params);
+  return { title: m.people[k].name };
 }
 
 // A person's own page. It reads like the overview: the context straight on the canvas, then what they said
 // and how to reach them. The header steps through the People list in the order that list shows.
+// What an account does not hold for the person (a workflow, an open question, outreach to draft) is left out.
 export default async function Person({ params, searchParams }: Props) {
-  const k = await idOf(params);
+  const { m, k } = await load(params);
+  const { account, base, buyingGroup, draftOrigin, evidence, hasDraft, matchPeople, orgRoot, people, posts, reportsOf, signalKeys, signals, to, toolsUsed, workflows } = m;
   const { source, draft, q, filter, keep, sp } = await readSearch(searchParams, 'people');
-  const channel = ['email', 'linkedin'].includes(draft) ? draft : '';
+  // A draft opens only for a person the account holds outreach for.
+  const channel = hasDraft(k) && ['email', 'linkedin'].includes(draft) ? draft : '';
   // A draft opened from a signal or a post names it in the address. It only counts for this person's own
   // signal or post, and it stays with the draft through a change of channel and a visit to a source.
   const from = channel ? draftOrigin(k, { signal: one(sp.signal), post: one(sp.post) }) : {};
@@ -34,12 +40,18 @@ export default async function Person({ params, searchParams }: Props) {
   const order = within ? listed : Object.keys(people);
   const neighbours = [...order.filter((key) => buyingGroup.includes(key)), ...order.filter((key) => !buyingGroup.includes(key))];
   const p = people[k],
-    w = workflows[p.workflow],
+    w = has(workflows, p.workflow) ? workflows[p.workflow] : null,
     reports = reportsOf(k);
   const own = signalKeys().filter((key) => signals[key].person === k || signals[key].evidence.some((ev: string) => evidence[ev].author === k));
   const ownPosts = posts.filter((key) => evidence[key].author === k);
+  // An account with no reporting lines says so. Otherwise everyone but the top of the chart has a line, confirmed or not.
+  const top = k === orgRoot();
   const reporting: [string, React.ReactNode][] = [
-    ...(k === 'priya' ? [] : [['Reports to', p.manager ? <Who k={p.manager} key="m" /> : <span className="quiet" key="m">Unconfirmed</span>] as [string, React.ReactNode]]),
+    ...(account.reportingNote
+      ? [['Reports to', <span className="quiet" key="m">{account.reportingNote}</span>] as [string, React.ReactNode]]
+      : top
+        ? []
+        : [['Reports to', p.manager ? <Who k={p.manager} key="m" /> : <span className="quiet" key="m">Unconfirmed</span>] as [string, React.ReactNode]]),
     ...(p.reports
       ? [
           [
@@ -55,7 +67,8 @@ export default async function Person({ params, searchParams }: Props) {
           ] as [string, React.ReactNode],
         ]
       : []),
-    ['Team', p.team],
+    ...(p.team ? [['Team', p.team] as [string, React.ReactNode]] : []),
+    ...extraRows(k),
   ];
   return (
     <>
@@ -82,36 +95,46 @@ export default async function Person({ params, searchParams }: Props) {
       </header>
       <StepKeys within=".person-head" />
       <main id="content" tabIndex={-1}>
-        <Body>
+        <Body home={base}>
           <div className="columns">
             <div className="stack">
-              <Panel title="Context" kind="summary" className="brief">
-                <p className="brief-headline person-lead">{p.context}</p>
-                <div className="brief-rows">
-                  <div className="brief-row">
-                    <span className="brief-label">Open question</span>
-                    <span>{p.question}</span>
-                  </div>
-                  <div className="brief-row">
-                    <span className="brief-label">Workflow</span>
-                    <Link className="link" href={to('tools', p.workflow)}>
-                      {w.name}
-                    </Link>
-                  </div>
-                  <div className="brief-row">
-                    <span className="brief-label">Agentic tools</span>
-                    <ul className="tool-dots">
-                      {w.tools.map((key: string) => (
-                        <li key={key}>
-                          <Link href={to('tools', key)}>
-                            <b>{toolsUsed[key].name}</b>
+              {(p.context || p.question || w) && (
+                <Panel title="Context" kind="summary" className="brief">
+                  {p.context && <p className="brief-headline person-lead">{p.context}</p>}
+                  {(p.question || w) && (
+                    <div className="brief-rows">
+                      {p.question && (
+                        <div className="brief-row">
+                          <span className="brief-label">Open question</span>
+                          <span>{p.question}</span>
+                        </div>
+                      )}
+                      {w && (
+                        <div className="brief-row">
+                          <span className="brief-label">Workflow</span>
+                          <Link className="link" href={to('tools', p.workflow)}>
+                            {w.name}
                           </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              </Panel>
+                        </div>
+                      )}
+                      {w && (
+                        <div className="brief-row">
+                          <span className="brief-label">Agentic tools</span>
+                          <ul className="tool-dots">
+                            {w.tools.map((key: string) => (
+                              <li key={key}>
+                                <Link href={to('tools', key)}>
+                                  <b>{toolsUsed[key].name}</b>
+                                </Link>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </Panel>
+              )}
               {own.length > 0 && (
                 <Panel title="Signals" kind="intent" n={own.length}>
                   <SignalHead />
@@ -131,16 +154,21 @@ export default async function Person({ params, searchParams }: Props) {
                   </ul>
                 </Panel>
               )}
+              <FactPanels k={k} />
+              {p.note && <p className="toolbar-note">{p.note}</p>}
             </div>
             <div className="stack rail">
               {/* Work email and work phone: the two fields the buying group's contact progress counts. */}
               <Panel title="Contact" kind="mail" meta={contactMeta(k)}>
                 <ContactRows k={k} />
               </Panel>
-              <Panel title="Profiles" kind="person">
-                <ProfileRows k={k} keep={list} />
-              </Panel>
-              <Panel title="Reporting" kind="org" action={p.manager || k === 'priya' ? <More href={to('org', k)}>Org chart</More> : null}>
+              {hasProfiles(k) && (
+                <Panel title="Profiles" kind="person">
+                  <ProfileRows k={k} keep={list} />
+                </Panel>
+              )}
+              {/* Anyone the chart shows can be opened on it. Where it is split by department, their own opens. */}
+              <Panel title="Reporting" kind="org" action={p.manager || top || p.onChart ? <More href={to('org', k, { dept: p.department })}>Org chart</More> : null}>
                 <ul className="kv">
                   {reporting.map(([label, value]) => (
                     <li key={label}>

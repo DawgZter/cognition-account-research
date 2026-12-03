@@ -1,15 +1,18 @@
-// Page chrome shared by the account views.
+// Page chrome shared by every account view, for the sample account and for accounts researched from a domain.
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { account, base, confirmedTools, contactFields, evidence, filters, found, has, one, people, posts, searchIndex, searchScopes, signalKeys, tabs, to, toolsUsed } from '../lib/model.ts';
+import { found, has, one, tabs, type Model } from '../lib/model.ts';
+import { model, modelIfAny } from '../lib/scope.ts';
 import { AccountSearch, CopyButton, RefreshButton, RefreshStatus, RefreshSync, SearchTrigger, TabBar } from './client.tsx';
 import { Line, RailGlyph } from './icons.tsx';
-import { Glyph, Stay, type Keep } from './parts.tsx';
+import { LivePoller, LiveRefreshButton } from './live-client.tsx';
+import { Mark, Stay, type Keep } from './parts.tsx';
 
 export type Search = Promise<Record<string, string | string[] | undefined>>;
 // Reads the parts of the address every view understands. Unknown filters fall back to the full list.
 export async function readSearch(searchParams: Search, sectionName?: string) {
+  const { evidence, filters } = model();
   const sp = await searchParams;
   const source = one(sp.evidence);
   if (source && !has(evidence, source)) notFound();
@@ -27,100 +30,184 @@ const Sep = () => (
   </span>
 );
 // The workspace frame: a service rail beside one rounded canvas, as in the Cognition desktop apps.
-// On a phone the rail gives way to the top bar.
-export function AppShell({ children }: { children: ReactNode }) {
+// On a phone the rail gives way to the top bar. `m` is the account the canvas shows. The pages around the
+// accounts (the entry page, an address with no account) have none: no account search, and the rail's
+// search button leads to the domain field instead. `home` marks the entry page itself.
+export function AppShell({ children, m, home }: { children: ReactNode; m?: Model | null; home?: boolean }) {
   return (
     <>
       <nav className="app-rail" aria-label="Workspace">
-        <Link className="rail-mark" href={base} aria-label="Cognition GTM research">
+        <Link className="rail-mark" href="/" aria-label="Cognition GTM research">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/cognition.svg" alt="" width={20} height={20} />
         </Link>
-        <SearchTrigger rail className="rail-btn" />
-        <Link className="rail-btn" href={base} aria-current="true" aria-label={account.name} title={account.name}>
+        {m ? (
+          <SearchTrigger rail className="rail-btn" />
+        ) : (
+          <Link className="rail-btn" href="/#research" aria-label="Find an account" title="Find an account">
+            <RailGlyph name="search" />
+          </Link>
+        )}
+        <Link className="rail-btn" href="/" aria-current={home ? 'page' : 'true'} aria-label="Accounts" title="Accounts">
           <RailGlyph name="home" />
         </Link>
       </nav>
       <div className="canvas">{children}</div>
       <div className="frame" aria-hidden="true" />
-      <AccountSearch entries={searchIndex()} scopes={searchScopes} name={account.name} />
-      <RefreshSync href={to('activity', 'replay')} snapshot={account.snapshot} />
+      {m && <AccountSearch entries={m.searchIndex()} scopes={m.searchScopes} name={m.account.name} />}
+      {/* The sample replays its saved snapshot. A researched account re-reads its record instead: every few
+          seconds while research runs or org chart photos are still arriving, and now and then at rest to
+          learn whether the record has moved on since the page was rendered. */}
+      {m && !m.live && <RefreshSync href={m.to('activity', 'replay')} snapshot={m.account.snapshot} />}
+      {m?.live && <LivePoller active={m.live.reading} researching={m.live.active} version={m.live.version} stateHref={m.live.stateHref} />}
     </>
   );
 }
-const HeadTools = ({ icons }: { icons?: boolean }) => (
-  <>
-    <RefreshStatus snapshot={account.snapshot} href={to('activity')} />
-    <CopyButton className="btn" done="Link copied">
-      {icons && <Line name="link" size={14} />}
-      Copy link
-    </CopyButton>
-    <RefreshButton />
-  </>
-);
+// The status, the link and Refresh. The sample's refresh replays its snapshot in the browser. A researched
+// account's starts real research for its domain, and its status is that run's.
+const HeadTools = ({ icons }: { icons?: boolean }) => {
+  const { account, live, to } = model();
+  return (
+    <>
+      <RefreshStatus snapshot={account.snapshot} href={to('activity')} run={live?.run} />
+      <CopyButton className="btn" done="Link copied">
+        {icons && <Line name="link" size={14} />}
+        Copy link
+      </CopyButton>
+      {live ? <LiveRefreshButton domain={live.domain} active={live.active} unavailable={live.unavailable} /> : <RefreshButton />}
+    </>
+  );
+};
 // Account views carry these actions in their header on a desktop, so the bar is only theirs on a phone.
-// Pages with a trail keep it at every width.
+// Pages with a trail keep it at every width. A page with no account has no actions to carry.
 export function TopBar({ trail }: { trail?: ReactNode }) {
+  const m = modelIfAny();
   return (
     <div className={'topbar' + (trail ? ' ruled' : ' plain')}>
       <div className="wrap topbar-in">
         <nav className="crumbs" aria-label="Breadcrumb">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/cognition.svg" alt="Cognition" width={20} height={23} />
-          <span className="crumb-root">GTM research</span>
+          <Link className="crumb-root" href="/">
+            GTM research
+          </Link>
           <Sep />
-          {trail || (
-            <Link className="here" href={base}>
-              {account.name}
-            </Link>
-          )}
+          {trail ||
+            (m && (
+              <Link className="here" href={m.base}>
+                {m.account.name}
+              </Link>
+            ))}
         </nav>
-        <div className="top-actions">
-          {/* A phone has no rail, so its search button lives here. */}
-          <SearchTrigger rail className="top-search" />
-          <HeadTools />
-        </div>
+        {m && (
+          <div className="top-actions">
+            {/* A phone has no rail, so its search button lives here. */}
+            <SearchTrigger rail className="top-search" />
+            <HeadTools />
+          </div>
+        )}
       </div>
     </div>
   );
 }
-// The tab bar runs in the browser. It gets its labels, addresses and counts here, so it never loads the fixture.
+// The tab bar runs in the browser. It gets its labels, addresses and counts here, so it never loads the account's data.
 export function AccountTabs() {
+  const { account, base, people, posts, signalKeys, to } = model();
   const counts: Record<string, number> = { intent: signalKeys().length, people: Object.keys(people).length, posts: posts.length };
-  return <TabBar home={base} name={account.name} snapshot={account.snapshot} tabs={tabs.map(([key, label]) => ({ key, label, href: to(key), count: counts[key] }))} />;
+  return (
+    <TabBar
+      home={base}
+      name={account.name}
+      tabs={tabs.map(([key, label]) => ({ key, label, href: to(key), count: counts[key] }))}
+      mark={<Mark mark={account.mark} size={22} />}
+      actions={<HeadTools />}
+    />
+  );
 }
 // `keep` is the search and filter of the People list the profile was opened from, so People returns to that list.
-export const PersonTrail = ({ name, keep }: { name: string; keep?: Keep }) => (
-  <>
-    <span className="with-icon">
-      <Glyph name="halden" size={18} />
-      <Link href={base}>{account.name}</Link>
+export const PersonTrail = ({ name, keep }: { name: string; keep?: Keep }) => {
+  const { account, base, to } = model();
+  return (
+    <>
+      <span className="with-icon">
+        <Mark mark={account.mark} size={18} />
+        <Link href={base}>{account.name}</Link>
+      </span>
+      <Sep />
+      <Link href={to('people', null, keep)}>People</Link>
+      <Sep />
+      <span className="here" aria-current="page">
+        {name}
+      </span>
+    </>
+  );
+};
+// The buying group's contact progress: how many of its work emails and phones are found. It leads to the
+// people still short of one. An account with nobody in the group yet has no progress to show.
+export function ContactProgress({ className, href, stay }: { className: 'progress' | 'contact-progress'; href: string; stay?: boolean }) {
+  const { contactFields, contactLabel } = model();
+  const contact = contactFields();
+  if (!contact.length) return null;
+  const resolved = contact.filter(found).length;
+  const bar = (
+    <span className="bar" aria-hidden="true">
+      <i style={{ width: (resolved / contact.length) * 100 + '%' }} />
     </span>
-    <Sep />
-    <Link href={to('people', null, keep)}>People</Link>
-    <Sep />
-    <span className="here" aria-current="page">
-      {name}
-    </span>
-  </>
-);
+  );
+  // The header's progress on a phone reads as a line with the bar under it. A section's has the bar leading.
+  const inside =
+    className === 'progress' ? (
+      <>
+        <span>
+          {contactLabel}{' '}
+          <b>
+            {resolved} of {contact.length}
+          </b>
+        </span>
+        {bar}
+      </>
+    ) : (
+      <>
+        {bar}
+        {contactLabel}
+        <span className="quiet">
+          {resolved} of {contact.length} fields
+        </span>
+      </>
+    );
+  return stay ? (
+    <Stay className={className} href={href} replace>
+      {inside}
+    </Stay>
+  ) : (
+    <Link className={className} href={href}>
+      {inside}
+    </Link>
+  );
+}
 // Identity first, then each fact under its own label. Actions sit apart on the right, and the tab row below
 // carries search. Contact progress belongs to the buying group on a desktop; a phone keeps it up here.
 export function AccountHeader() {
-  const contact = contactFields();
-  const resolved = contact.filter(found).length;
+  const { account, confirmedTools, facts: accountFacts, to, toolsUsed } = model();
   const named = account.summary.tools.slice(0, 2).map(([k]: [string]) => toolsUsed[k].name);
-  const facts: [string, ReactNode, string?][] = [
-    ['Website', account.domain],
-    ...account.facts,
-    ['Agentic tools', <Link href={to('tools')} key="t">{named.join(', ')} +{confirmedTools().length - named.length}</Link>, 'narrow-only'],
-  ];
+  const facts: [string, ReactNode, string?][] = accountFacts().map(([label, value, href]): [string, ReactNode] => [
+    label,
+    // A fact with an address of its own, such as a real company's site, opens it in a new tab.
+    href ? (
+      <a href={href} target="_blank" rel="noreferrer" key={label}>
+        {value}
+      </a>
+    ) : (
+      value
+    ),
+  ]);
+  if (named.length) facts.push(['Agentic tools', <Link href={to('tools')} key="t">{named.join(', ')} +{confirmedTools().length - named.length}</Link>, 'narrow-only']);
   return (
     <header className="account">
       <div className="wrap">
         <div className="identity">
           <div className="company">
-            <Glyph name="halden" size={48} className="mark" />
+            <Mark mark={account.mark} size={48} className="mark" />
             <div>
               <h1>{account.name}</h1>
               <p>{account.description}</p>
@@ -129,17 +216,7 @@ export function AccountHeader() {
           <div className="head-tools">
             <HeadTools icons />
           </div>
-          <Link className="progress" href={to('people', null, { filter: 'gaps' })}>
-            <span>
-              Finding contacts{' '}
-              <b>
-                {resolved} of {contact.length}
-              </b>
-            </span>
-            <span className="bar" aria-hidden="true">
-              <i style={{ width: (resolved / contact.length) * 100 + '%' }} />
-            </span>
-          </Link>
+          <ContactProgress className="progress" href={to('people', null, { filter: 'gaps' })} />
         </div>
         <dl className="facts">
           {facts.map(([k, v, only]) => (
@@ -156,6 +233,7 @@ export function AccountHeader() {
 // Filters replace the current entry, so Back leaves the list instead of walking through each filter.
 // `keep` is anything else the list is narrowed by, such as one author on Posts, so a filter adds to it.
 export function Chips({ sectionName, total, filter, q, keep }: { sectionName: string; total: string[]; filter: string; q: string; keep?: Keep }) {
+  const { filters, to } = model();
   const options: [string, string, ((k: string) => boolean) | null][] = [
     ['', 'All', null],
     ...Object.entries(filters[sectionName]).map(([key, [label, test]]): [string, string, (k: string) => boolean] => [key, label, test]),
@@ -171,28 +249,38 @@ export function Chips({ sectionName, total, filter, q, keep }: { sectionName: st
     </nav>
   );
 }
-export const Foot = () => (
-  <footer className="foot">
-    <div className="wrap">Fictional account data and sample portraits · Snapshot {account.snapshot}</div>
-  </footer>
-);
-export function Missing() {
+// What the data under the page is, and how fresh. A researched account's line follows its latest run.
+export const Foot = () => {
+  const m = modelIfAny();
+  return m ? (
+    <footer className="foot">
+      <div className="wrap">
+        {m.account.footnote} · {m.live ? m.live.run.label : 'Snapshot ' + m.account.snapshot}
+      </div>
+    </footer>
+  ) : null;
+};
+// An address that names nothing. Inside an account it leads back to the account. Anywhere else it leads to
+// the accounts, and never borrows an account's chrome.
+export function Missing({ title = 'Record not found', back }: { title?: string; back?: { href: string; label: string } }) {
+  const m = modelIfAny();
+  const way = back ?? (m ? { href: m.base, label: 'Account overview' } : { href: '/', label: 'All accounts' });
   return (
     <>
       <TopBar
         trail={
           <span className="here" aria-current="page">
-            Record not found
+            {title}
           </span>
         }
       />
       <main id="content" tabIndex={-1}>
         <div className="wrap body">
           <div className="page-head">
-            <h2>Record not found</h2>
+            <h2>{title}</h2>
           </div>
-          <Link className="back" href={base}>
-            Account overview
+          <Link className="back" href={way.href}>
+            {way.label}
           </Link>
         </div>
       </main>

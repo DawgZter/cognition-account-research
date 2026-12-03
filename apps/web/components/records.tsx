@@ -1,56 +1,10 @@
 // Rows for each kind of record, and the inspector that opens them.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import {
-  account,
-  age,
-  buyingGroup,
-  contactCount,
-  draftBasis,
-  draftChannel,
-  draftHref,
-  draftLabel,
-  draftParts,
-  draftText,
-  evidence,
-  fallsDue,
-  found,
-  firstSentence,
-  has,
-  hasRecord,
-  intentKeys,
-  kindTone,
-  nameFor,
-  overviewPosts,
-  people,
-  postTool,
-  posts,
-  relatedPosts,
-  relatedSignals,
-  reportsOf,
-  runFor,
-  runs,
-  section,
-  shortDate,
-  signalKeys,
-  signalWhen,
-  signals,
-  sourceKind,
-  sheetHref,
-  sheetLabel,
-  sheetStack,
-  sourceName,
-  tabLabel,
-  type DraftOrigin,
-  type SheetState,
-  to,
-  toolsUsed,
-  topKey,
-  vendors,
-  workflows,
-} from '../lib/model.ts';
+import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
+import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, RowTools, SheetResizer, type OrgNode } from './client.tsx';
-import { ContactValue, Dot, Icon, Line, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, Who, srcHref, type Keep } from './parts.tsx';
+import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, srcHref, type Keep } from './parts.tsx';
 
 // `sheet` is set on the overview, where a record's address is a query on the overview instead of its own tab.
 type Ctx = { keep?: Keep; sheet?: boolean };
@@ -58,7 +12,10 @@ type Ctx = { keep?: Keep; sheet?: boolean };
 // ---------------------------------------------------------------- Org chart
 // Renders each person on the server and hands the chart only what it needs to open and close branches.
 // On its own tab the chart carries the tab's filter: `groupOnly` narrows it and `count` is who it then shows.
+// An account with no reporting lines has no tree to draw. Its overview shows a slice of its tier rows instead.
 export function OrgPanel({ selected, full, keep, sheet, openHref, groupOnly, count }: Ctx & { selected?: string; full?: boolean; openHref?: string; groupOnly?: boolean; count?: number }) {
+  const { account, buyingGroup, people, reportsOf, sheetHref, to } = model();
+  if (account.org.kind === 'tiers') return <TierPreview selected={selected} />;
   const nodes: Record<string, OrgNode> = {};
   for (const k of Object.keys(people)) {
     nodes[k] = {
@@ -72,7 +29,7 @@ export function OrgPanel({ selected, full, keep, sheet, openHref, groupOnly, cou
       role: <Role k={k} />,
     };
   }
-  const seat = (
+  const seat = account.openSeat && (
     <div className="node unknown">
       <span className="portrait vacant s32">
         <Icon name="person" />
@@ -89,9 +46,11 @@ export function OrgPanel({ selected, full, keep, sheet, openHref, groupOnly, cou
   return (
     <OrgChart
       nodes={nodes}
-      root="priya"
-      branches={['marcus', 'dana', null, 'ingrid']}
+      root={account.org.root}
+      branches={account.org.branches}
       seat={seat}
+      // On its own tab the chart is named for the team it draws.
+      title={full ? people[account.org.root].team : 'Org chart'}
       selected={selected}
       full={full}
       swap={sheet && Boolean(selected)}
@@ -103,29 +62,184 @@ export function OrgPanel({ selected, full, keep, sheet, openHref, groupOnly, cou
 }
 // People the chart cannot place, because no reporting line is confirmed for them. A row opens the same
 // inspector a node does, so the tab steps through everyone.
-export const UnplacedRows = ({ keys, selected, keep }: Ctx & { keys: string[]; selected?: string }) => (
-  <ul className="rows">
-    {keys.map((k) => {
-      const href = to('org', k, keep);
-      return (
-        <li className={'row rowlink person-row' + (selected === k ? ' selected' : '')} key={k}>
-          <Portrait k={k} />
-          <span className="c-name">
-            <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={selected === k ? 'true' : undefined}>
-              {people[k].name}
+export const UnplacedRows = ({ keys, selected, keep }: Ctx & { keys: string[]; selected?: string }) => {
+  const { people, to } = model();
+  return (
+    <ul className="rows">
+      {keys.map((k) => {
+        const href = to('org', k, keep);
+        return (
+          <li className={'row rowlink person-row' + (selected === k ? ' selected' : '')} key={k}>
+            <Portrait k={k} />
+            <span className="c-name">
+              <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={selected === k ? 'true' : undefined}>
+                {people[k].name}
+              </Stay>
+              <span className="sub">{people[k].title}</span>
+            </span>
+            <span className="c-role">
+              <Role k={k} />
+            </span>
+            <span className="c-team">{people[k].team}</span>
+            <RowTools href={href} swap={Boolean(selected)} />
+          </li>
+        );
+      })}
+    </ul>
+  );
+};
+
+// ---------------------------------------------------------------- Org chart without reporting lines
+// An account researched from a domain knows where people sit, by department and tier or only by title, and
+// not who reports to whom. Its chart is the same person cards in rows, with nothing connecting them. A card
+// for someone in the account's people opens their inspector. Anyone else is a name and a title.
+function TierNode({ card, href, selected }: { card: TierCard; href: (key: string) => string; selected?: string }) {
+  const { people } = model();
+  const on = card.person != null && card.person === selected;
+  const role = card.person ? people[card.person].role : '';
+  return (
+    <div className={'node' + (card.person ? ' rowlink in-group' : '') + (on ? ' selected' : '')}>
+      <Face src={card.photo} name={card.name} lazy />
+      <div className="node-body">
+        {card.person ? (
+          <Stay className="stretch name" href={href(card.person)} swap={Boolean(selected)} aria-current={on ? 'true' : undefined}>
+            {card.name}
+          </Stay>
+        ) : (
+          <span className="name">{card.name}</span>
+        )}
+        <span className="sub">{card.title}</span>
+        {(role || card.tag) && (
+          <div className="node-foot">
+            {role ? <Role k={card.person!} /> : <span />}
+            {card.tag && <span className="node-tag">{card.tag}</span>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+type ShownBand = TierBand & { more?: { count: number; group: string } };
+function TierRows({ bands, href, selected }: { bands: ShownBand[]; href: (key: string) => string; selected?: string }) {
+  const { to } = model();
+  return (
+    <div className="tiers">
+      {bands.map((band) => (
+        <div className="tier" key={band.label}>
+          <span className="tier-label">{band.label}</span>
+          <div className="tier-nodes">
+            {band.cards.map((card) => (
+              <TierNode card={card} href={href} selected={selected} key={card.id} />
+            ))}
+            {band.more && (
+              <Link className="tier-more" href={to('org', null, { dept: band.more.group })}>
+                {band.more.count} more
+              </Link>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+// The overview's slice of the chart. A chart with nothing to preview says what it is instead.
+function TierPreview({ selected }: { selected?: string }) {
+  const { account, sheetHref, to } = model();
+  const chart: TierChart = account.org;
+  return (
+    <Panel title="Org chart" kind="org" action={chart.available ? <More href={to('org')}>Open</More> : null}>
+      {chart.preview.length ? (
+        <TierRows bands={chart.preview} href={(key) => sheetHref({ person: key })} selected={selected} />
+      ) : (
+        <p className="blank">{chart.available ? 'A list of people at the company, with no departments, tiers or reporting lines.' : chart.blank}</p>
+      )}
+    </Panel>
+  );
+}
+// How many people a department shows on the full chart before it offers the rest.
+const TIER_PREVIEW = 12;
+const takeCards = (bands: TierBand[], most: number) => {
+  let left = most;
+  return bands
+    .map((band) => {
+      const cards = band.cards.slice(0, Math.max(0, left));
+      left -= cards.length;
+      return { ...band, cards };
+    })
+    .filter((band) => band.cards.length);
+};
+// The Org chart tab for such an account. `dept` narrows it to one department and `groupOnly` to the buying
+// group. Both live in the address, and `keep` carries them through the inspector.
+export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string; dept: string; groupOnly: boolean; keep: Keep }) {
+  const { account, to } = model();
+  const chart: TierChart = account.org;
+  const href = (key: string) => to('org', key, keep);
+  if (!chart.available)
+    return (
+      <>
+        <p className="org-meta">{chart.blank}</p>
+        {chart.groups.map((group) => (
+          <Panel title={chart.title} kind="org" n={group.count} meta={chart.meta} key={group.name}>
+            <TierRows bands={group.bands} href={href} selected={selected} />
+          </Panel>
+        ))}
+      </>
+    );
+  const cards = chart.groups.flatMap((group) => group.bands.flatMap((band) => band.cards));
+  const inGroup = cards.filter((card) => card.person).length;
+  const groups = chart.groups
+    .filter((group) => !dept || group.name === dept)
+    .map((group) => {
+      const bands = groupOnly
+        ? group.bands.map((band) => ({ ...band, cards: band.cards.filter((card) => card.person) })).filter((band) => band.cards.length)
+        : dept || !chart.grouped
+          ? group.bands
+          : takeCards(group.bands, TIER_PREVIEW);
+      return { ...group, bands, shown: bands.reduce((n, band) => n + band.cards.length, 0) };
+    })
+    .filter((group) => group.shown);
+  return (
+    <>
+      <div className="toolbar">
+        <nav className="chips" aria-label="Filter">
+          <Stay className="chip" href={to('org')} replace aria-current={!dept && !groupOnly ? 'true' : undefined}>
+            All<span>{cards.length}</span>
+          </Stay>
+          {inGroup > 0 && (
+            <Stay className="chip" href={to('org', null, { filter: 'buying' })} replace aria-current={groupOnly ? 'true' : undefined}>
+              Buying group<span>{inGroup}</span>
             </Stay>
-            <span className="sub">{people[k].title}</span>
-          </span>
-          <span className="c-role">
-            <Role k={k} />
-          </span>
-          <span className="c-team">{people[k].team}</span>
-          <RowTools href={href} swap={Boolean(selected)} />
-        </li>
-      );
-    })}
-  </ul>
-);
+          )}
+          {chart.grouped &&
+            chart.groups.map((group) => (
+              <Stay className="chip" href={to('org', null, { dept: group.name })} replace key={group.name} aria-current={dept === group.name ? 'true' : undefined}>
+                {group.name}
+                <span>{group.count}</span>
+              </Stay>
+            ))}
+        </nav>
+        <p className="org-meta">{chart.note}</p>
+      </div>
+      {groups.map((group) => (
+        <Panel
+          title={chart.grouped ? group.name : chart.title}
+          kind="org"
+          n={chart.grouped ? group.count : group.shown}
+          meta={chart.meta}
+          key={group.name}
+          action={chart.grouped && !dept && !groupOnly && group.count > group.shown ? <More href={to('org', null, { dept: group.name })}>All {group.count}</More> : null}
+        >
+          <TierRows bands={group.bands} href={href} selected={selected} />
+        </Panel>
+      ))}
+      {!dept && (chart.grouped || !groupOnly) && chart.unplaced.cards.length > 0 && (
+        <Panel title={chart.unplaced.title} kind="people" n={chart.unplaced.cards.length}>
+          <TierRows bands={[{ label: 'Buying group', cards: chart.unplaced.cards }]} href={href} selected={selected} />
+        </Panel>
+      )}
+    </>
+  );
+}
 
 // ---------------------------------------------------------------- Signals
 // One row per signal, on the overview, on Intent and on a person's page. The strongest signal heads each list
@@ -134,6 +248,7 @@ export const UnplacedRows = ({ keys, selected, keep }: Ctx & { keys: string[]; s
 // `jump` is set where the signal lives on another page, such as a person's own page.
 // A deadline's date reads "Due 30 Jun". Every other signal shows the plain date it happened.
 export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx & { k: string; selected?: string; jump?: boolean; brief?: boolean; owner?: boolean }) {
+  const { people, sheetHref, signalWhen, signals, to, topKey } = model();
   const s = signals[k];
   const href = sheet ? sheetHref({ signal: k }) : to('intent', k);
   return (
@@ -185,24 +300,34 @@ export const SignalHead = ({ owner }: { owner?: boolean }) => (
     <span className="c-src">Source</span>
   </div>
 );
-export const NoSignals = () => <p className="blank">No intent signals recorded.</p>;
+// A section with nothing in it says which it is: nothing recorded, or nothing collected for this account.
+export const NoSignals = () => <p className="blank">{model().unsupported('intent') ?? 'No intent signals recorded.'}</p>;
+export const NoTools = () => <p className="blank">{model().unsupported('tools') ?? 'No confirmed tool'}</p>;
+export const NoPosts = () => <p className="blank">{model().unsupported('posts') ?? 'No posts recorded.'}</p>;
 
 // ---------------------------------------------------------------- Posts
-export const Via = ({ k }: { k: string }) => (
-  <span className="via">
-    <SourceIcon k={k} />
-    {sourceKind(k) === 'x' && <span className="via-label">X · </span>}
-    {sourceKind(k) === 'x' ? people[evidence[k].author].handle : evidence[k].source}
-  </span>
-);
+export const Via = ({ k }: { k: string }) => {
+  const { evidence, people, sourceKind } = model();
+  return (
+    <span className="via">
+      <SourceIcon k={k} />
+      {sourceKind(k) === 'x' && <span className="via-label">X · </span>}
+      {sourceKind(k) === 'x' ? people[evidence[k].author].handle : evidence[k].source}
+    </span>
+  );
+};
 export const ToolPill = ({ k }: { k: string }) => {
-  const match = postTool(k);
+  const match = model().postTool(k);
   return match ? <Pill tone={match[1].signal === 'Pilot' ? 'amber' : ''}>{match[1].name}</Pill> : null;
 };
 // What a post bears on: the tool it mentions, or the top signal it is cited by.
-const PostTag = ({ k }: { k: string }) => (postTool(k) ? <ToolPill k={k} /> : signals[topKey()]?.evidence.includes(k) ? <TopTag /> : null);
+const PostTag = ({ k }: { k: string }) => {
+  const { postTool, signals, topKey } = model();
+  return postTool(k) ? <ToolPill k={k} /> : signals[topKey()]?.evidence.includes(k) ? <TopTag /> : null;
+};
 // The Posts tab has room for who is speaking and what the post bears on. The overview's compact row has neither.
 export function PostRow({ k, compact, selected, keep, sheet }: Ctx & { k: string; compact?: boolean; selected?: string }) {
+  const { evidence, people, sheetHref, to } = model();
   const s = evidence[k];
   const href = sheet ? sheetHref({ post: k }) : to('posts', k, keep);
   const byline = (
@@ -242,19 +367,22 @@ export function PostRow({ k, compact, selected, keep, sheet }: Ctx & { k: string
   );
 }
 // On a person's own page the author is already named, so the row leads with where it was posted.
-export const OwnPostRow = ({ k, keep }: Ctx & { k: string }) => (
-  <li className="row rowlink post compact">
-    <div className="byline">
-      <Via k={k} />
-      <span className="grow" />
-      <When date={evidence[k].date} />
-    </div>
-    <Link className="stretch post-text" href={to('posts', k)} prefetch={false}>
-      {evidence[k].quote}
-    </Link>
-    <RowTools href={to('posts', k)} source={srcHref(k, keep)} jump />
-  </li>
-);
+export const OwnPostRow = ({ k, keep }: Ctx & { k: string }) => {
+  const { evidence, to } = model();
+  return (
+    <li className="row rowlink post compact">
+      <div className="byline">
+        <Via k={k} />
+        <span className="grow" />
+        <When date={evidence[k].date} />
+      </div>
+      <Link className="stretch post-text" href={to('posts', k)} prefetch={false}>
+        {evidence[k].quote}
+      </Link>
+      <RowTools href={to('posts', k)} source={srcHref(k, keep)} jump />
+    </li>
+  );
+};
 
 // ---------------------------------------------------------------- People
 export const PeopleHead = () => (
@@ -268,7 +396,17 @@ export const PeopleHead = () => (
     <span className="c-chev" />
   </div>
 );
+// A profile saved as a source opens in the inspector. A profile with a live page of its own opens that page.
+const ProfileLinks = ({ k }: { k: string }) => {
+  const p = model().people[k];
+  return (p.links ?? []).map((link: { kind: string; label: string; url: string }) => (
+    <a key={link.url} href={link.url} target="_blank" rel="noreferrer" aria-label={`${p.name} on ${link.label}`}>
+      <Glyph name={link.kind} size={15} />
+    </a>
+  ));
+};
 export function PersonRow({ k, keep, sheet, selected }: Ctx & { k: string; selected?: string }) {
+  const { evidence, people, sheetHref, sourceKind, to } = model();
   const p = people[k];
   return (
     <li className={'row rowlink person-row' + (selected === k ? ' selected' : '')}>
@@ -296,6 +434,7 @@ export function PersonRow({ k, keep, sheet, selected }: Ctx & { k: string; selec
             <SourceIcon k={key} size={sourceKind(key) === 'x' ? 14 : 15} />
           </Stay>
         ))}
+        <ProfileLinks k={k} />
       </span>
       <span className="c-email">
         <span className="cell-label">Email</span>
@@ -319,42 +458,53 @@ export const PeopleRows = ({ keys, head = true, keep, sheet, selected }: Ctx & {
     </ul>
   </>
 );
-export const OpenSeat = ({ keep }: Ctx) => (
-  <div className="open-seat">
-    <span className="portrait vacant s32">
-      <Icon name="person" />
-    </span>
-    <span className="c-name">
-      <span className="name">Unknown</span>
-      <span className="sub">{account.openSeat.title}</span>
-    </span>
-    <span className="grow">{account.openSeat.note}</span>
-    <Src k={account.openSeat.evidence} keep={keep} />
-  </div>
-);
-// Each field keeps its label, so a found value and a pending one read the same way. A found work value copies
-// on click and carries its verified status. Pending and missing lookups say so instead.
-export function ContactRows({ k }: { k: string }) {
-  const p = people[k];
-  const row = (label: string, value: string, copyAs: string) => (
-    <li>
-      <span className="quiet">{label}</span>
-      <span className="value">
-        {found(value) ? (
-          <>
-            <CopyValue value={value} label={copyAs} />
-            <span className="ok">Verified</span>
-          </>
-        ) : (
-          <ContactValue value={value} />
-        )}
+// A seat the account is known to have and nobody is identified for. An account with none shows nothing.
+export const OpenSeat = ({ keep }: Ctx) => {
+  const seat = model().account.openSeat;
+  return seat ? (
+    <div className="open-seat">
+      <span className="portrait vacant s32">
+        <Icon name="person" />
       </span>
-    </li>
-  );
+      <span className="c-name">
+        <span className="name">Unknown</span>
+        <span className="sub">{seat.title}</span>
+      </span>
+      <span className="grow">{seat.note}</span>
+      <Src k={seat.evidence} keep={keep} />
+    </div>
+  ) : null;
+};
+// Each field keeps its label, so a found value and a pending one read the same way. A found work value copies
+// on click and carries its verified status when it has one, with whatever is known about how it was found.
+// Pending and missing lookups say so instead.
+export function ContactRows({ k }: { k: string }) {
+  const { contactNote, people } = model();
+  const p = people[k];
+  const row = (label: string, field: 'email' | 'phone', copyAs: string) => {
+    const value: string = p[field],
+      { verified, note } = contactNote(k, field);
+    return (
+      <li>
+        <span className="quiet">{label}</span>
+        <span className="value">
+          {found(value) ? (
+            <>
+              <CopyValue value={value} label={copyAs} />
+              {verified && <span className="ok">Verified</span>}
+            </>
+          ) : (
+            <ContactValue value={value} />
+          )}
+          {note && <span className="quiet">{note}</span>}
+        </span>
+      </li>
+    );
+  };
   return (
     <ul className="kv contact">
-      {row('Work email', p.email, 'Email')}
-      {row('Work phone', p.phone, 'Phone')}
+      {row('Work email', 'email', 'Email')}
+      {row('Work phone', 'phone', 'Phone')}
       <li>
         <span className="quiet">Personal email</span>
         <span className="value">
@@ -366,23 +516,39 @@ export function ContactRows({ k }: { k: string }) {
 }
 // The profile counts the same two work fields the buying group's progress does. The personal email listed
 // under them is not looked up, so it is not part of the count.
-export const contactMeta = (k: string) => contactCount(k);
-export const ProfileRows = ({ k, keep }: Ctx & { k: string }) => (
-  <ul className="kv profiles">
-    {people[k].profiles.map((key: string) => (
-      <li key={key}>
-        <SourceIcon k={key} size={sourceKind(key) === 'x' ? 14 : 15} />
-        <Stay className="src grow" href={srcHref(key, keep)}>
-          {evidence[key].path}
-        </Stay>
-        <When date={evidence[key].date} label={shortDate(evidence[key].date)} />
-      </li>
-    ))}
-  </ul>
-);
+export const contactMeta = (k: string) => model().contactCount(k);
+export const hasProfiles = (k: string) => model().people[k].profiles.length + (model().people[k].links?.length ?? 0) > 0;
+export const ProfileRows = ({ k, keep }: Ctx & { k: string }) => {
+  const { evidence, people, sourceKind } = model();
+  return (
+    <ul className="kv profiles">
+      {people[k].profiles.map((key: string) => (
+        <li key={key}>
+          <SourceIcon k={key} size={sourceKind(key) === 'x' ? 14 : 15} />
+          <Stay className="src grow" href={srcHref(key, keep)}>
+            {evidence[key].path}
+          </Stay>
+          <When date={evidence[key].date} label={shortDate(evidence[key].date)} />
+        </li>
+      ))}
+      {/* A profile with a live page of its own opens that page. */}
+      {(people[k].links ?? []).map((link: { kind: string; label: string; url: string }) => (
+        <li key={link.url}>
+          <Glyph name={link.kind} size={15} />
+          <a className="src grow" href={link.url} target="_blank" rel="noreferrer">
+            {link.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+};
 // The stronger action is the channel that can reach the person: email once a work address is found, LinkedIn until then.
 // `from` is the signal or post an open draft was started from, so changing channel here keeps it.
+// An account that holds no outreach text for the person offers no draft.
 export function DraftLinks({ k, small, stay, keep, from }: Ctx & { k: string; small?: boolean; stay?: boolean; from?: DraftOrigin }) {
+  const { draftChannel, draftHref, hasDraft } = model();
+  if (!hasDraft(k)) return null;
   const A: any = stay ? Stay : Link;
   const lead = draftChannel(k);
   return (
@@ -399,6 +565,7 @@ export function DraftLinks({ k, small, stay, keep, from }: Ctx & { k: string; sm
 // ---------------------------------------------------------------- Agentic tools
 // A tool observed at the account: what was seen, then the source it rests on.
 export function ToolRow({ k, selected, keep }: Ctx & { k: string; selected?: string }) {
+  const { evidence, to, toolsUsed } = model();
   const t = toolsUsed[k],
     first = t.evidence[0];
   const href = to('tools', k, keep);
@@ -423,6 +590,7 @@ export function ToolRow({ k, selected, keep }: Ctx & { k: string; selected?: str
 }
 // A vendor is product knowledge, not an observation, so its row carries no source or date.
 export function VendorRow({ k, note, selected, swap }: { k: string; note?: string; selected?: string; swap?: boolean }) {
+  const { to, vendors } = model();
   const href = to('tools', k);
   return (
     <li className={'row rowlink tool-row' + (selected === k ? ' selected' : '')}>
@@ -439,6 +607,7 @@ export function VendorRow({ k, note, selected, swap }: { k: string; note?: strin
 
 // The overview's reading of a tool: what was seen and how firmly, on one line. The tool's record is on its tab.
 export function ToolLine({ k }: { k: string }) {
+  const { to, toolsUsed } = model();
   const t = toolsUsed[k];
   const href = to('tools', k);
   return (
@@ -491,6 +660,7 @@ function Sheet({ closeHref, back, depth, kind, focusKey, tabs, steps, children }
 // on a signal. The layer under the top one is where the back link leads.
 const layerKind: Record<string, string> = { signal: 'Signal', person: 'Person', post: 'Post', evidence: 'Source' };
 function overviewFrame(state: SheetState): Frame {
+  const { sheetHref, sheetLabel, to } = model();
   const { top, under, below } = sheetStack(state);
   return {
     closeHref: to(),
@@ -528,14 +698,14 @@ const SheetWho = ({ k, href, note, page }: { k: string; href: string; note?: str
   <span className="sheet-who">
     <Go className="who" href={href} page={page}>
       <Portrait k={k} size={20} />
-      <span>{people[k].name}</span>
+      <span>{model().people[k].name}</span>
     </Go>
     {note && <span className="quiet">{note}</span>}
   </span>
 );
 const SourceLink = ({ k, href }: { k: string; href: string }) => (
   <Stay className="link" href={href} swap>
-    {sourceName(k)}
+    {model().sourceName(k)}
     <Line name="out" size={12} />
   </Stay>
 );
@@ -553,23 +723,26 @@ const CopyLink = () => (
 const Unknown = ({ children = 'Unknown' }: { children?: string }) => <span className="unknown">{children}</span>;
 const TopTag = () => <Pill tone="blue">Top signal</Pill>;
 // Sources as a list of cards. Each opens as the next layer of the inspector.
-const SourceCards = ({ keys, href }: { keys: string[]; href: (key: string) => string }) => (
-  <ul className="sheet-card">
-    {keys.map((key) => (
-      <li className="rel rowlink" key={key}>
-        <div className="byline">
-          <SourceIcon k={key} size={14} />
-          <Stay className="stretch name" href={href(key)} swap>
-            {sourceName(key)}
-          </Stay>
-          <span className="grow" />
-          <When date={evidence[key].date} />
-        </div>
-        <p className="post-text">{evidence[key].context || evidence[key].quote}</p>
-      </li>
-    ))}
-  </ul>
-);
+const SourceCards = ({ keys, href }: { keys: string[]; href: (key: string) => string }) => {
+  const { evidence, sourceName } = model();
+  return (
+    <ul className="sheet-card">
+      {keys.map((key) => (
+        <li className="rel rowlink" key={key}>
+          <div className="byline">
+            <SourceIcon k={key} size={14} />
+            <Stay className="stretch name" href={href(key)} swap>
+              {sourceName(key)}
+            </Stay>
+            <span className="grow" />
+            <When date={evidence[key].date} />
+          </div>
+          <p className="post-text">{evidence[key].context || evidence[key].quote}</p>
+        </li>
+      ))}
+    </ul>
+  );
+};
 
 // ------------------------------------------------ Signal
 // Where the inspector is open decides its addresses: the overview keeps the open record in the query,
@@ -581,22 +754,29 @@ type SignalNav = {
   person?: (k: string, person: string) => string;
   post?: (k: string, key: string) => string;
 };
-const signalOnOverview: SignalNav = {
-  close: to(),
-  at: (k, view) => sheetHref({ signal: k, view }),
-  source: (k, key) => sheetHref({ signal: k, evidence: key }),
-  person: (k, person) => sheetHref({ signal: k, person }),
-  post: (k, key) => sheetHref({ signal: k, post: key }),
+const signalOnOverview = (): SignalNav => {
+  const { sheetHref, to } = model();
+  return {
+    close: to(),
+    at: (k, view) => sheetHref({ signal: k, view }),
+    source: (k, key) => sheetHref({ signal: k, evidence: key }),
+    person: (k, person) => sheetHref({ signal: k, person }),
+    post: (k, key) => sheetHref({ signal: k, post: key }),
+  };
 };
-const signalOnIntent: SignalNav = {
-  close: to('intent'),
-  at: (k, view) => to('intent', k, { view }),
-  source: (k, key) => to('intent', k, { evidence: key }),
+const signalOnIntent = (): SignalNav => {
+  const { to } = model();
+  return {
+    close: to('intent'),
+    at: (k, view) => to('intent', k, { view }),
+    source: (k, key) => to('intent', k, { evidence: key }),
+  };
 };
 // The same reading wherever it opens: the fields, the excerpt the signal rests on and the draft it leads to.
 // The draft is written from this signal and goes out on the channel that can reach its owner. The workflow
 // the signal bears on, with the pilot proposed for it, is one click away on Agentic tools.
 function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: SignalNav }) {
+  const { account, draftChannel, draftHref, evidence, fallsDue, hasDraft, intentKeys, people, relatedPosts, relatedSignals, signals, sourceName, to, topKey, workflows } = model();
   const s = signals[k],
     first = s.evidence[0];
   const related = relatedSignals(k),
@@ -630,9 +810,11 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
         </h2>
         <div className="sheet-actions">
           <OpenSource href={nav.source(k, first)} />
-          <Link className="btn lg" href={draftHref(s.person, { signal: k })}>
-            {draftLabel[draftChannel(s.person)]}
-          </Link>
+          {hasDraft(s.person) && (
+            <Link className="btn lg" href={draftHref(s.person, { signal: k })}>
+              {draftLabel[draftChannel(s.person)]}
+            </Link>
+          )}
           <CopyLink />
         </div>
       </div>
@@ -717,17 +899,60 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
     </Sheet>
   );
 }
-export const SignalSheet = ({ k, view }: { k: string; view?: string }) => <SignalInspector k={k} view={view} nav={signalOnIntent} />;
+export const SignalSheet = ({ k, view }: { k: string; view?: string }) => <SignalInspector k={k} view={view} nav={signalOnIntent()} />;
 
 // ------------------------------------------------ Person
 type PersonNav = { at: (person: string) => string; source: (key: string) => string; post: (key: string) => string; postLeaves?: boolean };
 // `from` is the signal the person was opened from on the overview. Their draft is then written from it.
+// What an account records about a person beyond the fields every account has, such as the department and
+// tier a provider places them in. A row with no value says what is not known instead of leaving a gap.
+type ExtraRow = { label: string; value?: string; note?: string; unknown?: string; tone?: string };
+const ExtraValue = ({ row }: { row: ExtraRow }) =>
+  !row.value ? (
+    <Unknown>{row.unknown ?? 'Unknown'}</Unknown>
+  ) : row.tone ? (
+    <Pill tone={row.tone}>{row.value}</Pill>
+  ) : row.note ? (
+    <span className="sheet-stack">
+      <span>{row.value}</span>
+      <span className="quiet">{row.note}</span>
+    </span>
+  ) : (
+    row.value
+  );
+// What a provider returned about a person, as the labelled facts it is. A line that is a sentence stays a sentence.
+type FactSection = { title: string; lines: [string | null, string][] };
+const FactLines = ({ lines, className }: { lines: FactSection['lines']; className: string }) => (
+  <dl className={'sheet-fields ' + className}>
+    {lines.map(([label, text], i) => (
+      <div key={i}>
+        {label && <dt>{label}</dt>}
+        <dd>{text}</dd>
+      </div>
+    ))}
+  </dl>
+);
 function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: ReactNode; from?: DraftOrigin }) {
+  const { account, contactNote, draftChannel, draftHref, evidence, hasDraft, orgRoot, people, posts, reportsOf, signals, sourceKind, to, topKey } = model();
   const p = people[k],
     reports = reportsOf(k);
   const own = posts.filter((key) => evidence[key].author === k);
   const lead = draftChannel(k);
-  const contact = (value: string, label: string) => (found(value) ? <CopyValue value={value} label={label} /> : <ContactValue value={value} />);
+  // A found value copies on click. Whatever is known about how it was found, or why it was not, sits under it.
+  const contact = (field: 'email' | 'phone', label: string) => {
+    const value: string = p[field],
+      { note } = contactNote(k, field);
+    const shown = found(value) ? <CopyValue value={value} label={label} /> : <ContactValue value={value} />;
+    return note ? (
+      <span className="sheet-stack">
+        {shown}
+        <span className="quiet">{note}</span>
+      </span>
+    ) : (
+      shown
+    );
+  };
+  const links: { kind: string; label: string; url: string }[] = p.links ?? [];
   return (
     <>
       <div className="sheet-head">
@@ -743,21 +968,23 @@ function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: 
             </p>
           </div>
         </div>
-        <p>{p.short}</p>
+        {p.short && <p>{p.short}</p>}
         <div className="sheet-actions">
           <Link className="btn primary lg" href={to('people', k)}>
             Open profile
           </Link>
-          <Link className="btn lg" href={draftHref(k, from, lead)}>
-            {draftLabel[lead]}
-          </Link>
+          {hasDraft(k) && (
+            <Link className="btn lg" href={draftHref(k, from, lead)}>
+              {draftLabel[lead]}
+            </Link>
+          )}
         </div>
       </div>
       <SheetFields
         rows={[
-          ['Email', contact(p.email, 'Email')],
-          ['Phone', contact(p.phone, 'Phone')],
-          [
+          ['Email', contact('email', 'Email')],
+          ['Phone', contact('phone', 'Phone')],
+          p.profiles.length + links.length > 0 && [
             'Profiles',
             <span className="sheet-profiles" key="p">
               {p.profiles.map((key: string) => (
@@ -766,12 +993,22 @@ function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: 
                   {sourceKind(key) === 'x' ? 'X' : 'LinkedIn'}
                 </Stay>
               ))}
+              {/* A profile with a live page of its own opens that page. */}
+              {links.map((link) => (
+                <a className="link" href={link.url} target="_blank" rel="noreferrer" key={link.url}>
+                  <Glyph name={link.kind} size={14} />
+                  {link.label}
+                </a>
+              ))}
             </span>,
           ],
-          k !== 'priya' && [
-            'Reports to',
-            p.manager ? <SheetWho k={p.manager} href={nav.at(p.manager)} note={people[p.manager].title} key="m" /> : <span className="quiet" key="m">Unconfirmed</span>,
-          ],
+          // An account with no reporting lines says so. Otherwise everyone but the top of the chart has a line, confirmed or not.
+          account.reportingNote
+            ? ['Reports to', <Unknown key="m">{account.reportingNote}</Unknown>]
+            : k !== orgRoot() && [
+                'Reports to',
+                p.manager ? <SheetWho k={p.manager} href={nav.at(p.manager)} note={people[p.manager].title} key="m" /> : <span className="quiet" key="m">Unconfirmed</span>,
+              ],
           p.reports && [
             'Direct reports',
             reports.length ? (
@@ -780,7 +1017,8 @@ function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: 
               `${p.reports}, not identified`
             ),
           ],
-          ['Team', p.team],
+          p.team && ['Team', p.team],
+          ...(p.rows ?? []).map((row: ExtraRow): Row => [row.label, <ExtraValue row={row} key={row.label} />]),
         ]}
       />
       {own.length > 0 && (
@@ -802,11 +1040,18 @@ function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: 
           </ul>
         </SheetSec>
       )}
+      {(p.sections ?? []).map((part: FactSection) => (
+        <SheetSec title={part.title} n={part.lines.length} key={part.title}>
+          <FactLines lines={part.lines} className="evidence" />
+        </SheetSec>
+      ))}
+      {p.note && <p className="sheet-note quiet">{p.note}</p>}
       {more}
     </>
   );
 }
 function OverviewPerson({ state }: { state: SheetState }) {
+  const { buyingGroup, people, sheetHref, to } = model();
   const k = state.person!;
   const under: SheetState = { signal: state.signal };
   const nav: PersonNav = {
@@ -822,7 +1067,8 @@ function OverviewPerson({ state }: { state: SheetState }) {
         from={under}
         more={
           <p className="sheet-note">
-            <Link className="link" href={to('org', k)}>
+            {/* Where the chart is split by department, the link opens the person's own. */}
+            <Link className="link" href={to('org', k, { dept: people[k].department })}>
               Open in Org chart
             </Link>
           </p>
@@ -834,6 +1080,7 @@ function OverviewPerson({ state }: { state: SheetState }) {
 // The org chart opens the same person inspector and steps through the chart in reading order. `keep` is the
 // tab's filter, carried through every address the inspector uses. A post leaves for the Posts tab.
 export function PersonSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: string[] }) {
+  const { to } = model();
   const at = (person: string) => to('org', person, keep);
   const nav: PersonNav = { at, source: (key) => to('org', k, { ...keep, evidence: key }), post: (key) => to('posts', key), postLeaves: true };
   return (
@@ -846,6 +1093,7 @@ export function PersonSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: st
 // ------------------------------------------------ Post
 type PostNav = { source: string; author: string; signal: (key: string) => string; leaves?: boolean };
 function PostBody({ k, nav, more }: { k: string; nav: PostNav; more?: ReactNode }) {
+  const { account, age, draftChannel, draftHref, evidence, hasDraft, people, postTool, signalKeys, signals, sourceKind, to } = model();
   const s = evidence[k],
     p = people[s.author],
     tool = postTool(k);
@@ -870,9 +1118,11 @@ function PostBody({ k, nav, more }: { k: string; nav: PostNav; more?: ReactNode 
         <p className="sheet-quote">{s.quote}</p>
         <div className="sheet-actions">
           <OpenSource href={nav.source} />
-          <Link className="btn lg" href={draftHref(s.author, { post: k }, channel)}>
-            {draftLabel[channel]}
-          </Link>
+          {hasDraft(s.author) && (
+            <Link className="btn lg" href={draftHref(s.author, { post: k }, channel)}>
+              {draftLabel[channel]}
+            </Link>
+          )}
           <CopyLink />
         </div>
       </div>
@@ -900,6 +1150,7 @@ function PostBody({ k, nav, more }: { k: string; nav: PostNav; more?: ReactNode 
   );
 }
 function OverviewPost({ state }: { state: SheetState }) {
+  const { evidence, overviewPosts, sheetHref, to } = model();
   const k = state.post!;
   const under: SheetState = { signal: state.signal, person: state.person };
   const alone = !state.signal && !state.person;
@@ -925,7 +1176,8 @@ function OverviewPost({ state }: { state: SheetState }) {
   );
 }
 // On the Posts tab the inspector steps through the filtered list. The author and any signal are other pages.
-export function PostSheet({ k, keep, keys = posts }: Ctx & { k: string; keys?: string[] }) {
+export function PostSheet({ k, keep, keys }: Ctx & { k: string; keys?: string[] }) {
+  const { evidence, posts, to } = model();
   const nav: PostNav = {
     source: to('posts', k, { ...keep, evidence: k }),
     author: to('people', evidence[k].author),
@@ -933,7 +1185,7 @@ export function PostSheet({ k, keep, keys = posts }: Ctx & { k: string; keys?: s
     leaves: true,
   };
   return (
-    <Sheet closeHref={to('posts', null, keep)} focusKey={'post:' + k} kind="Post" steps={<SheetStepper keys={keys} k={k} href={(key) => to('posts', key, keep)} />}>
+    <Sheet closeHref={to('posts', null, keep)} focusKey={'post:' + k} kind="Post" steps={<SheetStepper keys={keys ?? posts} k={k} href={(key) => to('posts', key, keep)} />}>
       <PostBody k={k} nav={nav} />
     </Sheet>
   );
@@ -943,6 +1195,7 @@ export function PostSheet({ k, keep, keys = posts }: Ctx & { k: string; keys?: s
 // A source is a saved snapshot. Its path is shown as text because the fixture has no live page behind it.
 type Use = { href: string; label: string; where: string; page?: boolean };
 function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: Use[] }) {
+  const { evidence, sourceName } = model();
   const s = evidence[k];
   return (
     <>
@@ -989,6 +1242,7 @@ function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: U
   );
 }
 function OverviewSource({ state }: { state: SheetState }) {
+  const { evidence, people, posts, sheetHref, signalKeys, signals, to, toolsUsed } = model();
   const k = state.evidence!,
     s = evidence[k];
   const uses: Use[] = [
@@ -1009,6 +1263,7 @@ function OverviewSource({ state }: { state: SheetState }) {
 // On a tab or a person's page a source opens over the list, or as a layer on the open record. `back` is that
 // record. Everything the source is used in is another page from here, apart from the record under it.
 export function SourceSheet({ k, closeHref, back }: { k: string; closeHref: string; back?: Back }) {
+  const { evidence, people, posts, signalKeys, signals, to, toolsUsed } = model();
   const s = evidence[k];
   const under = back?.href.split('?')[0];
   const uses: Use[] = [
@@ -1030,8 +1285,9 @@ export function SourceSheet({ k, closeHref, back }: { k: string; closeHref: stri
 }
 
 // ------------------------------------------------ Tools, workflows and vendors
-const toolTone = (k: string) => (toolsUsed[k].signal === 'Pilot' ? 'amber' : k === 'devin' ? 'blue' : '');
+const toolTone = (k: string) => (model().toolsUsed[k].signal === 'Pilot' ? 'amber' : k === 'devin' ? 'blue' : '');
 export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: string[] }) {
+  const { evidence, people, to, toolsUsed, workflows } = model();
   const t = toolsUsed[k],
     first = t.evidence[0],
     post = t.feedbackPost && evidence[t.feedbackPost];
@@ -1104,6 +1360,7 @@ export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: stri
   );
 }
 export function WorkflowSheet({ k, keep }: Ctx & { k: string }) {
+  const { people, to, toolsUsed, workflows } = model();
   const w = workflows[k];
   return (
     <Sheet closeHref={to('tools', null, keep)} focusKey={'workflow:' + k} kind="Workflow">
@@ -1155,6 +1412,7 @@ export function WorkflowSheet({ k, keep }: Ctx & { k: string }) {
 }
 // A vendor comparison cites the vendor's own pages, which are live and open in a new tab.
 export function VendorSheet({ k }: { k: string }) {
+  const { account, to, vendors, workflows } = model();
   const v = vendors[k],
     w = workflows[v.workflow];
   return (
@@ -1168,7 +1426,7 @@ export function VendorSheet({ k }: { k: string }) {
       </div>
       <SheetFields
         rows={[
-          ['Halden deployment', <Unknown key="d">Unconfirmed</Unknown>],
+          [account.short + ' deployment', <Unknown key="d">Unconfirmed</Unknown>],
           [
             'Overlapping workflow',
             <span className="sheet-who" key="w">
@@ -1205,6 +1463,7 @@ export function VendorSheet({ k }: { k: string }) {
 // rests on, and it stays in the address through a change of channel and a visit to a source, so the copied
 // text is always the one on screen.
 export function DraftSheet({ k, channel, keep, from }: Ctx & { k: string; channel: string; from?: DraftOrigin }) {
+  const { account, draftBasis, draftHref, draftParts, draftText, evidence, people, signals, sourceKind, to } = model();
   const p = people[k];
   const basis = draftBasis(k, from);
   const origin: DraftOrigin = { signal: basis.signal, post: basis.post };
@@ -1282,43 +1541,53 @@ export function DraftSheet({ k, channel, keep, from }: Ctx & { k: string; channe
 }
 
 // ------------------------------------------------ Research run
+// A run is completed unless its account says otherwise, as a researched account does for a run still going
+// or one that failed.
+const completed = { label: 'Completed', dot: 'ok' };
+export const runStatusOf = (r: { status?: { label: string; dot: string } }) => r.status ?? completed;
 export function RunSheet({ k }: { k: string }) {
+  const { account, hasRecord, nameFor, runFor, runKeys, to } = model();
   const r = runFor(k),
-    replay = k === 'replay';
+    replay = k === 'replay',
+    status = runStatusOf(r);
   const outputs: [string, string][] = r.outputs.map(([name, key]: [string, string]) => [section(name), key]).filter(([name, key]: [string, string]) => hasRecord(name, key));
   return (
     <Sheet
       closeHref={to('activity')}
       focusKey={'run:' + k}
       kind="Research run"
-      steps={<SheetStepper keys={[...(replay ? ['replay'] : []), ...Object.keys(runs)]} k={k} href={(key) => to('activity', key)} />}
+      steps={<SheetStepper keys={runKeys(k)} k={k} href={(key) => to('activity', key)} />}
     >
       <div className="sheet-head">
         <div>
           <span className="status">
-            <i className="dot ok" />
-            Completed
+            <i className={'dot ' + status.dot} />
+            {status.label}
           </span>
         </div>
         <h2 id="sheet-title">{r.name}</h2>
-        <p>{r.summary}</p>
+        {r.summary && <p>{r.summary}</p>}
         <div className="sheet-actions">
           <CopyLink />
         </div>
       </div>
       <SheetFields
         rows={[
-          ['Type', replay ? 'Local replay of the saved snapshot' : 'Recorded research run'],
-          [replay ? 'Snapshot' : 'Started', r.date + ', ' + r.time + ' CT'],
+          ['Type', replay ? 'Local replay of the saved snapshot' : (r.type ?? 'Recorded research run')],
+          [replay ? 'Snapshot' : 'Started', r.date + ', ' + r.time + ' ' + account.timezone],
+          r.finished && ['Finished', r.finished + ' ' + account.timezone],
         ]}
       />
-      <SheetSec title="Steps" n={r.steps.length}>
-        <ol className="steps">
-          {r.steps.map((step: string) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ol>
-      </SheetSec>
+      {/* An account keeps the steps of its latest run only, so an earlier run may have none to list. */}
+      {r.steps.length > 0 && (
+        <SheetSec title="Steps" n={r.steps.length}>
+          <ol className="steps">
+            {r.steps.map((step: string, i: number) => (
+              <li key={i + step}>{step}</li>
+            ))}
+          </ol>
+        </SheetSec>
+      )}
       <SheetSec title="Records" n={outputs.length}>
         <ul className="sheet-card">
           {outputs.map(([name, key]) => (
@@ -1331,12 +1600,160 @@ export function RunSheet({ k }: { k: string }) {
           ))}
         </ul>
       </SheetSec>
-      <SheetSec title="Sources" n={r.evidence.length}>
-        <SourceCards keys={r.evidence} href={(key) => to('activity', k, { evidence: key })} />
-      </SheetSec>
+      {r.evidence.length > 0 && (
+        <SheetSec title="Sources" n={r.evidence.length}>
+          <SourceCards keys={r.evidence} href={(key) => to('activity', k, { evidence: key })} />
+        </SheetSec>
+      )}
     </Sheet>
   );
 }
+
+// ------------------------------------------------ Research run log
+// What an account researched from a domain records about its latest run beyond the run itself: each lookup as
+// it settled, the role searches, and what the run concluded. The sample account has no such log.
+type RunLogData = {
+  notice: { warn: boolean; title: string; text: string } | null;
+  lookups: { key: string; label: string; status: string; source?: string; result: string; at: string; clock: string }[];
+  lookupsBlank: string;
+  searches: { key: string; question: string; roles: string; result: string }[];
+  notes: {
+    by?: string;
+    first: { key: string; name: string; rationale: string } | null;
+    coverage: { role: string; label: string; tone: string; people: { key?: string; name: string }[]; note: string }[];
+    gaps: { question: string; reason: string }[];
+    stop?: string;
+  } | null;
+};
+const stepDot: Record<string, string> = { running: 'dot blue pulse', done: 'dot ok', failed: 'dot amber', skipped: 'dot hollow' };
+// Shown above the runs when the latest one needs explaining: it failed, stopped, or ran without a model.
+export function RunNotice() {
+  const notice = (model().account.runLog as RunLogData | undefined)?.notice;
+  return notice ? (
+    <div className={'callout' + (notice.warn ? ' warn' : '')} role="status">
+      <b>{notice.title}</b>
+      <span className="grow">{notice.text}</span>
+    </div>
+  ) : null;
+}
+export function RunLog() {
+  const { account, to } = model();
+  const log: RunLogData | undefined = account.runLog;
+  if (!log) return null;
+  const notes = log.notes;
+  return (
+    <>
+      <Panel title="Lookups" kind="search" n={log.lookups.length}>
+        {log.lookups.length ? (
+          <>
+            <div className="thead step-head" aria-hidden="true">
+              <span className="a-step">Lookup</span>
+              <span className="a-source">Source</span>
+              <span className="a-result">Result</span>
+              <span className="a-clock">Time</span>
+            </div>
+            <ul className="rows">
+              {log.lookups.map((step) => (
+                <li className="row step-row" key={step.key}>
+                  <span className="a-step">
+                    <i className={stepDot[step.status]} title={step.status} />
+                    <span>{step.label}</span>
+                  </span>
+                  <span className="a-source">{step.source}</span>
+                  <span className="a-result">{step.result}</span>
+                  <time className="a-clock" dateTime={step.at}>
+                    {step.clock}
+                  </time>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p className="blank">{log.lookupsBlank}</p>
+        )}
+      </Panel>
+      {log.searches.length > 0 && (
+        <Panel title="Role searches" kind="people" n={log.searches.length}>
+          <div className="thead step-head" aria-hidden="true">
+            <span className="a-step">Question</span>
+            <span className="a-roles">Roles searched</span>
+            <span className="a-result">Result</span>
+          </div>
+          <ul className="rows">
+            {log.searches.map((search) => (
+              <li className="row step-row" key={search.key}>
+                <span className="a-step">{search.question}</span>
+                <span className="a-roles">{search.roles}</span>
+                <span className="a-result">{search.result}</span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+      {notes && (
+        <Panel title="Run notes" kind="summary" meta={notes.by}>
+          <dl className="sheet-fields notes">
+            {notes.first && (
+              <div>
+                <dt>Suggested first contact</dt>
+                <dd>
+                  <Link className="src" href={to('people', notes.first.key)}>
+                    {notes.first.name}
+                  </Link>
+                  <span className="quiet">{notes.first.rationale}</span>
+                </dd>
+              </div>
+            )}
+            {notes.coverage.map((entry) => (
+              <div key={entry.role}>
+                <dt>{entry.role}</dt>
+                <dd>
+                  <Pill tone={entry.tone}>{entry.label}</Pill>
+                  {entry.people.map((person) =>
+                    // Only a person the research published has a profile to open.
+                    person.key ? (
+                      <Link className="src" href={to('people', person.key)} key={person.name}>
+                        {person.name}
+                      </Link>
+                    ) : (
+                      <span key={person.name}>{person.name}</span>
+                    ),
+                  )}
+                  <span className="quiet">{entry.note}</span>
+                </dd>
+              </div>
+            ))}
+            {notes.gaps.map((gap) => (
+              <div key={gap.question}>
+                <dt>Open question</dt>
+                <dd>
+                  {gap.question}
+                  <span className="quiet">{gap.reason}</span>
+                </dd>
+              </div>
+            ))}
+            {notes.stop && (
+              <div>
+                <dt>Stopped because</dt>
+                <dd>{notes.stop}</dd>
+              </div>
+            )}
+          </dl>
+        </Panel>
+      )}
+    </>
+  );
+}
+// The same labelled facts the person inspector lists, as a panel on the person's own page.
+export const FactPanels = ({ k }: { k: string }) =>
+  (model().people[k].sections ?? []).map((part: FactSection) => (
+    <Panel title={part.title} kind="doc" n={part.lines.length} key={part.title}>
+      <FactLines lines={part.lines} className="notes" />
+    </Panel>
+  ));
+// A person's extra rows for the list on their own page: the value, with any note under it.
+export const extraRows = (k: string): [string, ReactNode][] =>
+  (model().people[k].rows ?? []).map((row: ExtraRow): [string, ReactNode] => [row.label, <ExtraValue row={row} key={row.label} />]);
 
 // ------------------------------------------------ Overview
 // The overview shows the top layer of its address: a signal, the person behind it, a post or a saved source.
@@ -1345,6 +1762,6 @@ export function OverviewSheet({ state }: { state: SheetState }) {
   if (top === 'evidence') return <OverviewSource state={state} />;
   if (top === 'post') return <OverviewPost state={state} />;
   if (top === 'person') return <OverviewPerson state={state} />;
-  if (top === 'signal') return <SignalInspector k={state.signal!} view={state.view} nav={signalOnOverview} />;
+  if (top === 'signal') return <SignalInspector k={state.signal!} view={state.view} nav={signalOnOverview()} />;
   return null;
 }
