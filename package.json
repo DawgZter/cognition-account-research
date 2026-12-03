@@ -1,0 +1,19 @@
+{
+  "name": "cognition-gtm-research",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "npm ci && npm ci --prefix apps/agent && npm ci --prefix apps/web",
+    "dev": "node scripts/dev.mjs",
+    "test": "npm test --prefix apps/agent && npm test --prefix apps/web",
+    "typecheck": "npm run typecheck --prefix apps/agent && npm run typecheck --prefix apps/web",
+    "seed:hosted": "node apps/agent/scripts/seed-hosted-store.mjs",
+    "vercel:config": "node scripts/print-vercel-config.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "eve": "1.6.1"
+  }
+}
