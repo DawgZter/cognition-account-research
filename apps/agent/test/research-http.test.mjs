@@ -70,7 +70,7 @@ test('a posted domain runs as one durable session per account and fills the stor
   const state = await until(async () => (await fetch(origin + '/eve/v1/research')).json(), 'The agent did not start');
   assert.deepEqual([state.ok, state.mode, state.model], [true, 'scripted', 'Scripted pass (no model)']);
   // The server reports the limits it is running with, and nothing that could be a credential.
-  assert.deepEqual(state.limits, { runsPerDay: 25, peopleMaxRows: 100, orgChartMaxRows: 1000, orgChartMaxRowsSet: null, orgChart: 'off', orgPhotoBatchesPerRun: null, orgPhotoGapLookups: 200, photoLookups: 12, emailLookups: 10, phoneLookups: 4 });
+  assert.deepEqual(state.limits, { runsPerDay: 25, peopleMaxRows: 100, orgChartMaxRows: 1000, orgChartMaxRowsSet: null, orgChart: 'off', orgPhotoBatchesPerRun: null, orgPhotoGapLookups: 200, photoLookups: 12, emailLookups: 12, phoneLookups: 12 });
   assert.deepEqual([state.ready, state.store, state.providers.people, state.providers.photoPass], [true, 'files', 'off', 'in-process']);
 
   const refused = await post('not a domain');
@@ -133,7 +133,7 @@ test('with no org chart provider the people come from Deepline, and photos finis
   }, 'The run and its photo pass did not finish');
   assert.equal(done.run.status, 'completed');
   const chart = done.orgChart;
-  assert.deepEqual([chart.status, chart.provider, chart.source, chart.rows.length], ['available', 'deepline', 'Deepline people index', 5]);
+  assert.deepEqual([chart.status, chart.provider, chart.source, chart.rows.length], ['available', 'deepline', 'Deepline people index', 7]);
   // A list places no one: no department, no tier, and no reporting line anywhere.
   assert.ok(chart.rows.every((row) => row.department === '' && row.tier === undefined && row.subTier === undefined));
   assert.deepEqual(chart.reportingLines, []);

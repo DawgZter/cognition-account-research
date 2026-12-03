@@ -25,7 +25,7 @@ export async function generateMetadata({ params }: Props) {
 // run, listed under the runs: each lookup as it settled, the role searches, and what the run concluded.
 export default async function Activity({ params, searchParams }: Props) {
   const { m, id } = await load(params);
-  const { contactFields, hasRecord, live, pendingLookups, people, portrait, runFor, runKeys, to, unsupported } = m;
+  const { account, contactFields, hasRecord, live, pendingLookups, people, portrait, runFor, runKeys, to, unsupported } = m;
   const { source } = await readSearch(searchParams);
   // The replay is listed while it is open. It is a local view of the snapshot, so it is not kept as a run.
   const keys = runKeys(id);
@@ -48,6 +48,8 @@ export default async function Activity({ params, searchParams }: Props) {
         </Link>
       </>,
     ]);
+  // How the lookups that did not find a value ended, where the account records it.
+  for (const [label, value] of (account.enrichment ?? []) as [string, string][]) rows.push([label, value]);
   rows.push(['Profile photos', `${everyone.filter((k) => portrait(k)).length} of ${everyone.length}`]);
   // X handles are looked up with posts, so an account that collects no posts has no count to give.
   if (!unsupported('posts')) rows.push(['X profiles', `${everyone.filter((k) => people[k].handle).length} of ${everyone.length}`]);

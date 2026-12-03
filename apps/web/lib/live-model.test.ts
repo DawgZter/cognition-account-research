@@ -214,6 +214,126 @@ test('a section nothing collects is empty and says so, and nothing is borrowed f
   assert.deepEqual([sample.base, Object.keys(sample.people).length, sample.intentKeys().length, sample.unsupported('intent'), sample.live], ['/halden-freight', 8, 6, undefined, undefined]);
 });
 
+// ---------------------------------------------------------------- A people list, and the overview
+// The same company as a server with no org chart provider saves it: the people index's matches for the
+// domain. Mae was also returned by a role search. Annie was published and is listed by the index only.
+// Rex is listed as current by the index alone, wrongly. Ida invests, and Joe matched with no position.
+const position = (status: string, extra: object = {}) => ({ status, detail: 'What the index returned.', ...extra });
+const listedRow = (id: string, name: string, title: string, employment?: object, extra: object = {}) => ({ id, name, firstName: name.split(' ')[0], lastName: name.split(' ')[1], title, department: '', linkedinUrl: 'https://www.linkedin.com/in/' + id, employment, ...extra });
+const list: any = structuredClone(record);
+list.identity = { ...list.identity, headcount: 3, description: 'Northwind builds warehouse robots that pick and pack orders for online grocers.', summary: 'Warehouse robots for online grocers.', descriptionSource: 'PredictLeads company record', describedAt: '2026-12-07T10:00:10.000Z' };
+for (const person of Object.values(list.people) as any[]) delete person.org;
+list.people.annie.foundBy = [];
+list.people.annie.phone = { status: 'skipped', detail: 'Not looked up in this run.' };
+list.orgChart = {
+  status: 'available',
+  provider: 'deepline',
+  source: 'Deepline people index',
+  checkedAt: '2026-12-07T10:00:20.000Z',
+  totalReported: 5,
+  rows: [
+    listedRow('mae', 'Mae Jemison', 'VP of Engineering', position('current', { function: 'Engineering', seniority: 'Vice President' }), { personKey: 'mae' }),
+    listedRow('annie-e', 'Annie Easley', 'Head of Developer Productivity', position('current', { function: 'Engineering', seniority: 'Director' }), { personKey: 'annie' }),
+    listedRow('rex', 'Rex Walls', 'Maintenance Contractor', position('current', { function: 'Operations', seniority: 'Senior' })),
+    listedRow('ida', 'Ida Rhodes', 'General Partner', position('affiliated', { positionTitle: 'Investor' })),
+    listedRow('joe', 'Joe Bloggs', 'Operations Lead', position('unconfirmed')),
+  ],
+  reportingLines: [],
+};
+const listed = createModel(fromLive(list));
+const groupsOf = (model: typeof listed) => Object.fromEntries(model.account.org.groups.map((entry: any) => [entry.name, entry.bands.flatMap((band: any) => band.cards.map((card: any) => card.name))]));
+
+test('a people list leads with the people a second lookup corroborates, and keeps the rest as what they are', () => {
+  const chart = listed.account.org;
+  // Staff are the people a role search also returned. The index's word alone lists someone and no more,
+  // so a wrong record cannot put a stranger on the chart's first rows.
+  assert.deepEqual(groupsOf(listed), { Staff: ['Mae Jemison'], 'Listed by the index': ['Annie Easley', 'Rex Walls'], 'Other affiliations': ['Ida Rhodes'], 'Unconfirmed matches': ['Joe Bloggs'] });
+  assert.deepEqual(chart.groups.map((entry: any) => [entry.name, entry.count]), [['Staff', 1], ['Listed by the index', 2], ['Other affiliations', 1], ['Unconfirmed matches', 1]]);
+  assert.match(chart.groups[1].meta, /No second lookup confirms it/);
+  // The index's own function and seniority band and tag each position. An investor shows the position held here.
+  const cards = chart.groups.flatMap((entry: any) => entry.bands.flatMap((band: any) => band.cards.map((card: any) => [band.label, card.name, card.tag, card.title])));
+  assert.deepEqual(cards, [
+    ['Engineering', 'Mae Jemison', 'Vice President', 'VP of Engineering'],
+    ['Engineering', 'Annie Easley', 'Director', 'Head of Developer Productivity'],
+    ['Operations', 'Rex Walls', 'Senior', 'Maintenance Contractor'],
+    ['Main position elsewhere', 'Ida Rhodes', 'Affiliated', 'Investor here · General Partner'],
+    ['Index match only', 'Joe Bloggs', 'Unconfirmed', 'Operations Lead'],
+  ]);
+  // The overview's preview is the corroborated staff only, and says so. Nobody listed by the index alone is in it.
+  assert.deepEqual(chart.preview.map((band: any) => [band.label, band.cards.map((card: any) => card.name)]), [['Engineering', ['Mae Jemison']]]);
+  assert.equal(chart.previewMeta, '1 corroborated staff by function. No reporting lines.');
+  // The line beside the filters gives the counts, and notes that the index matched more than the company employs.
+  assert.match(chart.note, /Deepline people index, 5 index matches · 1 corroborated staff, 2 listed by the index only, 1 other affiliation, 1 unconfirmed · 7 Dec 2026/);
+  assert.match(chart.note, /The company lookup reports 3 employees, fewer than the index matched/);
+  assert.match(chart.note, /No departments, tiers or reporting lines\.$/);
+  // Each published person says where they stand, with both sources when both speak. No department or tier is given.
+  const rows = (key: string) => Object.fromEntries(listed.people[key].rows.map((row: any) => [row.label, row.value]));
+  assert.deepEqual([rows('mae').Employment, rows('mae').Function, rows('annie').Employment], ['On the staff, corroborated', 'Engineering · Vice President', 'Listed by the people index, not corroborated']);
+  assert.ok(!('Tier' in rows('mae')) && !('Department' in rows('mae')));
+  assert.ok(Object.values(listed.people).every((p: any) => !p.manager && !p.reports) && listed.account.reportingNote);
+});
+
+test('an affiliation wins over a second source, an unsure identity is not corroboration, and an older list assumes nothing', () => {
+  const standing = (change: (account: any) => void) => {
+    const account = structuredClone(list);
+    change(account);
+    return groupsOf(createModel(fromLive(account)));
+  };
+  // A role search also returned the investor. She is still an investor.
+  assert.deepEqual(standing((a) => Object.assign(a.orgChart.rows[0], { employment: position('affiliated') })).Staff, undefined);
+  // A match flagged for review, or a row whose profile is not the person's, corroborates nobody.
+  assert.deepEqual(standing((a) => (a.people.mae.needsReview = true)).Staff, undefined);
+  assert.deepEqual(standing((a) => (a.orgChart.rows[0].linkedinUrl = 'https://www.linkedin.com/in/mae-jemison-2')).Staff, undefined);
+  // Two rows joined to one person on a shared name, with no profile to tell them apart: neither is theirs.
+  assert.deepEqual(
+    standing((a) => {
+      a.people.mae.linkedinUrl = undefined;
+      a.orgChart.rows.push(listedRow('mae-2', 'Mae Jemison', 'Account Executive', position('current'), { personKey: 'mae' }));
+    }).Staff,
+    undefined,
+  );
+  // A list saved before the index was asked for positions: the corroborated person is staff, and everyone
+  // else is a match the page cannot confirm. Nobody is assumed to work there.
+  const older = standing((a) => a.orgChart.rows.forEach((row: any) => delete row.employment));
+  assert.deepEqual(older, { Staff: ['Mae Jemison'], 'Unconfirmed matches': ['Annie Easley', 'Rex Walls', 'Ida Rhodes', 'Joe Bloggs'] });
+  // With nobody corroborated, the overview shows the buying group by title and says why.
+  const none = structuredClone(list);
+  none.people.mae.foundBy = [];
+  const preview = createModel(fromLive(none)).account.org;
+  assert.deepEqual(preview.preview.flatMap((band: any) => band.cards.map((card: any) => card.name)).sort(), ['Annie Easley', 'Mae Jemison']);
+  assert.match(preview.previewMeta, /No one on the people list is corroborated yet/);
+  // The ZoomInfo chart is drawn as before: departments, tiers and its own preview.
+  assert.deepEqual(m.account.org.groups.map((entry: any) => entry.name), ['C-Suite', 'Engineering & Technical']);
+  assert.deepEqual(m.account.org.preview.map((band: any) => band.label), ['C-Suite · Tier 1', 'Engineering & Technical · Tier 1']);
+});
+
+test('the overview opens on a short summary and leaves out what is not collected', () => {
+  // What the company does is the provider's text. The header carries the short form, so nothing is said twice.
+  const brief = listed.account.brief;
+  assert.equal(brief.headline, 'Northwind builds warehouse robots that pick and pack orders for online grocers.');
+  assert.equal(listed.account.description, 'Warehouse robots for online grocers.');
+  // A few lines a rep acts on: who first, who is in the group, how the contact lookups ended, what is open.
+  assert.deepEqual(brief.rows.map((row: any) => row.label), ['First contact', 'Buying group', 'Contacts', 'Open question']);
+  assert.deepEqual([brief.rows[0].person, brief.rows[0].text], ['annie', 'Runs tool evaluations.']);
+  assert.equal(brief.rows[1].text, '2 people · 1 no role recorded · 1 champion');
+  // Each field ended somewhere, and one never looked up is said to be exactly that.
+  assert.equal(brief.rows[2].text, '2 of 4 work emails and phones found · 1 not found by the provider · 1 not looked up (a phone)');
+  assert.equal(brief.rows[2].href, base + '/people?filter=gaps');
+  assert.equal(listed.people.annie.phone, 'Not looked up');
+  // Where the description came from, and the lookups that did not find a value, sit on Activity.
+  assert.deepEqual(listed.account.enrichment, [['Not found by the provider', '1'], ['Not looked up', '1'], ['Company description', 'PredictLeads company record · 7 Dec 2026']]);
+  // Without a description the summary has no headline, and the header's facts are not repeated in its place.
+  assert.equal(m.account.brief.headline, undefined);
+  assert.equal(m.account.description, 'Robotics · Leeds, UK');
+  assert.ok(!JSON.stringify(m.account.brief).includes('Leeds'));
+  // An account with nothing to summarise has no summary at all.
+  assert.equal(createModel(fromLive({ ...structuredClone(record), people: {}, recommendation: undefined, coverage: [], gaps: [] })).account.brief, undefined);
+  // Every section keeps its tab. The overview says once what is not collected, and the sample says nothing of the kind.
+  assert.deepEqual(listed.tabs, tabs);
+  assert.match(listed.account.notCollected, /Intent signals, agentic tools and posts are not collected/);
+  assert.deepEqual([sample.account.brief, sample.account.notCollected, sample.tabs.length], [undefined, undefined, 7]);
+});
+
 // ---------------------------------------------------------------- Routes
 const app = resolve(import.meta.dirname, '..', 'app');
 const routeFile = /^(page|layout|not-found)\.tsx$/;

@@ -440,3 +440,84 @@ test('a long follow-up phase keeps marking the pass alive until it finishes', as
   await new Promise((done) => setTimeout(done, 300));
   assert.deepEqual((await readAccount(domain)).orgChart.photos, after.photos);
 });
+
+test('a pass ends with a work email and a phone lookup for everyone published, each with an explicit outcome', async () => {
+  const domain = 'contacts.example';
+  process.env.ZOOMINFO_ORG_CHART = 'off';
+  // An allowance too small for the group, to see what is said about the fields it does not reach.
+  process.env.RESEARCH_MAX_PHONE_LOOKUPS = '2';
+  try {
+    await start(domain);
+    await research.resolveAccount(domain);
+    for (const search of [{ question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] }, { question: 'Who uses it?', roles: ['Staff Software Engineer'] }]) await research.findPeople(domain, search);
+    for (const key of ['ada-lovelace', 'grace-hopper', 'barbara-liskov']) await research.publishPerson(domain, { key, relevance: 'Returned by a role search for engineering.' });
+    // The model asked for one person's email and nothing else.
+    await research.enrichContact(domain, 'ada-lovelace', ['email']);
+    const before = (await readAccount(domain)).run.lookups;
+    assert.deepEqual([before.email, before.phone], [1, 0]);
+    // Finishing the pass looks up the rest: every field nobody tried, once.
+    const finished = await research.finishPass(domain, { recommendation: { person: 'grace-hopper', rationale: 'Senior enough to sponsor the purchase.' }, coverage: [{ role: 'Sponsor', status: 'searched', people: ['grace-hopper'], note: 'Title match only.' }], stopReason: 'Two searches returned the same people.' }, 'agent');
+    assert.deepEqual(finished.contacts, { people: 3, fields: 6, found: 3, notFound: 2, failed: 0, notLookedUp: 1 });
+    let account = await readAccount(domain);
+    // Ada's email was not bought twice, and the recommended contact's phone was looked up first.
+    assert.deepEqual([account.run.lookups.email, account.run.lookups.phone], [3, 2]);
+    assert.deepEqual(account.run.tried.slice(0, 1), ['ada-lovelace:email']);
+    const fields = (key) => [account.people[key].email.status, account.people[key].phone.status];
+    assert.deepEqual([fields('ada-lovelace'), fields('grace-hopper'), fields('barbara-liskov')], [['found', 'found'], ['found', 'missing'], ['missing', 'skipped']]);
+    // A field the allowance did not reach says so, and is not left looking like a lookup still running.
+    assert.match(account.people['barbara-liskov'].phone.detail, /This run allows 2 phone lookups and had used them/);
+    assert.deepEqual(research.contactOutcomes(account).open.map((entry) => entry.key + ':' + entry.field + ':' + entry.status), ['grace-hopper:phone:missing', 'barbara-liskov:email:missing', 'barbara-liskov:phone:skipped']);
+    // Asking again in the same run buys nothing.
+    await research.completeContacts(domain);
+    assert.deepEqual([(await readAccount(domain)).run.lookups.email, (await readAccount(domain)).run.lookups.phone], [3, 2]);
+    // A turn that is not this run's own looks nothing up.
+    await assert.rejects(research.completeContacts(domain, undefined, { runId: 'another-run' }), /not this turn’s run/);
+    await research.settleRun(domain, 'completed');
+
+    // A refresh on the existing account retries what was missed, failed or never reached, and only that.
+    delete process.env.RESEARCH_MAX_PHONE_LOOKUPS;
+    assert.equal((await admit(domain)).run.kind, 'refresh');
+    const again = await research.completeContacts(domain);
+    account = await readAccount(domain);
+    assert.deepEqual([account.run.lookups.email, account.run.lookups.phone], [1, 2]);
+    assert.deepEqual([fields('ada-lovelace'), fields('grace-hopper'), fields('barbara-liskov')], [['found', 'found'], ['found', 'missing'], ['missing', 'found']]);
+    assert.deepEqual([again.found, again.missing, again.notLookedUp], [4, 2, 0]);
+    await research.settleRun(domain, 'completed');
+  } finally {
+    delete process.env.ZOOMINFO_ORG_CHART;
+    delete process.env.RESEARCH_MAX_PHONE_LOOKUPS;
+  }
+});
+
+test('what a company does is read from its own lookup, and a failed recheck keeps what the account already has', async () => {
+  const domain = 'contacts.example';
+  let account = await readAccount(domain);
+  // The description is the provider's own text with its source, kept apart from the company facts.
+  assert.deepEqual([account.identity.description, account.identity.summary, account.identity.descriptionSource], ['Example Systems builds scheduling software that hospitals use to plan operating theatres and staff rotas.', 'Scheduling software for hospitals.', 'PredictLeads company record']);
+  const described = account.identity.describedAt;
+  // A provider that fails on a refresh, as one out of credits does, leaves the resolved company and its
+  // description as they were. The failure is the step's result on Activity.
+  process.env.ZOOMINFO_ORG_CHART = 'off';
+  process.env.DEEPLINE_STUB_FAIL = 'prebuilt/company-to-info';
+  try {
+    await admit(domain);
+    const result = await research.resolveAccount(domain);
+    assert.deepEqual([result.resolved, result.kept, result.name], [true, true, 'Example Systems']);
+    account = await readAccount(domain);
+    assert.deepEqual([account.identity.status, account.identity.name, account.identity.headcount, account.identity.describedAt], ['resolved', 'Example Systems', 420, described]);
+    assert.match(account.identity.detail, /The latest recheck did not confirm this company \(.*stubbed provider failure\)\. The facts shown are from the lookup on \d{4}-\d\d-\d\d/);
+    const step = account.run.steps.find((entry) => /Resolve the company/.test(entry.label));
+    assert.deepEqual([step.status, /stubbed provider failure.* The company facts already on the page were kept\./.test(step.detail)], ['failed', true]);
+    // The description was read within the month, so no lookup was spent on it again.
+    assert.ok(!account.run.steps.some((entry) => /Read what/.test(entry.label)));
+    await research.settleRun(domain, 'completed');
+  } finally {
+    delete process.env.DEEPLINE_STUB_FAIL;
+    delete process.env.ZOOMINFO_ORG_CHART;
+  }
+  // A company the provider holds without a description has none, and the step says so.
+  const none = await readAccount('whole.example');
+  assert.equal(none.identity.description, undefined);
+  // A domain that never resolved still reads as unresolved: there was nothing to keep.
+  assert.equal((await readAccount('missing.example')).identity.status, 'unresolved');
+});

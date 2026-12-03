@@ -81,8 +81,8 @@ test('a deployed worker runs saved plays only, and never sends play code', async
     await assert.rejects(deepline.playRef(file, hosted), (error) => error.code === 'not_configured' && error.message.includes('does not upload play code. Set ' + setting), file);
   assert.deepEqual(deepline.playStatus({ ...hosted, PROFILE_PHOTO_PLAY: 'acme/person-photo' }), {
     savedOnly: true,
-    plays: { PROFILE_PHOTO_PLAY: 'acme/person-photo', COMPANY_PHOTOS_PLAY: 'not set', COMPANY_PEOPLE_PLAY: 'not set' },
-    missing: ['COMPANY_PHOTOS_PLAY', 'COMPANY_PEOPLE_PLAY'],
+    plays: { PROFILE_PHOTO_PLAY: 'acme/person-photo', COMPANY_PHOTOS_PLAY: 'not set', COMPANY_PEOPLE_PLAY: 'not set', COMPANY_PROFILE_PLAY: 'not set' },
+    missing: ['COMPANY_PHOTOS_PLAY', 'COMPANY_PEOPLE_PLAY', 'COMPANY_PROFILE_PLAY'],
   });
   // A local machine, whose signed-in CLI may upload, still runs the file kept in the repository.
   assert.match(await deepline.playRef('company-people.play.ts', {}), /plays\/company-people\.play\.ts$/);
@@ -102,7 +102,7 @@ test('a deployed worker runs saved plays only, and never sends play code', async
     await research.settleRun('unnamed.example', 'completed');
     await admit('unnamed.example');
     await research.loadOrgChart('unnamed.example');
-    assert.equal((await store.readAccount('unnamed.example')).orgChart.rows.length, 5);
+    assert.equal((await store.readAccount('unnamed.example')).orgChart.rows.length, 7);
     await research.settleRun('unnamed.example', 'completed');
   } finally {
     for (const name of ['VERCEL', 'ACCOUNT_STORE', 'COMPANY_PEOPLE_PLAY']) delete process.env[name];

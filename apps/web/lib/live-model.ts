@@ -6,9 +6,11 @@ import {
   HOSTED_NOTE,
   buyingGroup,
   chartScope,
+  contactOutcomes,
   day,
   departments,
   displayName,
+  employmentOf,
   evidencePair,
   fieldState,
   hosted,
@@ -25,7 +27,9 @@ import {
   portraitOf,
   rowTitleGroups,
   runLabel,
+  seniorityRank,
   sentenceCase,
+  standingOf,
   tierLabel,
   tierOf,
   time,
@@ -36,7 +40,7 @@ import {
   type LivePerson,
   type OrgRow,
 } from './live.ts';
-import type { Dataset, TierBand, TierCard, TierChart } from './model.ts';
+import type { Brief, Dataset, TierBand, TierCard, TierChart, TierGroup } from './model.ts';
 
 // The Logo Link service needs a public client id. Without one the account shows its monogram.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
@@ -59,8 +63,16 @@ const runStatus: Record<string, { label: string; dot: string }> = {
 const unfinished = (status: string) => status === 'running' || status === 'queued';
 const notFinished = { label: 'Not finished', dot: 'hollow' };
 const coverageLabel: Record<string, string> = { covered: 'Supported', searched: 'Searched', waiting: 'Needs other research', limited: 'Lookup limited' };
-// How many people a department's overview band shows before it offers the rest.
+// How many people an overview band shows before it offers the rest, and how many bands the overview shows.
 const PER_BAND = 4;
+const PREVIEW_BANDS = 4;
+const plural = (n: number, one: string, many = one + 's') => n + ' ' + (n === 1 ? one : many);
+const standingWords: Record<string, string> = {
+  corroborated: 'On the staff, corroborated',
+  listed: 'Listed by the people index, not corroborated',
+  affiliated: 'Affiliated, not on the staff',
+  unconfirmed: 'Index match, not confirmed',
+};
 
 export function fromLive(account: LiveAccount): Dataset {
   const id = account.identity;
@@ -95,6 +107,8 @@ export function fromLive(account: LiveAccount): Dataset {
     const placement = placementOf(person, row);
     const photo = portraitOf(person, row);
     const role = person.buyingRole;
+    // On a people list, what the index confirms about this person working here.
+    const employment = listed && row ? employmentOf(account, row) : undefined;
     people[person.key] = {
       name: person.name,
       title: person.title || 'Title not listed',
@@ -117,8 +131,13 @@ export function fromLive(account: LiveAccount): Dataset {
       onChart: Boolean(row),
       rows: [
         role && { label: 'Buying role', value: `${role.label} · ${role.basis === 'evidence' ? 'source cited by the agent' : 'read from the job title'}`, note: role.rationale },
-        { label: 'Department', value: placement?.department ?? person.team, unknown: 'Unknown' },
-        {
+        // Both sources, when both speak: what the role search returned, then what the index lists.
+        employment && { label: 'Employment', value: standingWords[standingOf(account, row!)], note: [standingOf(account, row!) === 'corroborated' ? person.evidence.company[0] : '', employment.detail].filter(Boolean).join(' ') },
+        // A people list places no one in a department. It gives the function and seniority of the position instead, when the index states them.
+        listed
+          ? { label: 'Function', value: [employment?.function, employment?.seniority].filter(Boolean).join(' · ') || person.team, unknown: 'Not stated by the index' }
+          : { label: 'Department', value: placement?.department ?? person.team, unknown: 'Unknown' },
+        !listed && {
           label: 'Tier',
           value: placement && tierOf(placement) != null ? `${tierLabel(placement)} in the department` : undefined,
           note: placement ? placement.source + (placement.lastUpdated ? ', record updated ' + day(placement.lastUpdated) : '') : undefined,
@@ -136,9 +155,9 @@ export function fromLive(account: LiveAccount): Dataset {
   }
 
   // ---------------------------------------------------------------- Org chart
-  const card = (row: OrgRow): TierCard => {
+  const card = (row: OrgRow, tag?: string): TierCard => {
     const person = row.personKey ? published.get(row.personKey) : undefined;
-    return { id: row.id, name: row.name, title: row.title || 'Title not listed', photo: photoSrc(account, portraitOf(person, row)) ?? undefined, tag: tierLabel(row) || undefined, person: person?.key };
+    return { id: row.id, name: row.name, title: row.title || 'Title not listed', photo: photoSrc(account, portraitOf(person, row)) ?? undefined, tag: tag ?? (tierLabel(row) || undefined), person: person?.key };
   };
   const personCard = (person: LivePerson): TierCard => ({ id: person.key, name: person.name, title: person.title || 'Title not listed', photo: people[person.key].photoSrc, person: person.key });
   const chart = account.orgChart;
@@ -148,6 +167,15 @@ export function fromLive(account: LiveAccount): Dataset {
   const placed = new Set(chart.rows.map((row) => row.personKey).filter(Boolean));
   const unplaced = group.filter((person) => !placed.has(person.key)).map(personCard);
   const groups = departments(account);
+  // The head of a band for the overview: the buying group first, then the order the band already has.
+  const head = (cards: TierCard[]) => [...cards].sort((a, b) => Number(Boolean(b.person)) - Number(Boolean(a.person))).slice(0, PER_BAND);
+  const previewOf = (bands: TierBand[], groupName: string): TierChart['preview'] =>
+    [...bands]
+      // Bands with someone from the buying group lead, since those are the people the page is about.
+      .sort((a, b) => Number(b.cards.some((entry) => entry.person)) - Number(a.cards.some((entry) => entry.person)))
+      .slice(0, PREVIEW_BANDS)
+      .map((band) => ({ label: band.label, cards: head(band.cards), more: band.cards.length > PER_BAND ? { count: band.cards.length - PER_BAND, group: groupName } : undefined }));
+  const byTitle = (list: LivePerson[]): TierBand[] => titleGroups(list).map((band) => ({ label: band.label, cards: band.people.map(personCard) }));
   let org: TierChart;
   if (chart.status !== 'available')
     org = {
@@ -158,24 +186,76 @@ export function fromLive(account: LiveAccount): Dataset {
       // With no chart, the buying group can only be grouped by what the titles say.
       title: 'Buying group',
       meta: 'By job title',
-      groups: group.length ? [{ name: '', count: group.length, bands: titleGroups(group).map((band) => ({ label: band.label, cards: band.people.map(personCard) })) }] : [],
+      groups: group.length ? [{ name: '', count: group.length, bands: byTitle(group) }] : [],
       unplaced: { title: '', cards: [] },
-      preview: [],
+      preview: previewOf(byTitle(group), ''),
+      previewMeta: group.length ? 'The buying group by job title. No org chart has been read.' : undefined,
     };
-  else if (listed)
+  else if (listed) {
+    // A people list is everyone the index matches to the domain. A match is not an employee, and one
+    // provider's record of a position can be wrong. So the chart leads with the people a role search also
+    // returned as working here. Everyone else stays on the page as what they are: listed by the index
+    // only, affiliated, or merely matched. Nobody is moved between those by the wording of a title.
+    const employment = new Map(chart.rows.map((row) => [row.id, employmentOf(account, row)]));
+    const standing = new Map(chart.rows.map((row) => [row.id, standingOf(account, row)]));
+    const withStanding = (kind: string) => chart.rows.filter((row) => standing.get(row.id) === kind);
+    const staff = withStanding('corroborated'),
+      indexOnly = withStanding('listed'),
+      affiliated = withStanding('affiliated'),
+      unconfirmed = withStanding('unconfirmed');
+    // People are banded by the function the index gives each position, in order of seniority inside a
+    // band. Both are the index's own reading of the position. Where it gave none, the title words band them.
+    const banded = (rows: OrgRow[], tag?: string): { bands: TierBand[]; stated: boolean } => {
+      const stated = rows.some((row) => employment.get(row.id)!.function);
+      if (!stated) return { stated, bands: rowTitleGroups(rows).map((band) => ({ label: band.label, cards: band.rows.map((row) => card(row, tag)) })) };
+      const bands = new Map<string, OrgRow[]>();
+      for (const row of rows) {
+        const name = employment.get(row.id)!.function ?? 'Function not stated';
+        bands.set(name, [...(bands.get(name) ?? []), row]);
+      }
+      const inGroup = (list: OrgRow[]) => list.filter((row) => row.personKey && published.has(row.personKey)).length;
+      const senior = (row: OrgRow) => seniorityRank(employment.get(row.id)!.seniority);
+      return {
+        stated,
+        bands: [...bands.entries()]
+          .sort((a, b) => Number(a[0] === 'Function not stated') - Number(b[0] === 'Function not stated') || inGroup(b[1]) - inGroup(a[1]) || b[1].length - a[1].length || a[0].localeCompare(b[0]))
+          .map(([label, list]) => ({ label, cards: [...list].sort((a, b) => senior(a) - senior(b) || a.name.localeCompare(b.name)).map((row) => card(row, tag ?? employment.get(row.id)!.seniority)) })),
+      };
+    };
+    const staffBands = banded(staff);
+    const indexBands = banded(indexOnly);
+    const listGroups: TierGroup[] = [];
+    if (staff.length) listGroups.push({ name: 'Staff', count: staff.length, bands: staffBands.bands, meta: 'A role search and the people index both place them here · ' + (staffBands.stated ? 'by function, most senior first' : 'by job title') });
+    if (indexOnly.length) listGroups.push({ name: 'Listed by the index', count: indexOnly.length, bands: indexBands.bands, meta: 'One provider lists a main position here. No second lookup confirms it' });
+    // The position each holds here is the title shown, since that is what ties them to the company.
+    if (affiliated.length)
+      listGroups.push({
+        name: 'Other affiliations',
+        count: affiliated.length,
+        bands: [{ label: 'Main position elsewhere', cards: affiliated.map((row) => ({ ...card(row, 'Affiliated'), title: employment.get(row.id)!.positionTitle ? `${employment.get(row.id)!.positionTitle} here · ${row.title || 'main title not listed'}` : row.title || 'Title not listed' })) }],
+        meta: 'A current position here, such as investor, board member or adviser. Not staff',
+      });
+    if (unconfirmed.length) listGroups.push({ name: 'Unconfirmed matches', count: unconfirmed.length, bands: [{ label: 'Index match only', cards: unconfirmed.map((row) => card(row, 'Unconfirmed')) }], meta: 'Matched by the index. No position confirms they work here' });
+    const total = chart.totalReported && chart.totalReported > chart.rows.length ? `${chart.rows.length} of ${chart.totalReported} index matches` : plural(chart.rows.length, 'index match', 'index matches') + (chart.truncated ? ', and the index may hold more' : '');
+    const counts = [staff.length && `${staff.length} corroborated staff`, indexOnly.length && `${indexOnly.length} listed by the index only`, affiliated.length && plural(affiliated.length, 'other affiliation'), unconfirmed.length && `${unconfirmed.length} unconfirmed`].filter(Boolean).join(', ');
+    // More matches than the company has employees is itself a sign that not every match works there.
+    const over = id.headcount && chart.rows.length > id.headcount ? ` · The company lookup reports ${plural(id.headcount, 'employee')}, fewer than the index matched` : '';
+    const stated = chart.rows.some((row) => employment.get(row.id)!.function);
+    // With nobody corroborated, the preview is the buying group by title: people the research published.
+    const linked = group.filter((person) => placed.has(person.key));
     org = {
       kind: 'tiers',
       available: true,
       blank: '',
-      note: `Deepline people index, ${chartScope(account)} · ${day(chart.checkedAt)} · ${photoNote} · A list of who works here, grouped by job title. No departments, tiers or reporting lines.`,
-      grouped: false,
+      note: `Deepline people index, ${total} · ${counts} · ${day(chart.checkedAt)} · ${photoNote}${over} · ${stated ? 'Function and seniority are the index’s reading of each position.' : 'Grouped by job title.'} No departments, tiers or reporting lines.`,
+      grouped: true,
       title: 'People at the company',
-      meta: 'By job title',
-      groups: [{ name: '', count: chart.rows.length, bands: rowTitleGroups(chart.rows).map((band) => ({ label: band.label, cards: band.rows.map(card) })) }],
+      groups: listGroups,
       unplaced: { title: 'Not in the people list', cards: unplaced },
-      preview: [],
+      preview: staff.length ? previewOf(staffBands.bands, 'Staff') : previewOf(byTitle(linked.length ? linked : group), ''),
+      previewMeta: staff.length ? `${staff.length} corroborated staff ${staffBands.stated ? 'by function' : 'by job title'}. No reporting lines.` : group.length ? 'The buying group by job title. No one on the people list is corroborated yet.' : undefined,
     };
-  else {
+  } else {
     // The overview's slice: the top of the leading department, then the tiers where the buying group sits.
     const inGroup = (row: OrgRow) => Boolean(row.personKey && published.has(row.personKey));
     const preview: TierChart['preview'] = [];
@@ -184,7 +264,7 @@ export function fromLive(account: LiveAccount): Dataset {
       for (const band of wanted.slice(0, 3)) {
         if (preview.length >= 5) return;
         const rows = [...band.rows].sort((a, b) => Number(inGroup(b)) - Number(inGroup(a))).slice(0, PER_BAND);
-        preview.push({ label: `${department.name} · Tier ${band.tier}`, cards: rows.map(card), more: band.rows.length > rows.length ? { count: band.rows.length - rows.length, group: department.name } : undefined });
+        preview.push({ label: `${department.name} · Tier ${band.tier}`, cards: rows.map((row) => card(row)), more: band.rows.length > rows.length ? { count: band.rows.length - rows.length, group: department.name } : undefined });
       }
     });
     org = {
@@ -197,7 +277,7 @@ export function fromLive(account: LiveAccount): Dataset {
       groups: groups.map((department) => ({
         name: department.name,
         count: department.rows.length,
-        bands: department.tiers.map((band): TierBand => ({ label: band.tier == null ? 'No tier' : 'Tier ' + band.tier, cards: band.rows.map(card) })),
+        bands: department.tiers.map((band): TierBand => ({ label: band.tier == null ? 'No tier' : 'Tier ' + band.tier, cards: band.rows.map((row) => card(row)) })),
       })),
       unplaced: { title: 'Not in the org chart', cards: unplaced },
       preview,
@@ -300,6 +380,37 @@ export function fromLive(account: LiveAccount): Dataset {
   const snapshot = day(run.finishedAt ?? account.updatedAt);
   const state = liveState(account);
   const notCollected = (what: string) => `${what} are not collected for accounts researched from a domain yet.`;
+  const unavailable = hosted() ? HOSTED_NOTE : account.bundled ? BUNDLED_NOTE : undefined;
+
+  // ---------------------------------------------------------------- Summary
+  // What the company does, in the provider's own words, when a lookup returned them. The header already
+  // carries the company's facts, so an account with no description opens on the lines below and nothing
+  // is written in a description's place.
+  const contacts = contactOutcomes(account);
+  const roles = new Map<string, number>();
+  for (const person of group) roles.set(person.buyingRole?.label ?? 'No role recorded', (roles.get(person.buyingRole?.label ?? 'No role recorded') ?? 0) + 1);
+  const short = [
+    contacts.pending && `${contacts.pending} being looked up`,
+    contacts.missing && `${contacts.missing} not found by the provider`,
+    contacts.failed && plural(contacts.failed, 'lookup') + ' failed',
+    contacts.notLookedUp && `${contacts.notLookedUp} not looked up` + (contacts.phonesNotLookedUp === contacts.notLookedUp ? (contacts.notLookedUp === 1 ? ' (a phone)' : ' (all phones)') : ''),
+  ].filter(Boolean);
+  const briefRows: Brief['rows'] = [];
+  if (first) briefRows.push({ label: 'First contact', person: first.key, text: account.recommendation!.rationale });
+  if (group.length)
+    briefRows.push({ label: 'Buying group', text: `${plural(group.length, 'person', 'people')} · ` + [...roles.entries()].map(([label, n]) => `${n} ${label.toLowerCase()}`).join(' · '), href: liveBase(account.domain) + '/people' });
+  if (contacts.total) briefRows.push({ label: 'Contacts', text: `${contacts.found} of ${contacts.total} work emails and phones found` + (short.length ? ' · ' + short.join(' · ') : ''), href: liveBase(account.domain) + '/people?filter=gaps' });
+  if (account.gaps.length) briefRows.push({ label: 'Open question', text: account.gaps[0].question + (account.gaps.length > 1 ? ` (and ${account.gaps.length - 1} more)` : ''), href: liveBase(account.domain) + '/activity' });
+  const brief: Brief | undefined = id.description || briefRows.length ? { headline: id.description, rows: briefRows } : undefined;
+  // How each of the buying group's lookups ended, for the Activity tab's enrichment list.
+  // Where the company's description came from sits here too, with the run that read it.
+  const enrichment: [string, string][] = [];
+  if (contacts.missing) enrichment.push(['Not found by the provider', String(contacts.missing)]);
+  if (contacts.failed) enrichment.push(['Lookups that failed', String(contacts.failed)]);
+  if (contacts.notLookedUp) enrichment.push(['Not looked up', String(contacts.notLookedUp)]);
+  if (id.description) enrichment.push(['Company description', [id.descriptionSource, day(id.describedAt)].filter(Boolean).join(' · ')]);
+  // A recheck that did not confirm the company, or a provider that lists another domain for it.
+  if (id.status === 'resolved' && id.detail) enrichment.push(['Company check', id.detail]);
 
   return {
     account: {
@@ -308,7 +419,10 @@ export function fromLive(account: LiveAccount): Dataset {
       base: liveBase(account.domain),
       domain: account.domain,
       website: 'https://' + account.domain,
-      description: line,
+      // Under the name: the provider's short statement of what the company does, or its industry and place.
+      description: id.summary ?? line,
+      brief,
+      enrichment,
       snapshot,
       timezone: 'UTC',
       mark: markOf(account),
@@ -323,13 +437,15 @@ export function fromLive(account: LiveAccount): Dataset {
       contactLabel: active ? 'Finding contacts' : 'Contact details',
       emptyPeople: active ? 'Finding people.' : 'No people found.',
       unsupported: { intent: notCollected('Intent signals'), tools: notCollected('Agentic tools'), posts: notCollected('Posts') },
+      // Said once on the overview, in place of three empty blocks.
+      notCollected: 'Intent signals, agentic tools and posts are not collected for accounts researched from a domain yet.',
       runLog,
       live: {
         domain: account.domain,
         active,
         run: { busy: active, failed: run.status === 'failed', label: run.status === 'completed' ? 'Snapshot ' + snapshot : stalled ? 'Research stopped responding' : (runLabel[run.status] ?? run.status) },
         // On a read-only copy there is no agent to run a refresh, so the button says why instead of acting.
-        unavailable: hosted() ? HOSTED_NOTE : account.bundled ? BUNDLED_NOTE : undefined,
+        unavailable,
         version: state.version,
         reading: state.active,
         stateHref: liveBase(account.domain) + '/state',

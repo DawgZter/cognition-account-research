@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { found, has, one, tabs, type Model } from '../lib/model.ts';
+import { found, has, one, type Model } from '../lib/model.ts';
 import { model, modelIfAny } from '../lib/scope.ts';
 import { AccountSearch, CopyButton, RefreshButton, RefreshStatus, RefreshSync, SearchTrigger, TabBar } from './client.tsx';
 import { Line, RailGlyph } from './icons.tsx';
@@ -111,8 +111,9 @@ export function TopBar({ trail }: { trail?: ReactNode }) {
   );
 }
 // The tab bar runs in the browser. It gets its labels, addresses and counts here, so it never loads the account's data.
+// Every account has the same tabs. A section nothing is collected for says so on its own tab.
 export function AccountTabs() {
-  const { account, base, people, posts, signalKeys, to } = model();
+  const { account, base, people, posts, signalKeys, tabs, to } = model();
   const counts: Record<string, number> = { intent: signalKeys().length, people: Object.keys(people).length, posts: posts.length };
   return (
     <TabBar

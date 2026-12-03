@@ -146,7 +146,7 @@ export const deployed = (env: NodeJS.ProcessEnv = process.env) => Boolean(env.VE
 // its Deepline key is there to run saved plays and nothing else, so it never sends play code, and a play
 // with no override is reported as not set up instead of being attempted. DEEPLINE_ALLOW_PLAY_FILES=1
 // lifts that for a server whose key is meant to upload code.
-export const PLAY_OVERRIDES = { 'person-profile-photo.play.ts': 'PROFILE_PHOTO_PLAY', 'company-people-photos.play.ts': 'COMPANY_PHOTOS_PLAY', 'company-people.play.ts': 'COMPANY_PEOPLE_PLAY' } as const;
+export const PLAY_OVERRIDES = { 'person-profile-photo.play.ts': 'PROFILE_PHOTO_PLAY', 'company-people-photos.play.ts': 'COMPANY_PHOTOS_PLAY', 'company-people.play.ts': 'COMPANY_PEOPLE_PLAY', 'company-profile.play.ts': 'COMPANY_PROFILE_PLAY' } as const;
 export type PlayFile = keyof typeof PLAY_OVERRIDES;
 export const runsSavedPlaysOnly = (env: NodeJS.ProcessEnv = process.env) => deployed(env) && env.DEEPLINE_ALLOW_PLAY_FILES !== '1';
 export async function playRef(file: PlayFile, env: NodeJS.ProcessEnv = process.env) {

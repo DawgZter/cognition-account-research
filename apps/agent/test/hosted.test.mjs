@@ -102,7 +102,7 @@ test('a deployed server runs the packaged Deepline CLI with its API key, and say
   assert.equal(deepline.deeplineStatus({ VERCEL: '1', DEEPLINE_API_KEY: 'dl-test-key' }).ready, true);
 
   // The plays travel inside the server, since a deployed function has no source tree to run them from.
-  assert.deepEqual(Object.keys(playSources).sort(), ['company-people-photos.play.ts', 'company-people.play.ts', 'person-profile-photo.play.ts']);
+  assert.deepEqual(Object.keys(playSources).sort(), ['company-people-photos.play.ts', 'company-people.play.ts', 'company-profile.play.ts', 'person-profile-photo.play.ts']);
   const cwd = process.cwd();
   process.chdir(scratch);
   try {
@@ -126,7 +126,22 @@ test('research on a server fills the hosted store, lists real people and places 
   assert.equal(account.run.status, 'completed');
   assert.equal(account.identity.name, 'Example Systems');
   const chart = account.orgChart;
-  assert.deepEqual([chart.status, chart.provider, chart.source, chart.rows.length], ['available', 'deepline', 'Deepline people index', 5]);
+  assert.deepEqual([chart.status, chart.provider, chart.source, chart.rows.length, chart.totalReported], ['available', 'deepline', 'Deepline people index', 7, 9]);
+  // A match is not an employee. Each row says what the index returned about the position at the domain:
+  // on the staff, holding another affiliation while their main job is elsewhere, or only matched.
+  const employment = (id) => chart.rows.find((row) => row.id === id).employment;
+  assert.deepEqual(chart.rows.map((row) => [row.name, row.employment.status]), [['Ada Lovelace', 'current'], ['Grace Hopper', 'current'], ['Grace Hopper', 'current'], ['Alan Turing', 'current'], ['Katherine Johnson', 'current'], ['Vera Rubin', 'affiliated'], ['Mary Jackson', 'unconfirmed']]);
+  // The index marks Ada's position as her main one. Grace's is her only one. Alan holds two, and the title his profile leads with is the one here.
+  assert.match(employment('dl-ada-lovelace').detail, /marks it as this person’s main position/);
+  assert.match(employment('dl-grace-hopper').detail, /as this person’s only current position/);
+  assert.match(employment('dl-alan-turing').detail, /the title the profile leads with\. 1 other current position is listed/);
+  assert.deepEqual([employment('dl-ada-lovelace').function, employment('dl-ada-lovelace').seniority, employment('dl-ada-lovelace').since], ['Engineering', 'CXO', '2024-03-01']);
+  // The investor is confirmed as affiliated and is not staff, by where her main position sits and not by the word in her title.
+  assert.match(employment('dl-vera-rubin').detail, /“Investor” at example\.com, since 2024-03-01 and marks it as not this person’s main position \(the profile leads with “General Partner”\)\. 2 other current positions are listed/);
+  assert.equal(chart.rows.find((row) => row.id === 'dl-vera-rubin').title, 'General Partner');
+  assert.match(employment('dl-mary-jackson').detail, /returned no position to confirm it/);
+  // What the company does comes from its own lookup, in the provider's words, with where it came from.
+  assert.deepEqual([account.identity.description, account.identity.summary, account.identity.descriptionSource], ['Example Systems builds scheduling software that hospitals use to plan operating theatres and staff rotas.', 'Scheduling software for hospitals.', 'PredictLeads company record']);
   // No department, tier or reporting line for anyone, and no placement copied onto a person.
   assert.ok(chart.rows.every((row) => row.department === '' && row.tier === undefined));
   assert.deepEqual(chart.reportingLines, []);
@@ -151,7 +166,17 @@ test('research on a server fills the hosted store, lists real people and places 
   const published = await research.publishPerson('example.com', { orgRowId: 'dl-katherine-johnson', relevance: 'A staff engineer who would use a coding agent day to day.' });
   const katherine = saved('example.com').people[published.key];
   assert.deepEqual([katherine.source, katherine.linkedinUrl, katherine.org], ['Deepline people index', 'https://www.linkedin.com/in/katherine-johnson', undefined]);
-  assert.match(katherine.evidence.company[0], /Deepline’s people index lists this person with a current employer at example\.com/);
+  assert.match(katherine.evidence.company[0], /The index lists “Staff Software Engineer” at example\.com, since 2024-03-01 and marks it as this person’s main position/);
+  // Someone the index does not confirm on the staff cannot be published on the list's word alone.
+  await assert.rejects(research.publishPerson('example.com', { orgRowId: 'dl-vera-rubin', relevance: 'An investor in the company.' }), /cannot be published from the people list alone\. The index shows a position at this company while their main position is elsewhere/);
+  await assert.rejects(research.publishPerson('example.com', { orgRowId: 'dl-mary-jackson', relevance: 'Leads operations.' }), /returned no position to confirm it/);
+  assert.ok(!saved('example.com').people['vera-rubin'] && !saved('example.com').people['mary-jackson']);
+  // Two rows share Grace's name. Only the one with her own profile is joined to the person the role search found.
+  assert.deepEqual(saved('example.com').orgChart.rows.filter((row) => row.name === 'Grace Hopper').map((row) => [row.id, row.personKey]), [['dl-grace-hopper', 'grace-hopper'], ['dl-grace-hopper-2', undefined]]);
+  // The model is told which rows are staff before it publishes anyone from the list.
+  const summary = await research.loadOrgChart('example.com');
+  assert.match(summary.note, /A match is not an employee/);
+  assert.deepEqual(summary.rows.filter((row) => row.employment !== 'current').map((row) => [row.name, row.employment]), [['Vera Rubin', 'affiliated'], ['Mary Jackson', 'unconfirmed']]);
   await research.settleRun('example.com', 'completed');
 });
 
@@ -159,7 +184,7 @@ test('the durable photo pass works in slices that pick up where the last one sto
   const worker = 'wrun_test';
   // A slice already out of time starts nothing and leaves every row as it was.
   const none = await research.enrichOrgPhotos('example.com', { worker, gapLookups: 30, deadlineAt: Date.now() - 1 });
-  assert.deepEqual([none.batches, none.gaps, none.gapsLeft], [0, 0, 1]);
+  assert.deepEqual([none.batches, none.gaps, none.gapsLeft], [0, 0, 2]);
   assert.equal(saved('example.com').orgChart.photos.status, 'running');
   assert.equal(saved('example.com').orgChart.photos.worker, worker);
   // While that pass is alive, a second one leaves the account to it and looks nothing up.
@@ -168,7 +193,7 @@ test('the durable photo pass works in slices that pick up where the last one sto
   assert.equal(saved('example.com').orgChart.photos.worker, worker);
 
   const slice = await research.enrichOrgPhotos('example.com', { worker, gapLookups: 30, deadlineAt: Date.now() + 60_000 });
-  assert.deepEqual([slice.gaps, slice.gapsLeft, slice.waiting], [1, 0, 0]);
+  assert.deepEqual([slice.gaps, slice.gapsLeft, slice.waiting], [2, 0, 0]);
   // Still marked as going: the worker, not the slice, decides when the pass is over.
   assert.equal(saved('example.com').orgChart.photos.status, 'running');
   await research.finishOrgPhotoPass('example.com', worker);

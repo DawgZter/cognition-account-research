@@ -1,10 +1,10 @@
 // Rows for each kind of record, and the inspector that opens them.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
+import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type Brief, type DraftOrigin, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, RowTools, SheetResizer, type OrgNode } from './client.tsx';
-import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, srcHref, type Keep } from './parts.tsx';
+import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, Who, srcHref, type Keep } from './parts.tsx';
 
 // `sheet` is set on the overview, where a record's address is a query on the overview instead of its own tab.
 type Ctx = { keep?: Keep; sheet?: boolean };
@@ -142,16 +142,17 @@ function TierRows({ bands, href, selected }: { bands: ShownBand[]; href: (key: s
     </div>
   );
 }
-// The overview's slice of the chart. A chart with nothing to preview says what it is instead.
+// The overview's slice of the chart: people in rows by what the account groups them by, the buying group
+// leading. `previewMeta` says what that grouping is. A chart with nobody to show says why instead.
 function TierPreview({ selected }: { selected?: string }) {
   const { account, sheetHref, to } = model();
   const chart: TierChart = account.org;
   return (
-    <Panel title="Org chart" kind="org" action={chart.available ? <More href={to('org')}>Open</More> : null}>
+    <Panel title="Org chart" kind="org" meta={chart.preview.length ? chart.previewMeta : undefined} action={chart.available || chart.preview.length ? <More href={to('org')}>Open</More> : null}>
       {chart.preview.length ? (
         <TierRows bands={chart.preview} href={(key) => sheetHref({ person: key })} selected={selected} />
       ) : (
-        <p className="blank">{chart.available ? 'A list of people at the company, with no departments, tiers or reporting lines.' : chart.blank}</p>
+        <p className="blank">{chart.available ? 'The people list holds nobody to show here yet.' : chart.blank}</p>
       )}
     </Panel>
   );
@@ -225,7 +226,7 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
           title={chart.grouped ? group.name : chart.title}
           kind="org"
           n={chart.grouped ? group.count : group.shown}
-          meta={chart.meta}
+          meta={group.meta ?? chart.meta}
           key={group.name}
           action={chart.grouped && !dept && !groupOnly && group.count > group.shown ? <More href={to('org', null, { dept: group.name })}>All {group.count}</More> : null}
         >
@@ -238,6 +239,40 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
         </Panel>
       )}
     </>
+  );
+}
+
+// ---------------------------------------------------------------- Account summary
+// What an account knows about itself, at the top of its overview: what the company does, when a lookup
+// returned it, then a few labelled lines such as who to approach first and how the contact lookups stand.
+// It is the same summary block a person's page opens on. A long description is set as text to read, a
+// short one as a headline.
+export function AccountBrief() {
+  const { account, sheetHref } = model();
+  const brief: Brief | undefined = account.brief;
+  if (!brief) return null;
+  return (
+    <Panel title="Summary" kind="summary" className="brief">
+      {brief.headline && <p className={'brief-headline' + (brief.headline.length > 90 ? ' person-lead' : '')}>{brief.headline}</p>}
+      {brief.rows.length > 0 && (
+        <div className="brief-rows">
+          {brief.rows.map((row) => (
+            <div className="brief-row" key={row.label}>
+              <span className="brief-label">{row.label}</span>
+              {/* A person named here opens in the inspector, as their row below does. */}
+              {row.person && <Who k={row.person} href={sheetHref({ person: row.person })} />}
+              {row.href ? (
+                <Link className="brief-text" href={row.href} prefetch={false}>
+                  {row.text}
+                </Link>
+              ) : (
+                <span className={'brief-text' + (row.person ? ' quiet' : '')}>{row.text}</span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </Panel>
   );
 }
 

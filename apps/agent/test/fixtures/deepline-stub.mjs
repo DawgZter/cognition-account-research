@@ -64,18 +64,33 @@ const outputs = {
     return { profiles, unmatched: input.names.filter((name) => !profiles.some((entry) => entry.query_name === name)), names_searched: input.names.length };
   },
   // Deepline's people index for the company: a plain list, with a photo link for most and no placement for anyone.
-  // Two different people share Grace's name, each with their own profile.
+  // Two different people share Grace's name, each with their own profile. Each profile says what position
+  // it holds at the domain: the staff, an investor whose main job is elsewhere, and a profile the index
+  // returned no employment for. DEEPLINE_STUB_OLD_PEOPLE answers as the play did before it asked for employment.
   'company-people.play.ts': () => {
-    const listed = (full_name, title, handle, photo) => ({ full_name, title, linkedin_url: 'https://www.linkedin.com/in/' + handle, location: 'London, United Kingdom', photo_url: photo ? 'https://crustdata-media.s3.us-east-2.amazonaws.com/person/' + handle + '.jpg' : null });
+    const position = (title, fn, seniority, extra = {}) => ({ position_title: title, position_started: '2024-03-01', position_function: fn, position_seniority: seniority, position_employment_type: 'Full-time', position_is_default: true, position_at_domain: true, current_employers: 1, ...extra });
+    const none = { position_title: null, position_started: null, position_function: null, position_seniority: null, position_employment_type: null, position_is_default: null, position_at_domain: null, current_employers: null };
+    const listed = (full_name, title, handle, photo, employment = none) => ({ full_name, title, linkedin_url: 'https://www.linkedin.com/in/' + handle, location: 'London, United Kingdom', photo_url: photo ? 'https://crustdata-media.s3.us-east-2.amazonaws.com/person/' + handle + '.jpg' : null, ...(process.env.DEEPLINE_STUB_OLD_PEOPLE ? {} : employment) });
     const people = input.company_domain === 'empty.example' ? [] : [
-      listed('Ada Lovelace', 'Chief Technology Officer', 'ada-lovelace', true),
-      listed('Grace Hopper', 'VP of Engineering', 'grace-hopper', true),
-      listed('Grace Hopper', 'Account Executive', 'grace-hopper-2', true),
-      listed('Alan Turing', 'Director of Platform', 'alan-turing', false),
-      listed('Katherine Johnson', 'Staff Software Engineer', 'katherine-johnson', true),
+      listed('Ada Lovelace', 'Chief Technology Officer', 'ada-lovelace', true, position('Chief Technology Officer', 'Engineering', 'CXO')),
+      listed('Grace Hopper', 'VP of Engineering', 'grace-hopper', true, position('VP of Engineering', 'Engineering', 'Vice President', { position_is_default: null })),
+      listed('Grace Hopper', 'Account Executive', 'grace-hopper-2', true, position('Account Executive', 'Sales', 'Senior')),
+      listed('Alan Turing', 'Director of Platform', 'alan-turing', false, position('Director of Platform', 'Engineering', 'Director', { position_is_default: null, current_employers: 2 })),
+      listed('Katherine Johnson', 'Staff Software Engineer', 'katherine-johnson', true, position('Staff Software Engineer', 'Engineering', 'Senior')),
+      // A partner at a fund who lists the company as a second current position.
+      listed('Vera Rubin', 'General Partner', 'vera-rubin', true, position('Investor', null, null, { position_is_default: false, position_employment_type: null, current_employers: 3 })),
+      // Matched by the index with no employment returned for the profile.
+      listed('Mary Jackson', 'Operations Lead', 'mary-jackson', false),
     ].slice(0, input.limit);
-    return { people, limit: input.limit, limit_reached: false, miss_reason: people.length ? null : 'no_indexed_people_for_domain' };
+    return process.env.DEEPLINE_STUB_OLD_PEOPLE
+      ? { people, limit: input.limit, limit_reached: false, miss_reason: people.length ? null : 'no_indexed_people_for_domain' }
+      : { people, employment_returned: people.length > 0, total_count: people.length ? 9 : 0, total_is_exact: true, limit: input.limit, limit_reached: false, miss_reason: people.length ? null : 'no_indexed_people_for_domain' };
   },
+  // What the company does, from PredictLeads' record. One domain is held without a description.
+  'company-profile.play.ts': () =>
+    input.company_domain === 'whole.example'
+      ? { description: null, summary: null, description_field: null, summary_field: null, company_name: 'Whole Example', company_domain: input.company_domain, source: 'predictleads_company', miss_reason: 'record_has_no_description', detail: null }
+      : { description: 'Example Systems builds scheduling software that hospitals use to plan operating theatres and staff rotas.', summary: 'Scheduling software for hospitals.', description_field: 'description', summary_field: 'description_short', company_name: 'Example Systems', company_domain: input.company_domain, source: 'predictleads_company', miss_reason: null, detail: null },
   'prebuilt/person-to-phone': () =>
     input.first_name === 'Grace' ? { phone: null, phone_reject_reason: 'no_candidate' } : { phone: '+44 20 7946 0000', phone_source: 'stub', phone_validated: true, phone_validation_status: 'valid', phone_line_type: 'mobile', phone_name_match: null },
 };

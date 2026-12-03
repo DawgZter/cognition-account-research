@@ -5,7 +5,7 @@ import { domainInput } from '../../../../lib/tool-input.ts';
 
 export default defineTool({
   description:
-    'Record the outcome of this pass on the account page: the recommended first contact and why, coverage for each buying role, and why the search stopped.',
+    'Record the outcome of this pass on the account page: the recommended first contact and why, coverage for each buying role, and why the search stopped. It then looks up work email and phone for every published person who is still short of one, and returns how those fields stand. Call it once, last, on a first pass and on a refresh.',
   inputSchema: z.object({
     domain: domainInput,
     recommendation: z
@@ -28,5 +28,5 @@ export default defineTool({
     stopReason: z.string().min(12).describe('Why another lookup was unlikely to change the outcome.'),
   }),
   label: { start: () => 'Recording the outcome', complete: () => 'Outcome recorded' },
-  execute: ({ domain, ...outcome }) => finishPass(domain, outcome, 'agent'),
+  execute: ({ domain, ...outcome }, ctx) => finishPass(domain, outcome, 'agent', ctx.abortSignal),
 });

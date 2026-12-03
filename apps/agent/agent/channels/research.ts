@@ -14,7 +14,7 @@ import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/doma
 import { modelChoice } from '../../lib/model.ts';
 import { peopleLimit } from '../../lib/people.ts';
 import { startDurablePhotoPass } from '../../lib/photo-pass-start.ts';
-import { admitRun, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
+import { admitRun, completeContacts, contactAllowance, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
 import { newRun, storeKind, updateAccount } from '../../lib/store.ts';
 import { orgChartLimit } from '../../lib/zoominfo.ts';
 
@@ -105,8 +105,8 @@ export default defineChannel<SessionState, { state: SessionState }>({
           orgPhotoBatchesPerRun: number('ORG_PHOTO_BATCHES_PER_RUN'),
           orgPhotoGapLookups: number('ORG_PHOTO_GAP_LOOKUPS') ?? 200,
           photoLookups: number('RESEARCH_MAX_PHOTO_LOOKUPS') ?? 12,
-          emailLookups: number('RESEARCH_MAX_EMAIL_LOOKUPS') ?? 10,
-          phoneLookups: number('RESEARCH_MAX_PHONE_LOOKUPS') ?? 4,
+          emailLookups: contactAllowance('email'),
+          phoneLookups: contactAllowance('phone'),
         },
       });
     }),
@@ -131,7 +131,7 @@ export default defineChannel<SessionState, { state: SessionState }>({
       if (!admitted) return json({ ok: true, domain, started: false, sessionId: run.sessionId });
       const message =
         run.kind === 'refresh'
-          ? `Refresh the account at domain ${domain}. Keep what the account page already has, recheck the company, read the org chart again, and look for people and contact details that are still missing.`
+          ? `Refresh the account at domain ${domain}. Keep what the account page already has, recheck the company, read the org chart again, and look for people who are still missing. Finish the pass even when nobody new is found: finishing looks up every contact detail an earlier run missed, failed on or never tried.`
           : `Research the account at domain ${domain}. This is the first pass for this account.`;
       try {
         // The run's id makes a retried request the same message, never a second turn.
@@ -176,6 +176,11 @@ export default defineChannel<SessionState, { state: SessionState }>({
       // Only the run this turn was for. A session left on an earlier release can end its turn after a newer
       // release has started the account's next run, and that run is not this turn's to close.
       const own = runOf(ctx);
+      // A pass that ended without recording its outcome has not looked up the contact details it left.
+      // They are looked up here, for a limited time, so the buying group never depends on the model
+      // remembering to finish. After a pass that did finish there is nothing left and this does nothing.
+      // Only for this turn's own run: a turn that ends after a newer run has started looks nothing up.
+      if (outcome === 'completed' && (own.runId || own.sessionId)) await completeContacts(domain, AbortSignal.timeout(120_000), own).catch(() => undefined);
       if (outcome === 'completed') await settleRun(domain, 'completed', { ...own, summary: replyOf(ctx.view, turnId) });
       else if (error || outcome === 'failed') await settleRun(domain, 'failed', { ...own, error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
       else await settleRun(domain, 'cancelled', own);

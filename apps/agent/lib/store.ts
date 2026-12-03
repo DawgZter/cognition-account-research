@@ -76,6 +76,28 @@ export type OrgRow = {
   photo?: Photo;
   linkedinUrl?: string;
   location?: string;
+  // What a people list says about this person working at the company now. A row from ZoomInfo carries
+  // none: there the provider's own record is the evidence.
+  employment?: Employment;
+};
+// A people index matches anyone with a current position at the company's domain: employees, and also
+// investors, board members, advisers and people whose profile was never updated.
+//   current      the index returned that position and it is the person's main one: the one the index
+//                marks as default, their only current employer, or the one their headline title belongs to
+//   affiliated   the index returned a current position here, and the person's main position is elsewhere:
+//                an investor, a board member, an adviser or a second job. Confirmed, and not staff
+//   unconfirmed  a match and no more: the index returned no position at the domain
+// `detail` says what was returned, in words a rep can check. `function`, `seniority` and `employmentType`
+// are the index's own reading of the position here. Nothing is read from the wording of a title.
+export type Employment = {
+  status: 'current' | 'affiliated' | 'unconfirmed';
+  detail: string;
+  positionTitle?: string;
+  since?: string;
+  function?: string;
+  seniority?: string;
+  employmentType?: string;
+  currentEmployers?: number;
 };
 // A person-to-manager edge a provider returned. No provider in this slice returns one, so nothing writes these yet.
 export type ReportingLine = { person: string; manager: string; provider: string; recordedAt: string };
@@ -121,6 +143,8 @@ export type Run = {
   claimedAt?: string;
   // Paid contact lookups started in this run, counted against the run's allowance.
   lookups: { email: number; phone: number; photo?: number; orgPhotoBatches?: number };
+  // The contact fields a lookup was started for in this run, as "<person key>:<field>", so none is bought twice.
+  tried?: string[];
   steps: Step[];
 };
 export type Coverage = { role: string; status: 'covered' | 'searched' | 'waiting' | 'limited'; people: string[]; note: string };
@@ -131,6 +155,13 @@ export type Identity = {
   checkedAt?: string;
   detail?: string;
   name?: string;
+  // What the company does, in a provider's own words, with the provider and the day it was read. The
+  // company lookup returns facts and no description, so this comes from its own lookup and is absent when
+  // that returned none. `summary` is a shorter statement of the same when the provider holds one.
+  description?: string;
+  summary?: string;
+  descriptionSource?: string;
+  describedAt?: string;
   linkedinUrl?: string;
   industry?: string;
   headcount?: number;

@@ -106,7 +106,8 @@ export type SearchEntry = {
 // them. `person` is set on a card for someone in the account's people, whose inspector the card opens.
 export type TierCard = { id: string; name: string; title: string; photo?: string; tag?: string; person?: string };
 export type TierBand = { label: string; cards: TierCard[] };
-export type TierGroup = { name: string; count: number; bands: TierBand[] };
+// `meta` says what puts people in the group, such as a confirmed current position.
+export type TierGroup = { name: string; count: number; bands: TierBand[]; meta?: string };
 export type TierChart = {
   kind: 'tiers';
   // False while the chart is being read or when no provider returned one. `blank` then says which.
@@ -121,9 +122,14 @@ export type TierChart = {
   groups: TierGroup[];
   // People of the account the chart does not place.
   unplaced: { title: string; cards: TierCard[] };
-  // The overview's slice of the chart.
+  // The overview's slice of the chart, and what its rows are grouped by.
   preview: (TierBand & { more?: { count: number; group: string } })[];
+  previewMeta?: string;
 };
+// What an account knows about itself beyond its header facts, shown at the top of its overview: what the
+// company does, when a lookup returned it, then a few labelled lines. A line can name a person, and can
+// lead somewhere. It repeats nothing the header already says.
+export type Brief = { headline?: string; rows: { label: string; text: string; person?: string; href?: string }[] };
 const allScopes: [string, string][] = [
   ['signals', 'Signals'],
   ['people', 'People'],
@@ -154,7 +160,9 @@ export function createModel(data: Dataset) {
   const runKeys = (open?: string) => [...(open === 'replay' && replayRun ? ['replay'] : []), ...Object.keys(runs)];
   // An account researched from a domain: what its header, refresh and poller need. The sample has none.
   const live: { domain: string; active: boolean; run: { busy: boolean; failed?: boolean; label: string }; unavailable?: string; version: string; reading: boolean; stateHref: string } | undefined = account.live;
-  // A section no research collects for this account, in the words its tab says so with.
+  // A section no research collects for this account, in the words its tab says so with. The tab stays, so
+  // every section is where a reader expects it, and says that in a line. The overview leaves such a
+  // section's block out and says once what is not collected.
   const unsupported = (name: string): string | undefined => account.unsupported?.[name];
 
   // ---------------------------------------------------------------- Addresses
@@ -544,6 +552,7 @@ export function createModel(data: Dataset) {
     runKeys,
     live,
     unsupported,
+    tabs,
     base,
     to,
     sourceKind,

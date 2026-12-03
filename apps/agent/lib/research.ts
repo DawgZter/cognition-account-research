@@ -1,6 +1,6 @@
 // The research operations. Agent tools and the scripted pass both call these, so every path records
 // the same evidence in the same way. Each operation writes to the account as soon as its lookup settles.
-import { deployed, ProviderError, runPlay } from './deepline.ts';
+import { deployed, playRef, ProviderError, runPlay } from './deepline.ts';
 import { enrichPhoto, saveListedPhotos, startOrgPhotoPass } from './photos.ts';
 import { companyPeople, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
@@ -18,11 +18,13 @@ const failure = (error: unknown) => (error instanceof ProviderError ? error.mess
 const rethrowAbort = (error: unknown) => {
   if ((error as Error)?.name === 'AbortError') throw error;
 };
-const allowance = (name: string, fallback: number) => {
-  const value = Number(process.env[name]);
-  return Number.isInteger(value) && value >= 0 ? value : fallback;
-};
 const published = (account: Account) => Object.values(account.people).filter((person) => person.publishedAt);
+// Paid contact lookups one run may start. The defaults cover a whole buying group, which is five to eight
+// people from the agent and at most twelve from the scripted pass: a work email and a phone for each.
+export const contactAllowance = (field: 'email' | 'phone', env: NodeJS.ProcessEnv = process.env) => {
+  const value = Number(env[field === 'email' ? 'RESEARCH_MAX_EMAIL_LOOKUPS' : 'RESEARCH_MAX_PHONE_LOOKUPS']);
+  return env[field === 'email' ? 'RESEARCH_MAX_EMAIL_LOOKUPS' : 'RESEARCH_MAX_PHONE_LOOKUPS'] !== undefined && Number.isInteger(value) && value >= 0 ? value : 12;
+};
 
 // ---------------------------------------------------------------- Runs
 const isOpen = (run: Run) => run.status === 'running' || run.status === 'queued';
@@ -120,12 +122,21 @@ export async function resolveAccount(domain: string, signal?: AbortSignal) {
     const { output } = await runPlay('prebuilt/company-to-info', { domain }, ['company_found', 'company_name', 'company_domain'], { signal, maxCredits: 3 });
     const found = output.company_found !== false && Boolean(text(output.company_name));
     const returned = text(output.company_domain);
+    // A company already resolved stays resolved when a later check finds no match. The facts on the page
+    // came from a lookup that did match, and a miss now is recorded as this check's result, not as their erasure.
+    if (!found && current.identity.status === 'resolved') return keepIdentity(domain, done, reason(output.miss_reason) ?? 'No company matched this domain.');
     const account = await updateAccount(domain, (a) => {
+      // The description comes from its own lookup, so a fresh resolve keeps the one already read.
+      const { description, summary, descriptionSource, describedAt } = a.identity;
       a.identity = found
         ? {
             status: 'resolved',
             source: 'Deepline company-to-info',
             checkedAt: now(),
+            description,
+            summary,
+            descriptionSource,
+            describedAt,
             name: text(output.company_name),
             linkedinUrl: text(output.company_linkedin_url),
             industry: text(output.industry),
@@ -141,15 +152,62 @@ export async function resolveAccount(domain: string, signal?: AbortSignal) {
         : { status: 'unresolved', source: 'Deepline company-to-info', checkedAt: now(), detail: reason(output.miss_reason) ?? 'No company matched this domain.' };
     });
     await done(found ? 'done' : 'failed', found ? account.identity.name : account.identity.detail);
+    if (found) return { resolved: found, ...(await describeCompany(domain, signal)) };
     return { resolved: found, ...account.identity };
   } catch (error) {
     rethrowAbort(error);
     const detail = failure(error);
+    // The same holds when the check itself fails, as it does when the provider is out of credits.
+    if (current.identity.status === 'resolved') return keepIdentity(domain, done, detail);
     await updateAccount(domain, (a) => {
       a.identity = { status: 'error', source: 'Deepline company-to-info', checkedAt: now(), detail };
     });
     await done('failed', detail);
     return { resolved: false, status: 'error' as const, detail };
+  }
+}
+// Leaves a resolved company as it is after a recheck that did not confirm it. The step on Activity says what
+// the recheck returned, and the identity notes that its facts are from the earlier lookup.
+async function keepIdentity(domain: string, done: Awaited<ReturnType<typeof startStep>>, why: string) {
+  const account = await updateAccount(domain, (a) => {
+    if (a.identity.status !== 'resolved') return false;
+    a.identity.detail = `The latest recheck did not confirm this company (${why.replace(/\.$/, '')}). The facts shown are from the lookup on ${(a.identity.checkedAt ?? a.createdAt).slice(0, 10)}.`;
+  });
+  await done('failed', why + ' The company facts already on the page were kept.');
+  return { resolved: true, kept: true, ...account.identity };
+}
+
+// What the company does. The company lookup returns facts and no description, so this is read from
+// PredictLeads' record for the domain, in the provider's own words. One lookup, kept for thirty days: a
+// refresh inside that time reuses what is saved. A miss or a failure is recorded as the step's result and
+// leaves the account without a description. Nothing is written in its place.
+const DESCRIPTION_KEPT_MS = 30 * 24 * 60 * 60_000;
+async function describeCompany(domain: string, signal?: AbortSignal) {
+  const current = (await readAccount(domain))!;
+  const identity = current.identity;
+  if (identity.description && identity.describedAt && Date.now() - Date.parse(identity.describedAt) < DESCRIPTION_KEPT_MS) return identity;
+  const source = 'PredictLeads company record';
+  const done = await startStep(domain, 'Read what ' + (identity.name ?? domain) + ' does', source);
+  try {
+    const play = await playRef('company-profile.play.ts');
+    const { output } = await runPlay(play, { company_domain: domain }, ['description', 'miss_reason'], { signal, timeoutSeconds: 60, maxCredits: 1 });
+    const description = text(output.description);
+    if (!description) {
+      await done('skipped', reason(output.miss_reason) ?? 'No description returned.');
+      return identity;
+    }
+    const account = await updateAccount(domain, (a) => {
+      if (a.identity.status !== 'resolved') return false;
+      Object.assign(a.identity, { description, summary: text(output.summary), descriptionSource: source, describedAt: now() });
+    });
+    await done('done', description.length > 120 ? description.slice(0, 117).trimEnd() + '…' : description);
+    return account.identity;
+  } catch (error) {
+    rethrowAbort(error);
+    // A server with no saved play named for this lookup says so. It is not a failed lookup.
+    const unset = error instanceof ProviderError && ['not_configured', 'play_missing', 'cli_missing'].includes(error.code);
+    await done(unset ? 'skipped' : 'failed', failure(error));
+    return identity;
   }
 }
 
@@ -272,8 +330,19 @@ export async function publishPerson(domain: string, entry: Publication) {
       // A person known only from the org chart. The provider's record is the evidence of current employment.
       const row = a.orgChart.rows.find((r) => r.id === entry.orgRowId);
       if (!row) throw new Error('No org chart row has id ' + entry.orgRowId + '.');
-      key = row.personKey ?? nameKey(row.firstName, row.lastName);
       const listed = a.orgChart.provider === 'deepline';
+      // A row of a people list is a match, and only one the index confirms on the staff can be published
+      // on the list's word alone. An investor, an adviser or an unconfirmed match needs a lookup of their
+      // own (find_people) to show they work here, and is then published by that lookup's key.
+      if (listed && row.employment?.status !== 'current')
+        throw new Error(
+          `“${row.name}” cannot be published from the people list alone. ` +
+            (row.employment?.status === 'affiliated'
+              ? 'The index shows a position at this company while their main position is elsewhere, which is an affiliation and not a place on the staff.'
+              : 'The index matched them to this company and returned no position to confirm it.') +
+            ' Publish them only if find_people returns them as a current employee, using the key it gives.',
+        );
+      key = row.personKey ?? nameKey(row.firstName, row.lastName);
       a.people[key] ??= {
         key,
         name: row.name,
@@ -288,7 +357,8 @@ export async function publishPerson(domain: string, entry: Publication) {
           role: [],
           company: [
             listed
-              ? `Deepline’s people index lists this person with a current employer at ${domain}.`
+              ? // What the index returned about the position, in its own terms: staff, another affiliation, or only a match.
+                (row.employment?.detail ?? `Deepline’s people index matched this person to a current position at ${domain}. The saved list holds no position to confirm it.`)
               : `ZoomInfo lists this person at ${a.orgChart.company?.name ?? domain}` + (row.lastUpdated ? `, record updated ${row.lastUpdated.slice(0, 10)}` : '') + '.',
           ],
           identity: [],
@@ -317,17 +387,22 @@ const settle = (domain: string, key: string, field: Field, value: ContactField) 
     a.people[key][field] = { ...value, checkedAt: now() };
   });
 // Reserves one lookup from the run's allowance, or reports that none is left.
+// A field is looked up at most once in a run, however many times it is asked for.
+const triedInRun = (account: Account, key: string, field: Field) => Boolean(account.run.tried?.includes(key + ':' + field));
 async function reserve(domain: string, key: string, field: Field) {
-  const max = field === 'email' ? allowance('RESEARCH_MAX_EMAIL_LOOKUPS', 10) : allowance('RESEARCH_MAX_PHONE_LOOKUPS', 4);
+  const max = contactAllowance(field);
   let granted = false;
   await updateAccount(domain, (a) => {
     granted = false;
+    if (triedInRun(a, key, field)) return false;
     if (a.run.lookups[field] >= max) {
-      if (a.people[key][field].status === 'pending')
-        a.people[key][field] = { status: 'skipped', detail: `Not looked up. This run allows ${max} ${field} ${max === 1 ? 'lookup' : 'lookups'}.`, checkedAt: now() };
+      // Said on the field itself, so the page shows why this one was left and that a refresh can take it up.
+      if (a.people[key][field].status !== 'found')
+        a.people[key][field] = { ...a.people[key][field], status: 'skipped', detail: `Not looked up. This run allows ${max} ${field} ${max === 1 ? 'lookup' : 'lookups'} and had used them.`, checkedAt: now() };
       return;
     }
     a.run.lookups[field]++;
+    a.run.tried = [...(a.run.tried ?? []), key + ':' + field];
     granted = true;
   });
   return granted;
@@ -382,12 +457,15 @@ async function lookUpPhone(domain: string, person: Person, company: string | und
     return settle(domain, person.key, 'phone', { status: 'error', source: 'Deepline person-to-phone', detail: failure(error) });
   }
 }
-// Email and phone settle independently. A value that is already found and validated is reused, not bought again.
-export async function enrichContact(domain: string, key: string, fields: Field[], signal?: AbortSignal) {
+// Email and phone settle independently, and both are looked up unless a caller names one. A value that is
+// already found and validated is reused, not bought again, and so is the answer to a lookup this run has
+// already made. Anything else is looked up: a field never tried, and one an earlier run missed, failed on
+// or left for lack of allowance, which is how a refresh retries it.
+export async function enrichContact(domain: string, key: string, fields: Field[] = ['email', 'phone'], signal?: AbortSignal) {
   const account = await openAccount(domain);
   const person = account.people[key];
   if (!person?.publishedAt) throw new Error(`Publish “${key}” before looking up contact details.`);
-  const wanted = [...new Set(fields)].filter((field) => !(person[field].status === 'found' && (field === 'phone' || person[field].validated)));
+  const wanted = [...new Set(fields)].filter((field) => !(person[field].status === 'found' && (field === 'phone' || person[field].validated)) && !triedInRun(account, key, field));
   await Promise.all([
     // The portrait is part of enriching a person, so it is read here without being asked for.
     enrichPhoto(domain, person, signal),
@@ -403,14 +481,74 @@ export async function enrichContact(domain: string, key: string, fields: Field[]
   const view = (field: ContactField) => ({ status: field.status, value: field.value, validated: field.validated, detail: field.detail });
   return { key, email: view(after.email), phone: view(after.phone), photo: after.photo?.status ?? 'skipped' };
 }
+// How the buying group's contact fields stand: each one found, not found by the provider, failed, or not
+// looked up, with the people still short of a field.
+export function contactOutcomes(account: Account) {
+  const outcome = { found: 0, missing: 0, failed: 0, notLookedUp: 0 };
+  const open: { key: string; field: Field; status: ContactField['status']; detail?: string }[] = [];
+  for (const person of published(account))
+    for (const field of ['email', 'phone'] as const) {
+      const { status, detail } = person[field];
+      if (status === 'found') outcome.found++;
+      else {
+        if (status === 'missing') outcome.missing++;
+        else if (status === 'error') outcome.failed++;
+        else outcome.notLookedUp++;
+        open.push({ key: person.key, field, status, detail });
+      }
+    }
+  return { people: published(account).length, fields: published(account).length * 2, ...outcome, open };
+}
+// Work email and phone for everyone published, whoever asked for what along the way. A pass ends with
+// this, so no member of the buying group is left with a field nobody tried: each ends as found, not found,
+// failed, or not looked up for a stated reason. People a rep would call first go first, in case the
+// allowance runs out. A refresh runs it again and so retries what earlier runs did not find.
+// `own` names the run a caller is acting for, the way settleRun does. A turn that ends late, after another
+// run has started for the account, finds a run that is not its own and spends nothing.
+export async function completeContacts(domain: string, signal?: AbortSignal, own?: { runId?: string; sessionId?: string }) {
+  const account = await openAccount(domain);
+  if (own && (own.runId ? own.runId !== account.run.id : Boolean(own.sessionId && account.run.sessionId && own.sessionId !== account.run.sessionId)))
+    throw new Error(`The open run for ${domain} is not this turn’s run. Nothing was looked up.`);
+  const order = (person: Person) => {
+    const at = contactOrder.indexOf(person.buyingRole?.label ?? '');
+    return person.key === account.recommendation?.person ? -1 : at < 0 ? contactOrder.length : at;
+  };
+  const people = published(account).sort((a, b) => order(a) - order(b));
+  for (let i = 0; i < people.length; i += 3)
+    await Promise.all(
+      people.slice(i, i + 3).map((person) =>
+        enrichContact(domain, person.key, ['email', 'phone'], signal).catch((error) => {
+          rethrowAbort(error);
+        }),
+      ),
+    );
+  return contactOutcomes((await readAccount(domain))!);
+}
 
 // ---------------------------------------------------------------- Org chart
-// Attaches each org chart row to the looked-up person with the same name, in both directions.
+// Attaches each org chart row to the looked-up person it is, in both directions. A row and a person are
+// the same when their LinkedIn profiles are, or, failing a profile on either side, when the name belongs to
+// one row and one person. Two rows that share a name are two people, so neither is joined on the name: the
+// row with the person's own profile is theirs, and the other is left alone.
+const profileOf = (url?: string) => url?.match(/linkedin\.com\/in\/([^/?#]+)/i)?.[1]?.toLowerCase();
 function linkOrgRows(account: Account) {
-  const byName = new Map(Object.values(account.people).map((person) => [nameKey(person.firstName, person.lastName), person]));
+  const people = Object.values(account.people);
+  const named = (name: string) => people.filter((person) => nameKey(person.firstName, person.lastName) === name);
+  const sharing = new Map<string, number>();
+  for (const row of account.orgChart.rows) sharing.set(nameKey(row.firstName, row.lastName), (sharing.get(nameKey(row.firstName, row.lastName)) ?? 0) + 1);
   for (const row of account.orgChart.rows) {
-    const person = byName.get(nameKey(row.firstName, row.lastName));
-    if (!person) continue;
+    const name = nameKey(row.firstName, row.lastName);
+    const candidates = named(name);
+    const profile = profileOf(row.linkedinUrl);
+    const byProfile = profile ? candidates.find((entry) => profileOf(entry.linkedinUrl) === profile) : undefined;
+    // On the name alone: one row, one person, and no two profiles that disagree.
+    const byName = sharing.get(name) === 1 && candidates.length === 1 && !(profile && profileOf(candidates[0].linkedinUrl) && profileOf(candidates[0].linkedinUrl) !== profile) ? candidates[0] : undefined;
+    const person = byProfile ?? byName;
+    if (!person) {
+      // A join made before two rows were known to share the name is undone.
+      if (row.personKey && candidates.some((entry) => entry.key === row.personKey) && sharing.get(name)! > 1) row.personKey = undefined;
+      continue;
+    }
     row.personKey = person.key;
     // Only ZoomInfo places a person in a department and tier. A row from a people list places no one.
     if (account.orgChart.provider !== 'deepline')
@@ -551,7 +689,7 @@ function orgSummary(account: Account) {
     company: chart.company,
     note:
       chart.provider === 'deepline'
-        ? 'This is a list of people Deepline’s index shows as currently employed at the domain, in no order. It gives a name and a title only: no department, no tier and no reporting line, and none may be inferred. For a large company it is the first part of the list, not the whole company.'
+        ? 'This is a list of profiles Deepline’s index matches to a current position at the domain, in no order. A match is not an employee: each row says in `employment` whether the index confirms the person on the staff (current), holding another affiliation such as investor, board member or adviser (affiliated), or only matched (unconfirmed). Publish someone who is not current only with other evidence that they work there. A row gives no department, no tier and no reporting line, and none may be inferred. For a large company it is the first part of the list, not the whole company.'
         : 'Tiers rank people inside a department (1 is highest). They are not reporting lines, and no reporting line can be recorded from them.',
     totalReported: chart.totalReported,
     filter: chart.filter,
@@ -561,7 +699,7 @@ function orgSummary(account: Account) {
     rows: [...chart.rows]
       .sort((a, b) => (a.tier || 99) - (b.tier || 99) || (a.subTier || 99) - (b.subTier || 99))
       .slice(0, 60)
-      .map((row) => ({ id: row.id, name: row.name, title: row.title, department: row.department, tier: row.tier, subTier: row.subTier, personKey: row.personKey })),
+      .map((row) => ({ id: row.id, name: row.name, title: row.title, department: row.department, tier: row.tier, subTier: row.subTier, personKey: row.personKey, ...(row.employment ? { employment: row.employment.status, function: row.employment.function, seniority: row.employment.seniority, employmentDetail: row.employment.detail } : {}) })),
   };
 }
 
@@ -574,7 +712,7 @@ export async function recordGap(domain: string, question: string, reason: string
   return { recorded: true };
 }
 export type Outcome = { recommendation?: { person: string; rationale: string }; coverage: Coverage[]; stopReason: string };
-export async function finishPass(domain: string, outcome: Outcome, basis: 'agent' | 'scripted') {
+export async function finishPass(domain: string, outcome: Outcome, basis: 'agent' | 'scripted', signal?: AbortSignal) {
   await updateAccount(domain, (a) => {
     const known = (key: string) => Boolean(a.people[key]?.publishedAt);
     if (outcome.recommendation) {
@@ -584,7 +722,12 @@ export async function finishPass(domain: string, outcome: Outcome, basis: 'agent
     a.coverage = outcome.coverage.map((entry) => ({ ...entry, people: entry.people.filter(known) }));
     a.stopReason = outcome.stopReason;
   });
-  return { recorded: true };
+  // The outcome is on the page before the remaining lookups start, so a pass cut short still shows it.
+  const contacts = await completeContacts(domain, signal).catch((error) => {
+    rethrowAbort(error);
+    return null;
+  });
+  return { recorded: true, ...(contacts ? { contacts: { people: contacts.people, fields: contacts.fields, found: contacts.found, notFound: contacts.missing, failed: contacts.failed, notLookedUp: contacts.notLookedUp } } : {}) };
 }
 
 // ---------------------------------------------------------------- Scripted pass
@@ -608,10 +751,8 @@ export async function runScriptedPass(domain: string, signal?: AbortSignal) {
     await publishPerson(domain, { key: person.key, role, relevance: `Returned for “${person.foundBy[0]}”` + (person.evidence.role[0] ? ' · ' + person.evidence.role[0] : '') });
   account = (await readAccount(domain))!;
   const ranked = published(account).sort((a, b) => contactOrder.indexOf(a.buyingRole!.label) - contactOrder.indexOf(b.buyingRole!.label));
-  // Email for everyone the allowance covers. Phone for the first few, since it costs the most.
-  const phones = allowance('RESEARCH_MAX_PHONE_LOOKUPS', 4);
-  for (let i = 0; i < ranked.length; i += 3)
-    await Promise.all(ranked.slice(i, i + 3).map((person, j) => enrichContact(domain, person.key, i + j < phones ? ['email', 'phone'] : ['email'], signal)));
+  // Work email and phone for everyone published, three people at a time, in the order a rep would call them.
+  await completeContacts(domain, signal);
 
   const withRole = (label: string) => ranked.filter((person) => person.buyingRole!.label === label).map((person) => person.key);
   const coverage = (role: string, label: string, question: string): Coverage =>
@@ -638,6 +779,7 @@ export async function runScriptedPass(domain: string, signal?: AbortSignal) {
         'The scripted pass ran its three fixed role searches and stopped. It does not follow up on what it finds.' + (failed ? ` ${failed} of ${searches.length} searches failed and can be retried with a refresh.` : ''),
     },
     'scripted',
+    signal,
   );
   return { resolved: true, people: ranked.length };
 }

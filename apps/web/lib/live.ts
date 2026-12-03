@@ -31,14 +31,19 @@ export type LivePerson = {
   photo?: Photo;
   org?: { department?: string; jobFunction?: string; tier?: number; subTier?: number; lastUpdated?: string; source: string };
 };
-export type OrgRow = { id: string; name: string; firstName: string; lastName: string; title: string; department: string; jobFunction?: string; tier?: number; subTier?: number; lastUpdated?: string; personKey?: string; photo?: Photo; linkedinUrl?: string; location?: string };
+// What a people list says about a person working at the company now (see apps/agent/lib/store.ts).
+//   current      on the staff: the position here is the person's main one
+//   affiliated   holds a current position here while their main one is elsewhere: an investor, a board member, an adviser
+//   unconfirmed  matched by the index, with no position returned to confirm it
+export type Employment = { status: 'current' | 'affiliated' | 'unconfirmed'; detail: string; positionTitle?: string; since?: string; function?: string; seniority?: string; employmentType?: string; currentEmployers?: number };
+export type OrgRow = { id: string; name: string; firstName: string; lastName: string; title: string; department: string; jobFunction?: string; tier?: number; subTier?: number; lastUpdated?: string; personKey?: string; photo?: Photo; linkedinUrl?: string; location?: string; employment?: Employment };
 export type Step = { at: string; label: string; status: 'running' | 'done' | 'failed' | 'skipped'; detail?: string; source?: string };
 export type LiveAccount = {
   schema: number;
   domain: string;
   createdAt: string;
   updatedAt: string;
-  identity: { status: 'pending' | 'resolved' | 'unresolved' | 'error'; source: string; checkedAt?: string; detail?: string; name?: string; linkedinUrl?: string; industry?: string; headcount?: number; hq?: string; hqCountry?: string; foundedYear?: number; totalFundingUsd?: number; fundingStage?: string; lastFundingDate?: string };
+  identity: { status: 'pending' | 'resolved' | 'unresolved' | 'error'; source: string; checkedAt?: string; detail?: string; name?: string; description?: string; summary?: string; descriptionSource?: string; describedAt?: string; linkedinUrl?: string; industry?: string; headcount?: number; hq?: string; hqCountry?: string; foundedYear?: number; totalFundingUsd?: number; fundingStage?: string; lastFundingDate?: string };
   run: { id: string; kind: 'first' | 'refresh'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; mode: 'agent' | 'scripted'; model: string; sessionId?: string; startedAt: string; updatedAt: string; finishedAt?: string; error?: string; summary?: string; steps: Step[] };
   history: { id: string; kind: string; status: string; mode: string; model: string; startedAt: string; finishedAt?: string; error?: string }[];
   people: Record<string, LivePerson>;
@@ -435,6 +440,59 @@ export function rowTitleGroups(rows: OrgRow[]) {
   return labels.map((label) => ({ label, rows: rows.filter((row) => band(row.title) === label).sort((a, b) => a.name.localeCompare(b.name)) })).filter((group) => group.rows.length);
 }
 export const isPeopleList = (account: LiveAccount) => account.orgChart.provider === 'deepline';
+// What the people index says about a row working at the company now. A list read since the index was
+// asked for positions says so on each row. An older saved list does not, and nothing is assumed for it.
+export function employmentOf(account: LiveAccount, row: OrgRow): Employment {
+  return row.employment ?? { status: 'unconfirmed', detail: `Matched by the people index for ${account.domain}. The saved list holds no position to confirm current employment. A refresh reads it.` };
+}
+const profileOf = (url?: string) => url?.match(/linkedin\.com\/in\/([^/?#]+)/i)?.[1]?.toLowerCase();
+// Whether a second, independent lookup places the row's person at the company: a role search returned them
+// with evidence of their current employer, their identity is not in question, and the row is provably
+// theirs. The index alone is one provider's record and can be wrong, so only this makes someone staff on
+// the page. A person published straight from the list has only the list behind them, which is no second source.
+export function corroborated(account: LiveAccount, row: OrgRow) {
+  const person = row.personKey ? account.people[row.personKey] : undefined;
+  if (!person || !person.foundBy.length || !person.evidence.company.length || person.needsReview) return false;
+  // The same profile on both sides, or, where one side has none, the only row joined to that person.
+  const [mine, theirs] = [profileOf(row.linkedinUrl), profileOf(person.linkedinUrl)];
+  return mine && theirs ? mine === theirs : account.orgChart.rows.filter((other) => other.personKey === person.key).length === 1;
+}
+// Where a row of a people list stands, from both sources. An affiliation the index states wins over
+// everything else: an investor a role search also returned is still an investor.
+//   corroborated  a role search and the list both place the person at the company
+//   listed        only the index says their main position is here
+//   affiliated    the index shows a position here and a main position elsewhere
+//   unconfirmed   the index matched them and returned no position
+export type Standing = 'corroborated' | 'listed' | 'affiliated' | 'unconfirmed';
+export function standingOf(account: LiveAccount, row: OrgRow): Standing {
+  const index = employmentOf(account, row).status;
+  if (index === 'affiliated') return 'affiliated';
+  if (corroborated(account, row)) return 'corroborated';
+  return index === 'current' ? 'listed' : 'unconfirmed';
+}
+// The order the index's own seniority levels read in, most senior first. A level it does not name sorts last.
+const seniorityOrder = ['owner / partner', 'owner', 'partner', 'cxo', 'vice president', 'director', 'experienced manager', 'manager', 'entry level manager', 'strategic', 'senior', 'entry level', 'entry', 'in training', 'unpaid'];
+export const seniorityRank = (level?: string) => {
+  const at = seniorityOrder.indexOf((level ?? '').trim().toLowerCase());
+  return at < 0 ? seniorityOrder.length : at;
+};
+// The buying group's contact fields by how each lookup ended. `notLookedUp` covers a field no run has tried
+// and one a run left for lack of allowance. Both are retried by a refresh.
+export function contactOutcomes(account: LiveAccount) {
+  const count = { found: 0, missing: 0, failed: 0, notLookedUp: 0, pending: 0, phonesNotLookedUp: 0 };
+  for (const person of buyingGroup(account))
+    for (const name of ['email', 'phone'] as const) {
+      const state = fieldState(account, person[name]);
+      if (state === 'found' && person[name].value) count.found++;
+      else if (state === 'pending') count.pending++;
+      else if (state === 'error') count.failed++;
+      else if (state === 'skipped') {
+        count.notLookedUp++;
+        if (name === 'phone') count.phonesNotLookedUp++;
+      } else count.missing++;
+    }
+  return { total: buyingGroup(account).length * 2, ...count };
+}
 export function titleGroups(people: LivePerson[]) {
   const labels = [...titleBands.map(([, label]) => label), 'Individual contributor titles'];
   const band = (title: string) => titleBands.find(([pattern]) => pattern.test(title))?.[1] ?? labels.at(-1)!;

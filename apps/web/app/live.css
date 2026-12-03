@@ -323,3 +323,18 @@
     width: auto;
   }
 }
+
+/* ---------------------------------------------------------------- Account summary
+   The overview of a researched account opens on the approved summary block. Its lines can run long, and it
+   may have no headline above them. */
+.brief-text {
+  flex: 1;
+  min-width: 0;
+}
+a.brief-text:hover {
+  text-decoration: underline 1px;
+  text-underline-position: from-font;
+}
+.brief-rows:first-child {
+  margin-top: 0;
+}
