@@ -5,7 +5,7 @@ import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, s
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
 import { OutreachDraft, type DraftCopy } from './outreach-client.tsx';
-import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, Who, srcHref, type Keep } from './parts.tsx';
+import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, ToolLogo, When, Who, srcHref, type Keep } from './parts.tsx';
 
 // `sheet` is set on the overview, where a record's address is a query on the overview instead of its own tab.
 type Ctx = { keep?: Keep; sheet?: boolean };
@@ -640,64 +640,63 @@ export function DraftLinks({ k, small, stay, keep, from }: Ctx & { k: string; sm
 }
 
 // ---------------------------------------------------------------- Agentic tools
-// A tool observed at the account: what was seen, then the source it rests on.
-export function ToolRow({ k, selected, keep }: Ctx & { k: string; selected?: string }) {
-  const { evidence, to, toolsUsed } = model();
-  const t = toolsUsed[k],
-    first = t.evidence[0];
+// A tool is a tile wherever it is listed, on the overview and on its tab: its logo, its name, and how
+// firmly its use is known. Nothing else is written on it. What was seen, by whom and on which sources is
+// the tool's record, which the tile opens.
+export const ToolTiles = ({ children }: { children: ReactNode }) => <ul className="tool-tiles">{children}</ul>;
+// How firmly, in the word the record's own pill carries. `signal` sets the dot: solid for a tool in use,
+// amber for a pilot, hollow for one only named, reported or not confirmed.
+const ToolState = ({ signal, children }: { signal: string; children: ReactNode }) => (
+  <span className="tool-state">
+    <Dot signal={signal} />
+    <span>{children}</span>
+  </span>
+);
+// A tool observed at the account. `jump` is the overview's tile: the record is on the tab, which opens
+// from the top like any page change. The same tool at two teams is two tiles on the tab, and only then
+// does each name its team.
+export function ToolTile({ k, selected, keep, jump }: Ctx & { k: string; selected?: string; jump?: boolean }) {
+  const { to, toolMark, toolPlace, toolsUsed } = model();
+  const t = toolsUsed[k];
   const href = to('tools', k, keep);
+  const on = selected === k;
+  const place = jump ? undefined : toolPlace(k);
   return (
-    <li className={'row rowlink tool-row' + (selected === k ? ' selected' : '')}>
-      <span className="c-main">
-        <span className="tool-name">
-          <Dot signal={t.signal} />
-          <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={selected === k ? 'true' : undefined}>
+    <li className={'tool-tile rowlink' + (on ? ' selected' : '')}>
+      <ToolLogo mark={toolMark(k)} />
+      <span className="tool-tile-body">
+        {jump ? (
+          <Link className="stretch name" href={href} prefetch={false}>
+            {t.name}
+          </Link>
+        ) : (
+          <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={on ? 'true' : undefined}>
             {t.name}
           </Stay>
-        </span>
-        <span className="sub">{t.summary}</span>
+        )}
+        <ToolState signal={t.signal}>
+          {t.signal}
+          {place && ' · ' + place}
+        </ToolState>
       </span>
-      <span className="c-cite">
-        <Src k={first} keep={keep} />
-        <When date={evidence[first].date} label={shortDate(evidence[first].date)} />
-      </span>
-      <RowTools href={href} swap={Boolean(selected)} source={srcHref(first, keep)} />
     </li>
   );
 }
-// A vendor is product knowledge, not an observation, so its row carries no source or date.
-export function VendorRow({ k, note, selected, swap }: { k: string; note?: string; selected?: string; swap?: boolean }) {
-  const { to, vendors } = model();
-  const href = to('tools', k);
+// A vendor is product knowledge, not an observation: a product looked for at the account and not found
+// in use. Among the account's tools its tile says so. On the vendors' own list the heading says it once
+// for all of them, and `bare` leaves the tile its logo and name.
+export function VendorTile({ k, selected, swap, bare }: { k: string; selected?: string; swap?: boolean; bare?: boolean }) {
+  const { to, vendorMark, vendors } = model();
+  const on = selected === k;
   return (
-    <li className={'row rowlink tool-row' + (selected === k ? ' selected' : '')}>
-      <span className="c-main">
-        <Stay className="stretch name" href={href} swap={swap} aria-current={selected === k ? 'true' : undefined}>
+    <li className={'tool-tile rowlink' + (on ? ' selected' : '')}>
+      <ToolLogo mark={vendorMark(k)} />
+      <span className="tool-tile-body">
+        <Stay className="stretch name" href={to('tools', k)} swap={swap} aria-current={on ? 'true' : undefined}>
           {vendors[k].name}
         </Stay>
-        <span className="sub">{note || vendors[k].summary}</span>
+        {!bare && <ToolState signal="Unconfirmed">No confirmed use</ToolState>}
       </span>
-      <RowTools href={href} swap={swap} />
-    </li>
-  );
-}
-
-// The overview's reading of a tool: what was seen and how firmly, on one line. The tool's record is on its tab.
-export function ToolLine({ k }: { k: string }) {
-  const { to, toolsUsed } = model();
-  const t = toolsUsed[k];
-  const href = to('tools', k);
-  return (
-    <li className="row rowlink tool-line">
-      <span className="c-tool">
-        <Dot signal={t.signal} />
-        <Link className="stretch name" href={href} prefetch={false}>
-          {t.name}
-        </Link>
-      </span>
-      <span className="c-main">{t.summary}</span>
-      <span className="c-use">{t.signal}</span>
-      <RowTools href={href} source={to('tools', k, { evidence: t.evidence[0] })} jump />
     </li>
   );
 }
@@ -1394,7 +1393,7 @@ export function SourceSheet({ k, closeHref, back }: { k: string; closeHref: stri
 // ------------------------------------------------ Tools, workflows and vendors
 const toolTone = (k: string) => (model().toolsUsed[k].signal === 'Pilot' ? 'amber' : k === 'devin' ? 'blue' : '');
 export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: string[] }) {
-  const { evidence, hasRecord, people, to, toolsUsed, workflows } = model();
+  const { evidence, hasRecord, people, to, toolMark, toolsUsed, workflows } = model();
   const t = toolsUsed[k],
     first = t.evidence[0],
     post = t.feedbackPost && evidence[t.feedbackPost];
@@ -1404,10 +1403,14 @@ export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: stri
   return (
     <Sheet closeHref={to('tools', null, keep)} focusKey={'tool:' + k} kind={t.category} steps={<SheetStepper keys={keys} k={k} href={at} />}>
       <div className="sheet-head">
-        <div>
-          <Pill tone={toolTone(k)}>{t.signal}</Pill>
+        {/* The record opens on the mark its tile carries. What the tile leaves out starts under it. */}
+        <div className="sheet-id">
+          <ToolLogo mark={toolMark(k)} size={44} />
+          <div className="sheet-name">
+            <h2 id="sheet-title">{t.name}</h2>
+            <Pill tone={toolTone(k)}>{t.signal}</Pill>
+          </div>
         </div>
-        <h2 id="sheet-title">{t.name}</h2>
         <p>{t.summary}</p>
         <div className="sheet-actions">
           <OpenSource href={source(first)} />
@@ -1519,16 +1522,19 @@ export function WorkflowSheet({ k, keep }: Ctx & { k: string }) {
 }
 // A vendor comparison cites the vendor's own pages, which are live and open in a new tab.
 export function VendorSheet({ k }: { k: string }) {
-  const { account, to, vendors, workflows } = model();
+  const { account, to, vendorMark, vendors, workflows } = model();
   const v = vendors[k],
     w = workflows[v.workflow];
   return (
     <Sheet closeHref={to('tools', 'comparisons')} focusKey={'vendor:' + k} kind="Vendor comparison" steps={<SheetStepper keys={Object.keys(vendors)} k={k} href={(key) => to('tools', key)} />}>
       <div className="sheet-head">
-        <div>
-          <Pill>No confirmed use</Pill>
+        <div className="sheet-id">
+          <ToolLogo mark={vendorMark(k)} size={44} />
+          <div className="sheet-name">
+            <h2 id="sheet-title">{v.name}</h2>
+            <Pill>No confirmed use</Pill>
+          </div>
         </div>
-        <h2 id="sheet-title">{v.name}</h2>
         <p>{v.summary}</p>
       </div>
       <SheetFields

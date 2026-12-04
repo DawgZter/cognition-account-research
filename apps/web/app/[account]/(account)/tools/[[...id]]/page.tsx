@@ -2,8 +2,8 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { SearchBox } from '../../../../../components/client.tsx';
-import { Dot, Icon, More, Panel } from '../../../../../components/parts.tsx';
-import { NoTools, SourceSheet, ToolRow, ToolSheet, VendorRow, VendorSheet, WorkflowSheet } from '../../../../../components/records.tsx';
+import { Icon, More, Panel } from '../../../../../components/parts.tsx';
+import { NoTools, SourceSheet, ToolSheet, ToolTile, ToolTiles, VendorSheet, VendorTile, WorkflowSheet } from '../../../../../components/records.tsx';
 import { readSearch, type Search } from '../../../../../components/shell.tsx';
 import { has } from '../../../../../lib/model.ts';
 import { accountFor } from '../../../../../lib/scope.ts';
@@ -23,7 +23,7 @@ export async function generateMetadata({ params }: Props) {
 
 export default async function Tools({ params, searchParams }: Props) {
   const { m, id } = await load(params);
-  const { account, categories, coveredCategories, nameFor, to, toolResults, unsupported, vendors, workflows } = m;
+  const { account, nameFor, to, toolResults, unsupported, vendors, workflows } = m;
   // Nothing is collected here for this account, so the tab says that instead of listing empty categories.
   if (unsupported('tools'))
     return (
@@ -41,12 +41,13 @@ export default async function Tools({ params, searchParams }: Props) {
           <Icon name="left" size={14} />
           Agentic tools
         </Link>
+        {/* The heading says once that none of these is in use here, so each tile is a logo and a name. */}
         <Panel title="Vendor comparisons" n={Object.keys(vendors).length} meta={'No confirmed use at ' + account.short}>
-          <ul className="rows">
+          <ToolTiles>
             {Object.keys(vendors).map((k) => (
-              <VendorRow k={k} selected={open} swap={Boolean(open)} key={k} />
+              <VendorTile k={k} selected={open} swap={Boolean(open)} bare key={k} />
             ))}
-          </ul>
+          </ToolTiles>
         </Panel>
         {source ? (
           <SourceSheet k={source} closeHref={to('tools', 'comparisons')} back={open ? { href: to('tools', open), label: vendors[open].name } : undefined} />
@@ -59,12 +60,12 @@ export default async function Tools({ params, searchParams }: Props) {
   const { cards, loose, vendorMatches } = toolResults(q);
   // The order tools appear in on the page, so the inspector can step to its neighbours.
   const keys = [...cards.flatMap((card) => card.findings), ...loose].map(([k]) => k);
+  // The tab is the tools themselves: each category a titled card of tiles, a tile a logo, a name and how
+  // firmly the tool is known. The count beside a category is the tools seen in it. What was seen, the
+  // sources and the open questions are one click in, in the tool's record.
   return (
     <>
       <div className="toolbar">
-        <p className="toolbar-note">
-          Evidence in {coveredCategories()} of {categories.length} categories
-        </p>
         <div className="toolbar-end">
           {Object.keys(vendors).length > 0 && <More href={to('tools', 'comparisons')}>Vendor comparisons</More>}
           <Suspense>
@@ -76,57 +77,40 @@ export default async function Tools({ params, searchParams }: Props) {
         {cards.length > 0 && (
           <div className="category-grid">
             {cards.map((card) => (
-              <Panel
-                title={card.name}
-                n={card.findings.length || undefined}
-                meta={
-                  <span className="category-signals">
-                    {card.labels.map((label: string) => (
-                      <span key={label}>
-                        <Dot signal={label} />
-                        {label}
-                      </span>
-                    ))}
-                  </span>
-                }
-                key={card.name}
-              >
-                {card.findings.length > 0 && (
-                  <ul className="rows">
+              <Panel title={card.name} n={card.findings.length || undefined} key={card.name}>
+                {card.findings.length + card.checkedVendors.length > 0 ? (
+                  <ToolTiles>
                     {card.findings.map(([k]) => (
-                      <ToolRow k={k} selected={id} keep={keep} key={k} />
+                      <ToolTile k={k} selected={id} keep={keep} key={k} />
                     ))}
-                  </ul>
+                    {/* A product looked for in this category and not found in use sits with it, marked as that. */}
+                    {card.checkedVendors.map((k: string) => (
+                      <VendorTile k={k} key={k} />
+                    ))}
+                  </ToolTiles>
+                ) : (
+                  <p className="blank">No confirmed tool</p>
                 )}
-                {!card.findings.length && !card.checkedVendors.length && <p className="blank">No confirmed tool</p>}
-                {card.checkedVendors.map((k: string) => (
-                  <p className="category-note" key={k}>
-                    <Link className="link" href={to('tools', k)}>
-                      {vendors[k].name}
-                    </Link>
-                    No confirmed use
-                  </p>
-                ))}
               </Panel>
             ))}
           </div>
         )}
         {loose.length > 0 && (
           <Panel title="Unverified" n={loose.length}>
-            <ul className="rows">
+            <ToolTiles>
               {loose.map(([k]) => (
-                <ToolRow k={k} selected={id} keep={keep} key={k} />
+                <ToolTile k={k} selected={id} keep={keep} key={k} />
               ))}
-            </ul>
+            </ToolTiles>
           </Panel>
         )}
         {vendorMatches.length > 0 && (
           <Panel title="Vendor comparisons" n={vendorMatches.length}>
-            <ul className="rows">
+            <ToolTiles>
               {vendorMatches.map(([k]) => (
-                <VendorRow k={k} note={'No confirmed use at ' + account.short} key={k} />
+                <VendorTile k={k} key={k} />
               ))}
-            </ul>
+            </ToolTiles>
           </Panel>
         )}
         {!cards.length && !loose.length && !vendorMatches.length && <p className="empty">No matching tools.</p>}

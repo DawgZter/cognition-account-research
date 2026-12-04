@@ -53,13 +53,13 @@ import { leadOf, reasonStands } from './finding-end.ts';
 import { holderKey, independent, outreachWithheld, readableSignals, withheldRecords } from './x-authorship.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
+import { logoUrl } from './tool-logos.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
-// The Logo Link service needs a public client id. Without one the account shows its monogram.
+// The Logo Link service needs a public client id (lib/tool-logos.ts). Without one the account shows its monogram.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
-  const client = process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
-  if (client) return { logo: `https://logos.context.dev/?${new URLSearchParams({ publicClientId: client, domain: account.domain, type: 'icon', theme: 'light' })}` };
-  return { letter: initials(displayName(account)).slice(0, 1) };
+  const logo = logoUrl(account.domain);
+  return logo ? { logo } : { letter: initials(displayName(account)).slice(0, 1) };
 }
 
 // A contact field with no value reads as how its lookup stands. These are the words lib/model.ts knows as
@@ -372,6 +372,8 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     const linked = [...new Set(tool.people.map(personKeyOf).filter((key): key is string => Boolean(key)))];
     toolRecords[tool.id] = {
       name: tool.name,
+      // Who makes it, when the record says. It helps name the product for its logo and is shown under Vendor.
+      vendor: tool.vendor,
       category: tool.category,
       signal: label,
       status: label,

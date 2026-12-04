@@ -1,6 +1,6 @@
 import { notFound } from 'next/navigation';
 import { More, Panel } from '../../../components/parts.tsx';
-import { NoSignals, NoTools, OrgPanel, Outreach, OverviewSheet, PeopleRows, SignalRow, ToolLine } from '../../../components/records.tsx';
+import { NoSignals, NoTools, OrgPanel, Outreach, OverviewSheet, PeopleRows, SignalRow, ToolTile, ToolTiles } from '../../../components/records.tsx';
 import { ContactProgress, readSearch, type Search } from '../../../components/shell.tsx';
 import { has, one, sheetStack, type SheetState } from '../../../lib/model.ts';
 import { accountFor, model, type AccountParams } from '../../../lib/scope.ts';
@@ -29,17 +29,21 @@ async function readSheet(searchParams: Search): Promise<SheetState> {
 // The one that is not is Recommended outreach: a person and a short note, with the signals behind it, and
 // under that a second suggestion for somebody else when the account holds one.
 const PREVIEW = 3;
+// Agentic tools are tiles, not rows: a logo, a name and how firmly the tool is known. Each tool is shown
+// once, and a tile opens its record on the tab. Tiles are small, so the block has room for two rows of them.
+const TOOL_PREVIEW = 8;
 // The buying group is listed whole while it is the handful the sample has. A longer one shows its head.
 const GROUP_PREVIEW = 8;
 
 export default async function Overview({ params, searchParams }: { params: AccountParams; searchParams: Search }) {
-  const { account, buyingGroup, confirmedTools, intentKeys, to, unsupported } = await accountFor(params);
+  const { account, buyingGroup, confirmedTools, intentKeys, overviewTools, to, unsupported } = await accountFor(params);
   const state = await readSheet(searchParams);
   const { top } = sheetStack(state);
   // The row behind the open sheet stays marked. While any sheet is open, other rows replace it instead of stacking history.
   const mark = (layer: 'signal' | 'person' | 'post') => (top === layer ? state[layer] : top ? ' ' : undefined);
   const signalList = intentKeys(),
-    tools = confirmedTools();
+    tools = confirmedTools(),
+    shownTools = overviewTools();
   // Every account's overview has the same blocks in the same order. A section nothing is collected for keeps
   // its block and says so there in a line. It shows no count, because nothing was counted: a zero would read
   // as a search that found none.
@@ -60,12 +64,12 @@ export default async function Overview({ params, searchParams }: { params: Accou
             )}
           </Panel>
           <Panel title="Agentic tools" kind="tools" n={counted('tools', tools.length)} action={<More href={to('tools')}>All tools</More>}>
-            {tools.length ? (
-              <ul className="rows">
-                {tools.slice(0, PREVIEW).map(([k]) => (
-                  <ToolLine k={k} key={k} />
+            {shownTools.length ? (
+              <ToolTiles>
+                {shownTools.slice(0, TOOL_PREVIEW).map(([k]) => (
+                  <ToolTile k={k} jump key={k} />
                 ))}
-              </ul>
+              </ToolTiles>
             ) : (
               <NoTools />
             )}

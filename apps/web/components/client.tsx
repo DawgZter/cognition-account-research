@@ -1053,6 +1053,31 @@ export function SheetResizer() {
   );
 }
 
+// ---------------------------------------------------------------- Tool logo
+// A product's logo from the Logo Link service. The service may hold none for a product, so an image that
+// does not load gives way to the tool's letter instead of a broken picture. An image can fail before this
+// has loaded in the browser, with nothing listening yet. One found finished with nothing drawn is asked
+// for again, and only an error on that second ask counts: a drawing with no size of its own also reports
+// no width, and it has loaded.
+export function LogoImage({ src, size, letter }: { src: string; size: number; letter: string }) {
+  const [failed, setFailed] = useState(false);
+  const ref = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const image = ref.current;
+    if (!image?.complete || image.naturalWidth > 0) return;
+    const again = new Image();
+    again.onerror = () => setFailed(true);
+    again.src = src;
+    return () => {
+      again.onerror = null;
+    };
+  }, [src]);
+  if (failed) return <>{letter}</>;
+  // The mark is decoration beside the tool's name, which is what a screen reader hears.
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img ref={ref} src={src} alt="" width={size} height={size} decoding="async" onError={() => setFailed(true)} />;
+}
+
 // ---------------------------------------------------------------- Row toolbar
 // Appears when a row is hovered or holds focus: open the record, copy its link, open its source.
 // Enter on the row already opens it, so the first tool is for the pointer and stays out of the tab order.

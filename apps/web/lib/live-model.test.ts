@@ -549,6 +549,14 @@ test('agentic tools are one record per tool and team, labelled by how far their 
   // Searching the tab by a team finds the tool at that team, and not the same tool where no team is stated.
   assert.deepEqual(s.toolResults('platform').cards.map((card) => [card.name, card.findings.map(([k]) => k)]), [['Cloud agent', ['cloud-agent--platform']]]);
   assert.equal(s.hasRecord('tools', 'comparisons'), false);
+  // The overview shows a tool once, by the record known most firmly. On the tab its two records are two
+  // tiles, and the one whose sources name a team says which. A tool recorded once names no team.
+  assert.deepEqual(s.overviewTools().map(([k]) => k), ['cloud-agent--not-stated', 'cursor-like--company-wide']);
+  assert.deepEqual(['cloud-agent--platform', 'cloud-agent--not-stated', 'cursor-like--company-wide'].map((k) => s.toolPlace(k)), ['Platform', undefined, undefined]);
+  // A tool is drawn with its mark. Neither name here is a product the app knows, and no logo client is
+  // configured, so each shows the first letter of its name. The vendor the record states is kept.
+  assert.deepEqual([s.toolMark('cloud-agent--platform'), s.toolMark('cursor-like--company-wide')], [{ letter: 'C' }, { letter: 'E' }]);
+  assert.equal(pilot.vendor, 'A vendor');
 });
 
 test('the recommended outreach names one published person, with the signals it rests on', () => {

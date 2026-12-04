@@ -3,7 +3,8 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { LOOKING_UP, PENDING, found, initials, parseDate } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
-import { CopyValue } from './client.tsx';
+import type { ToolMark } from '../lib/tool-logos.ts';
+import { CopyValue, LogoImage } from './client.tsx';
 import { Glyph, Icon, Line } from './icons.tsx';
 
 export { Glyph, Icon, Line };
@@ -19,6 +20,16 @@ export function Mark({ mark, size = 48, className = '' }: { mark: AccountMark; s
   return (
     <span className={(className + ' monogram').trim()} style={{ width: size, height: size, fontSize: Math.round(size / 2.6) }} aria-hidden="true">
       {mark.letter}
+    </span>
+  );
+}
+// An agentic tool's mark: its product's logo on a white tile, or the first letter of its name on a grey one.
+// The letter is what shows when no logo is known for the tool, or when the logo does not load.
+export function ToolLogo({ mark, size = 32 }: { mark: ToolMark; size?: number }) {
+  return (
+    <span className="tool-mark" style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
+      {/* Keyed by its address, so stepping from one tool to the next never keeps the last one's failure. */}
+      {mark.logo ? <LogoImage src={mark.logo} size={size} letter={mark.letter} key={mark.logo} /> : mark.letter}
     </span>
   );
 }
