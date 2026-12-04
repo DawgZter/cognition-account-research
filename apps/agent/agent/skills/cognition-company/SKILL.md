@@ -2,11 +2,9 @@
 description: "Use when you need facts about Cognition the company: funding, run-rate, leadership, acquisitions (Windsurf, Corridor), offices, partners (AWS, Infosys, Cognizant, McKinsey), public-sector status, or a dated news timeline."
 metadata:
   snapshot: "2026-12-08"
-  source-file: "company.md"
 ---
-<!-- Snapshot 2026-12-08. Source of truth: cognition-knowledge/company.md. See sources.md for every URL. -->
 
-# Cognition — company facts (snapshot 8 Dec 2026)
+# Cognition — company facts
 
 Use this file for "who is Cognition" context in research briefs and outreach. Every number carries its source and date. If a fact is older than ~90 days and it is a metric (run-rate, headcount, customer count), say "as of <date>" when you use it.
 
@@ -20,19 +18,19 @@ Founding: "We started Cognition in January 2024" ([$1B run-rate post, 2026-09-25
 
 | Person | Role | Evidence |
 |---|---|---|
-| Scott Wu | Co-founder & CEO (ex-Lunchclub co-founder/CTO; competitive programmer) | [Bloomberg 2024-03-12](https://www.bloomberg.com/news/articles/2024-03-12/cognition-ai-is-a-peter-thiel-backed-coding-assistant); Exa research run 2026-12-08 |
+| Scott Wu | Co-founder & CEO (ex-Lunchclub co-founder/CTO; competitive programmer) | [Bloomberg 2024-03-12](https://www.bloomberg.com/news/articles/2024-03-12/cognition-ai-is-a-peter-thiel-backed-coding-assistant) |
 | Steven Hao | Co-founder & CTO (ex-Scale AI) | [Corridor post 2026-10-28](https://cognition.ai/blog/corridor-joining-cognition) names "Cognition's CTO Steven Hao" |
-| Walden Yan | Co-founder & CPO (ex-Cursor/Anysphere) | Exa research run (Contrary report 2026-02-26); signs TierZero post |
+| Walden Yan | Co-founder & CPO (ex-Cursor/Anysphere) | Contrary report, 2026-02-26 (secondary citation); signs TierZero post |
 | Russell Kaplan | Co-founder & President | [McKinsey alliance 2026-11-16](https://devin.ai/blog/cognition-mckinsey-alliance) ("Co-founder and President") |
-| Jeff Wang | President of New Enterprise (ex-Windsurf interim CEO) | Exa run citing [Zero Shot podcast 2026-08-13](https://zero-shot-learning.simplecast.com/episodes/the-work-runs-itself-with-jeff-wang-from-cognition-zero-shot-learning-qZbD_3Jd); co-signed [Devin Desktop launch 2026-06-02](https://cognition.ai/blog/introducing-devin-desktop) |
-| Chris Degnan | Chief Revenue Officer (ex-Snowflake CRO) | Exa run citing Cognition LinkedIn post 2026-09-30 |
-| Austin Stefani | SVP Americas | Exa run citing Degnan LinkedIn post 2026-11-20 |
-| David Morse | VP Enterprise | Exa run (LinkedIn profile snapshot 2026-11-30) — profile evidence only |
-| Brandon Camhi | SVP Marketing (CMO is NOT the verified title) | Exa run citing [MarTech360 2026-09-22](https://www.martech360.com/news/cxo-moves/cognition-names-brandon-camhi-as-svp-marketing) |
+| Jeff Wang | President of New Enterprise (ex-Windsurf interim CEO) | Secondary citation of [Zero Shot podcast 2026-08-13](https://zero-shot-learning.simplecast.com/episodes/the-work-runs-itself-with-jeff-wang-from-cognition-zero-shot-learning-qZbD_3Jd); co-signed [Devin Desktop launch 2026-06-02](https://cognition.ai/blog/introducing-devin-desktop) |
+| Chris Degnan | Chief Revenue Officer (ex-Snowflake CRO) | Secondary citation of Cognition LinkedIn post 2026-09-30 |
+| Austin Stefani | SVP Americas | Secondary citation of Degnan LinkedIn post 2026-11-20 |
+| David Morse | VP Enterprise | Secondary citation (LinkedIn profile snapshot 2026-11-30) — profile evidence only |
+| Brandon Camhi | SVP Marketing (CMO is NOT the verified title) | Secondary citation of [MarTech360 2026-09-22](https://www.martech360.com/news/cxo-moves/cognition-names-brandon-camhi-as-svp-marketing) |
 | Alex Stamos | Chief Security Officer | [Corridor post 2026-10-28](https://cognition.ai/blog/corridor-joining-cognition); [Axios 2026-09-29](https://www.axios.com/2026/09/29/alex-stamos-cognition-cybersecurity) |
-| Paul Grewal | Chief Legal & Global Affairs Officer | Exa run (LinkedIn 2026-08-03) |
-| Jared Palmer | VP Engineering | Exa run (Cognition LinkedIn 2026-09-01) |
-| Silas Alberti | Chief Research Officer | Exa run (LinkedIn 2026-10-27) |
+| Paul Grewal | Chief Legal & Global Affairs Officer | Secondary citation (LinkedIn 2026-08-03) |
+| Jared Palmer | VP Engineering | Secondary citation (Cognition LinkedIn 2026-09-01) |
+| Silas Alberti | Chief Research Officer | Secondary citation (LinkedIn 2026-10-27) |
 | Art Levy | VP Global Partnerships | [AWS SCA post 2026-09-15](https://cognition.ai/blog/aws-sca) |
 | Gardner Johnson | VP Global Partnerships | [LTM post 2026-07-28](https://cognition.ai/blog/ltm-cognition-partnership) |
 | Richard Spence | VP & MD, APAC (Singapore HQ) | [Singapore post 2026-04-30](https://cognition.ai/blog/singapore) |
@@ -40,7 +38,7 @@ Founding: "We started Cognition in January 2024" ([$1B run-rate post, 2026-09-25
 | Narry Singh | Senior Managing Director, London (CEO/CFO/board conversations) | [Building in London 2026-10-22](https://cognition.ai/blog/building-in-london) |
 | Aman Thind | Field CTO, financial services (ex-JPMorgan Chase MD, ex-State Street Chief Architect) | same |
 | Katrin Lehmann | Joined Cognition; former global CIO of Mercedes-Benz | same |
-| Emily Cohen | SVP Operations & People | Exa run (profile snapshot) |
+| Emily Cohen | SVP Operations & People | Secondary citation (profile snapshot) |
 
 Unverified / do not claim: a named CFO (Andrew Karpos lists "Head of Finance" — profile evidence only); a single worldwide "Head of Sales" above the CRO. Graham Moreno (ex-Windsurf global sales VP) has reportedly left for Parallel — do not cite him as a Cognition exec.
 
@@ -49,11 +47,11 @@ Unverified / do not claim: a named CFO (Andrew Karpos lists "Head of Finance" �
 | Date announced | Round | Amount | Valuation | Leads | Source |
 |---|---|---|---|---|---|
 | 2024-03-12 | Series A | $21M | ~ $350M (reported) | Founders Fund | [Introducing Devin](https://cognition.ai/blog/introducing-devin); Bloomberg |
-| 2024-04-24 | Follow-on | $175M | ~ $2B (reported) | Founders Fund | The Information (via Exa run) |
+| 2024-04-24 | Follow-on | $175M | ~ $2B (reported) | Founders Fund | The Information (secondary citation) |
 | 2025-03-18 | Round | "hundreds of millions" | ~ $4B (reported) | 8VC & Lux (jointly) | Bloomberg; [Sep 2025 post](https://cognition.ai/blog/funding-growth-and-the-next-frontier-of-ai-coding-agents) |
 | 2025-09-08 | Round | >$400M | $10.2B post | Founders Fund | [Cognition blog 2025-09-08](https://cognition.ai/blog/funding-growth-and-the-next-frontier-of-ai-coding-agents) |
 | 2026-05-27 | Series D | >$1B | $26B | Lux, General Catalyst, 8VC | [Series D post](https://cognition.ai/blog/series-d) |
-| 2026-09-08 | Series E | >$2B | $48B | a16z & Accel (new), with Founders Fund, General Catalyst, Avenir | [Series E post](https://cognition.ai/blog/series-e) |
+| 2026-09-08 | Series E | >$2B | $48B | a16z & Accel, with Founders Fund, General Catalyst, Avenir | [Series E post](https://cognition.ai/blog/series-e) |
 | 2026-12-03 | Latest | >$3B | $78B (post-money per Axios) | Founders Fund, General Catalyst, Lightspeed, Khosla, Avenir | [Cognition at $78B](https://cognition.ai/blog/cognition-at-78b) |
 
 Watch-out: the $150M Series C at $1.25B (2024-08-29) was **Codeium's** (Windsurf's predecessor), not Cognition's.
@@ -69,7 +67,7 @@ Watch-out: the $150M Series C at $1.25B (2024-08-29) was **Codeium's** (Windsurf
 | 2026-07-14 | Run-rate $500M+; team grew 44 → 350 people in a year; offices SF, NY, London, Singapore, Tokyo | [One Year of Building Together](https://cognition.ai/blog/one-year-of-building-together) |
 | 2026-09-08 | Run-rate "almost $900M" (from $492M in May) | [Series E](https://cognition.ai/blog/series-e) |
 | 2026-09-25 | Crossed $1B annualized revenue run-rate | [$1B post](https://cognition.ai/blog/1b-run-rate) |
-| 2026-11-24 | Scott Wu interview: ~500 employees, 100+ Fortune 500 customers | Invest Like the Best transcript (via Exa run) — interview claim |
+| 2026-11-24 | Scott Wu interview: ~500 employees, 100+ Fortune 500 customers | Invest Like the Best transcript (secondary citation) — interview claim |
 | 2026-12-03 | Run-rate > $1.4B; daily merged Devin PRs +95% since Sept; ~20% of Devin sessions involve security work; Devin Security scans 5x in 2 months; Bots = "fastest-growing product yet" | [Cognition at $78B](https://cognition.ai/blog/cognition-at-78b) |
 
 "Run-rate" ≠ audited revenue. Context.dev's company profile still says "51 to 200 employees" (checked 2026-12-08) — stale; do not use. A Tracxn-based report of ~640 employees (2026-12-04) is a third-party estimate.
@@ -101,7 +99,7 @@ Customer-reach claims Cognition makes: works with "six of the eight US G-SIBs an
 - Offices/hubs (2026-09-08): San Francisco (HQ), New York, Austin hubs; offices opened in Washington DC, Tokyo, Singapore, London, São Paulo, Madrid ([Series E](https://cognition.ai/blog/series-e)). London expanded to The Gilbert, Finsbury Square; UK team +200% in six months; The Access Group (2,000+ engineers) cited ([2026-10-22](https://cognition.ai/blog/building-in-london)).
 - Forward-deployed engineers (FDEs) are core to the motion: "Every deployment also comes with dedicated engineers from Cognition who own technical success" ([FedRAMP post 2026-07-13](https://cognition.ai/blog/devin-fedramp-high-in-process)). Careers page lists FDE roles in ANZ (Sydney/Melbourne), APAC, Doha, Dubai, Federal, Japan, LATAM, London, MENA, South Korea, Spain ([careers, checked 2026-12-08](https://cognition.ai/careers)).
 - Open roles (Ashby API, 2026-12-08): 126 total — G&A 35, Marketing 27, Customer Engineering 27, Sales 25, R&D 9, Federal 3. Sales roles skew international (Account Directors in Europe, ANZ, APAC, MENA, LATAM, Qatar; RVPs India/ANZ; VP Sales KSA; Country Leader South Korea; new Regional Sales Directors posted 2026-11-27 for Enterprise Australia, Thailand, SE Asia, Digital Native). Marketing includes "ABM/Enterprise Demand". ([jobs.ashbyhq.com/cognition](https://jobs.ashbyhq.com/cognition))
-- SDR job description: "Research, prospect, and engage high-level prospects within your AE's account list… navigate complex organizational structures, and identify executive sponsors & champions… multi-channel outreach (email, LinkedIn, calls)" — i.e. exactly the account-based motion the take-home describes ([SDR posting](https://jobs.ashbyhq.com/cognition/001a11ed-d7bb-4c78-a260-1d28c12bf61a), published 2025-11-18).
+- SDR job description: "Research, prospect, and engage high-level prospects within your AE's account list… navigate complex organizational structures, and identify executive sponsors & champions… multi-channel outreach (email, LinkedIn, calls)" ([SDR posting](https://jobs.ashbyhq.com/cognition/001a11ed-d7bb-4c78-a260-1d28c12bf61a), published 2025-11-18).
 - Account Director JD: "Navigate layered customer organizations including working directly with C-suite executives, Tech and AI leaders, procurement and legal stakeholders… qualify the best use cases and teams to deploy Devin" ([AD Enterprise East](https://jobs.ashbyhq.com/cognition/5081e3b3-e606-4299-bd26-34ac6cdc5f0a)).
 - Company value: "Everyone is GTM — We work alongside our customers – in real systems, under real constraints" ([careers](https://cognition.ai/careers)).
 
@@ -126,10 +124,12 @@ Partner logos on devin.ai/partners (checked 2026-12-08): AWS, Microsoft, Google,
 ## Public sector
 
 - 2026-02-25 Cognition for Government: platform used at US Army, US Navy, Treasury, NASA-JPL; defense partners Anduril, Palantir, SNC; Devin in AWS GovCloud ([post](https://cognition.ai/blog/cognition-for-government)).
-- 2026-07-13: Devin Desktop & CLI FedRAMP High **Authorized** (ITAR, DoW IL4–IL6); full platform incl. Devin Cloud FedRAMP High **In Process** ([post](https://cognition.ai/blog/devin-fedramp-high-in-process)). FedRAMP Marketplace (updated 2026-12-04) lists "Cognition Platform" as Agency Auth In Process (via Exa run). Never say Devin Cloud is FedRAMP authorized.
+- 2026-07-13: Devin Desktop & CLI FedRAMP High **Authorized** (ITAR, DoW IL4–IL6); full platform incl. Devin Cloud FedRAMP High **In Process** ([post](https://cognition.ai/blog/devin-fedramp-high-in-process)). FedRAMP Marketplace (updated 2026-12-04) lists "Cognition Platform" as Agency Auth In Process (secondary citation). Never say Devin Cloud is FedRAMP authorized.
 - 2026-07-22 DOE Genesis Mission MOU; 2026-10-16 American Forge Residency with National Design Studio; partner in OPM's US Tech Force. Contact: public.sector@cognition.ai, devin.ai/government.
 
-## Dated news timeline (most recent first; product launches detailed in products.md)
+## Company timeline
+
+See `cognition-products` for product launches.
 
 - 2026-12-07 Devin Red Teaming GA; $100M+ free scans through Jan 2027 ([devin.ai/blog/red-teaming](https://devin.ai/blog/red-teaming))
 - 2026-12-04 Security Bot announced ([X](https://x.com/cognition/status/2128964649962156146))

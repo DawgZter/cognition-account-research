@@ -27,7 +27,7 @@ What follows from that, for every release of the review project:
 | | |
 | --- | --- |
 | The handler is in every production release | The route is `agent/channels/slack.ts` in the agent's own build. A production deployment made from a commit without it, such as a rollback to a release from before the Slack channel, answers 404. The log here says `NOT DELIVERED … HTTP 404`, and Slack is told not to send it again. |
-| The agent reads Production settings | `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` and `SLACK_ALLOWED_CHANNELS` are set on the review project for the Production environment. A value that exists only for Preview, as the pilot's had, is not read by a production release. A changed setting is read by the next production deployment and not by the current one. |
+| The agent reads Production settings | `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` and `SLACK_ALLOWED_CHANNELS` are set on the review project for the Production environment. Production needs its own values even when Preview is configured. A changed setting is read by the next production deployment and not by the current one. |
 | Work in flight stays where it started | A research run, and the follower that keeps its card current, carry on in the deployment that started them. They read and write the same account store, so the card and the page keep filling. The first run after a release starts in a session of the new release. Keep the previous production deployment until its runs have closed. A deleted deployment cannot finish them, and the follower that would say so on the card goes with it. The account page then shows such a run as stopped responding, and so does a card opened for the account afterwards, with the button that replaces the run. |
 | One bypass secret for every release | The review project's Protection Bypass for Automation secret is the project's, not a deployment's. `SLACK_UPSTREAM_BYPASS_SECRET` changes only when that secret is regenerated. Then set the new value here and redeploy this project. |
 
@@ -59,7 +59,7 @@ Set these on this project for Production. Names only are ever logged. A changed 
 | `SLACK_UPSTREAM_URL` | `https://cognition-gtm-review.vercel.app/eve/v1/slack`: the agent's Slack route on the review project's production domain, and never one deployment's address. Any other scheme or path, a query or a sign-in is refused. |
 | `SLACK_UPSTREAM_SIGNING_SECRET` | The secret the agent verifies with, which is the review project's own Production `SLACK_SIGNING_SECRET`. The two must be the same value. |
 | `SLACK_UPSTREAM_BYPASS_SECRET` | The review project's Protection Bypass for Automation secret. Sent as `x-vercel-protection-bypass`. It has its own name here because Vercel sets `VERCEL_AUTOMATION_BYPASS_SECRET` in a project to that project's own secret. |
-| `SLACK_ALLOWED_CHANNELS` | Conversation ids to forward from, separated by commas or spaces. No `*` and no channel names. The pilot is `C0B7C6ZP19A`. |
+| `SLACK_ALLOWED_CHANNELS` | Conversation ids to forward from, separated by commas or spaces. No `*` and no channel names. |
 | `SLACK_TEAM_ID`, `SLACK_APP_ID` | Optional pins. Set, anything from another workspace or app is dropped. |
 
 With a setting missing or malformed the project answers 503 to everything, and its log names what is wrong.
@@ -92,12 +92,12 @@ For a project that still forwards to one pinned deployment. The order keeps Slac
 
 1. On the review project, for the Production environment, set `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` and `SLACK_ALLOWED_CHANNELS`. Leave `ACCOUNT_PAGE_ORIGIN` unset there, so every card links to the production pages.
 2. Deploy the review project to production from a commit that holds the Slack channel. The settings are read by that deployment and not by the one before it.
-3. Check the route on the production domain before any Slack traffic depends on it. The relay's check opens no socket and posts Slack's own handshake, signed as this project signs. Run it in a shell that already holds the review project's two secrets as `SLACK_SIGNING_SECRET` and `VERCEL_AUTOMATION_BYPASS_SECRET`:
+3. Check the route on the production domain before any Slack traffic depends on it. The relay's check opens no socket and posts Slack's own handshake, signed as this project signs. Set `channel_id` to your allowed Slack conversation ID. Run the check in a shell that already holds the review project's two secrets as `SLACK_SIGNING_SECRET` and `VERCEL_AUTOMATION_BYPASS_SECRET`:
 
    ```zsh
    cd apps/agent
    SLACK_RELAY_TARGET=https://cognition-gtm-review.vercel.app/eve/v1/slack \
-   SLACK_ALLOWED_CHANNELS=C0B7C6ZP19A \
+   SLACK_ALLOWED_CHANNELS="$channel_id" \
    npm run slack:socket -- --check
    ```
 

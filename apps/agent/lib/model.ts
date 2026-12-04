@@ -1,7 +1,5 @@
 // Chooses the model that drives research, and says honestly which kind is in use.
 // "agent" is a reasoning model deciding each lookup. "scripted" is a fixed sequence and makes no model call.
-import { fixtureModel } from './fixture-model.mjs';
-
 type Provider = 'anthropic' | 'openai' | 'chatgpt' | 'gateway';
 export type ModelChoice = {
   mode: 'agent' | 'scripted';
@@ -74,20 +72,27 @@ const lastUserText = (prompt: any[]) => {
 export const requestedDomain = (text: string) => text.match(/\bdomain\s+([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?=[\s.,]|$)/i)?.[1].replace(/\.$/, '').toLowerCase();
 
 // Stands in for a model when none is configured. A research request becomes one call to the fixed pass.
-// Everything else falls through to the sample conversation the Slack starter uses.
 export const scriptedModel = {
-  ...fixtureModel,
+  specificationVersion: 'v3',
+  provider: 'local',
+  supportedUrls: {},
+  async doGenerate() { throw new Error('The scripted pass supports streaming turns.'); },
   modelId: 'scripted-pass',
   async doStream(options: { prompt: any[]; tools?: any[] }) {
     const domain = requestedDomain(lastUserText(options.prompt));
     const tool = domain && (options.tools ?? []).find((t) => t.name?.split('__').at(-1) === 'scripted_account_pass');
-    if (!tool) return fixtureModel.doStream(options as any);
     const usage = { inputTokens: { total: 0 }, outputTokens: { total: 0 } };
     return {
       stream: new ReadableStream({
         start(controller) {
-          controller.enqueue({ type: 'tool-call', toolCallId: crypto.randomUUID(), toolName: tool.name, input: JSON.stringify({ domain }) });
-          controller.enqueue({ type: 'finish', finishReason: { unified: 'tool-calls' }, usage });
+          if (tool) {
+            controller.enqueue({ type: 'tool-call', toolCallId: crypto.randomUUID(), toolName: tool.name, input: JSON.stringify({ domain }) });
+          } else {
+            controller.enqueue({ type: 'text-start', id: 'reply' });
+            controller.enqueue({ type: 'text-delta', id: 'reply', delta: 'Enter a company domain on the account page to run the scripted research example. Configure a reasoning model for questions or outreach drafts.' });
+            controller.enqueue({ type: 'text-end', id: 'reply' });
+          }
+          controller.enqueue({ type: 'finish', finishReason: { unified: tool ? 'tool-calls' : 'stop' }, usage });
           controller.close();
         },
       }),

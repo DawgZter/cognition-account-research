@@ -1,11 +1,10 @@
 {
-  "name": "account-research-slack-lab",
+  "name": "account-research-agent",
   "version": "1.0.0",
   "scripts": {
     "test": "node scripts/embed-plays.mjs --check && node --test test/*.test.mjs",
     "dev": "eve dev --host 127.0.0.1 --no-default-extensions",
     "build": "eve build",
-    "preview": "node preview/export.mjs",
     "typecheck": "tsc --noEmit",
     "dev:server": "eve dev --no-ui --no-default-extensions --host 127.0.0.1 --port 4317",
     "photos": "node scripts/backfill-photos.mjs",
