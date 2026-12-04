@@ -1,0 +1,292 @@
+// Slack's Request URL for the Account Research Agent app, on a Vercel project of its own (api/slack.js).
+//
+// The agent's Slack route, /eve/v1/slack on the review deployment, sits behind that project's password
+// protection. Slack cannot pass it, and the secret that does must not ride in a URL that Slack keeps. So
+// Slack calls this project instead, for events and for button clicks, and this project is the only thing
+// that calls the agent. It needs no machine of ours running. One request here:
+//
+//   is Slack's    Slack's own signature over the body as it arrived, and a timestamp within five minutes,
+//                 or it is refused with 401 before anything in it is read.
+//   is in scope   a person's mention or message, or a button click, in the conversations
+//                 SLACK_ALLOWED_CHANNELS names, from this app and workspace when those are pinned.
+//                 Anything else is answered 200 and dropped, so Slack does not send it again.
+//   goes on       to one address, the Eve Slack route of a named https deployment, as the bytes Slack
+//                 sent, with Slack's timestamp and retry headers, signed with the secret the agent
+//                 verifies with. The protection bypass goes in a header, to that address only.
+//   is answered   with the agent's own answer when it comes in time. When it does not, Slack is answered
+//                 anyway and the delivery is seen through after the response.
+//
+// It reads no account, starts no research and holds no state. Everything a rep sees is still decided by
+// apps/agent/agent/channels/slack.ts on the deployment it forwards to.
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+export const SLACK_ROUTE = '/eve/v1/slack';
+// Slack waits three seconds from its own send. This is counted from the function's start, so it leaves
+// room for the trip here and a cold start.
+export const ACK_WITHIN_MS = 1500;
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const SKEW_SECONDS = 300;
+const MAX_BODY_BYTES = 1_000_000;
+const RETRY_HEADERS = ['x-slack-retry-num', 'x-slack-retry-reason'];
+const DUE = Symbol('due');
+
+// Nothing that looks like a credential or an address reaches a log line, whatever an error carries.
+export const redact = (text) =>
+  String(text)
+    .replace(/(?:xox[a-z]|xapp)-[A-Za-z0-9-]+/g, '[token]')
+    .replace(/[a-z]+:\/\/\S+/g, '[address]')
+    .slice(0, 200);
+
+// ---------------------------------------------------------------- Settings
+// The one address this project posts to. https on a named host, or http on this machine for a test.
+export function upstreamTarget(value) {
+  let url;
+  try {
+    url = new URL(String(value ?? '').trim());
+  } catch {
+    throw new Error(`SLACK_UPSTREAM_URL is not an address. Give the agent’s Slack route in full, such as https://<deployment>${SLACK_ROUTE}.`);
+  }
+  const loopback = LOOPBACK.has(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) throw new Error('SLACK_UPSTREAM_URL must be https.');
+  if (url.pathname !== SLACK_ROUTE) throw new Error(`SLACK_UPSTREAM_URL must end in ${SLACK_ROUTE}: this project posts to the agent’s Slack route and to nothing else.`);
+  if (url.username || url.password || url.search || url.hash) throw new Error('SLACK_UPSTREAM_URL must carry no sign-in, query or fragment. The protection bypass goes in SLACK_UPSTREAM_BYPASS_SECRET.');
+  return { href: url.origin + SLACK_ROUTE, loopback };
+}
+
+// All from the environment. Half-configured, the project takes nothing, and what it says names the
+// settings that are wrong and never a value.
+export function ingressConfig(env = process.env) {
+  const problems = [];
+  const signingSecret = env.SLACK_SIGNING_SECRET?.trim();
+  if (!signingSecret) problems.push('SLACK_SIGNING_SECRET is not set: the app’s signing secret from Slack, which every request is verified with.');
+  const upstreamSecret = env.SLACK_UPSTREAM_SIGNING_SECRET?.trim();
+  if (!upstreamSecret) problems.push('SLACK_UPSTREAM_SIGNING_SECRET is not set: the secret the agent’s deployment verifies with (its own SLACK_SIGNING_SECRET).');
+  let target;
+  try {
+    target = upstreamTarget(env.SLACK_UPSTREAM_URL);
+  } catch (error) {
+    problems.push(error.message);
+  }
+  const channels = (env.SLACK_ALLOWED_CHANNELS ?? '').split(/[\s,]+/).filter(Boolean).map((id) => id.toUpperCase());
+  if (!channels.length) problems.push('SLACK_ALLOWED_CHANNELS is not set: only what happens in the conversations it names is forwarded.');
+  else if (channels.some((id) => !/^[CGD][A-Z0-9]{6,}$/.test(id))) problems.push('SLACK_ALLOWED_CHANNELS must list conversation ids (C…, G… or D…). It takes no “*” and no channel name.');
+  if (problems.length) throw new Error(problems.join('\n'));
+  return {
+    signingSecret,
+    upstreamSecret,
+    target,
+    channels: new Set(channels),
+    // Optional pins. Set, they are held on everything that arrives.
+    teamId: env.SLACK_TEAM_ID?.trim() || undefined,
+    appId: env.SLACK_APP_ID?.trim() || undefined,
+    // The agent's deployment is behind Vercel's protection. Never sent to this machine.
+    bypass: target.loopback ? undefined : env.SLACK_UPSTREAM_BYPASS_SECRET?.trim() || undefined,
+  };
+}
+
+// ---------------------------------------------------------------- Slack's signature
+// v0= and the hex HMAC-SHA256 of v0:<timestamp>:<body>, over the body's bytes as they are.
+const sign = (secret, stamp, raw) => 'v0=' + createHmac('sha256', secret).update(`v0:${stamp}:`).update(raw).digest('hex');
+
+// Why a request is not Slack's, or null when it is. The reason holds nothing from the request.
+export function refusal(secret, headers, raw, nowMs = Date.now()) {
+  const stamp = headers.get('x-slack-request-timestamp') ?? '';
+  const signature = headers.get('x-slack-signature') ?? '';
+  if (!/^\d{1,12}$/.test(stamp) || !/^v0=[0-9a-f]{64}$/.test(signature)) return 'no Slack signature';
+  if (Math.abs(nowMs / 1000 - Number(stamp)) > SKEW_SECONDS) return 'a timestamp more than five minutes from now';
+  return timingSafeEqual(Buffer.from(signature), Buffer.from(sign(secret, stamp, raw))) ? null : 'a signature that does not verify';
+}
+
+// ---------------------------------------------------------------- Scope
+// A copy of the body, read to decide whether it is forwarded. The bytes themselves go on untouched.
+// An event is JSON. A click is a form with one field, payload, holding JSON.
+export function read(contentType, raw) {
+  const form = String(contentType ?? '').includes('application/x-www-form-urlencoded');
+  try {
+    const text = new TextDecoder().decode(raw);
+    const json = form ? new URLSearchParams(text).get('payload') : text;
+    return { form, payload: json ? JSON.parse(json) : null };
+  } catch {
+    return { form, payload: null };
+  }
+}
+
+// Whether a verified request is forwarded. The reason for a drop holds no content.
+export function inScope(form, payload, config) {
+  const no = (reason) => ({ forward: false, reason });
+  if (!payload || typeof payload !== 'object') return no('no payload');
+  // Slack's handshake when the Request URL is saved. It names no app, workspace or conversation, and the
+  // signature has already shown it is this app's.
+  if (!form && payload.type === 'url_verification') return typeof payload.challenge === 'string' ? { forward: true, kind: 'url_verification', challenge: payload.challenge } : no('no payload');
+  if (config.appId && payload.api_app_id !== config.appId) return no('another app');
+  if (config.teamId && (payload.team_id ?? payload.team?.id) !== config.teamId) return no('another workspace');
+  const allowed = (channel) => typeof channel === 'string' && config.channels.has(channel.toUpperCase());
+  if (!form) {
+    const event = payload.event;
+    if (payload.type !== 'event_callback' || !event || typeof event !== 'object') return no('not an event');
+    if (event.type !== 'app_mention' && event.type !== 'message') return no('an event the agent does not answer');
+    // The agent's own card and its updates come back as messages. They are never sent round again.
+    if (event.bot_id || event.subtype === 'bot_message' || event.message?.bot_id || event.previous_message?.bot_id) return no('written by an app');
+    if (!allowed(event.channel)) return no('another conversation');
+    return { forward: true, kind: event.type, channel: event.channel, ts: String(event.ts ?? event.message?.ts ?? '') };
+  }
+  if (payload.type !== 'block_actions') return no('not a button click');
+  const channel = payload.channel?.id ?? payload.container?.channel_id;
+  if (!allowed(channel)) return no('another conversation');
+  const action = String(payload.actions?.[0]?.action_id ?? '').replace(/[^\w:.-]/g, '').slice(0, 60);
+  return { forward: true, kind: 'click ' + action, channel, ts: String(payload.container?.message_ts ?? payload.message?.ts ?? '') };
+}
+
+// ---------------------------------------------------------------- Delivery
+// The request Slack sent, as the agent's route receives it: the same bytes, content type, timestamp and
+// retry headers. Only the signature is made here, with the agent's secret over those same bytes. Where
+// the agent verifies with Slack's own secret, that is Slack's signature again.
+function upstreamRequest(config, sent) {
+  return {
+    method: 'POST',
+    // The route answers itself. A redirect is a refusal, and nothing here follows one.
+    redirect: 'manual',
+    headers: {
+      ...(sent.contentType ? { 'content-type': sent.contentType } : {}),
+      'x-slack-request-timestamp': sent.stamp,
+      'x-slack-signature': sign(config.upstreamSecret, sent.stamp, sent.raw),
+      ...sent.retry,
+      ...(config.bypass ? { 'x-vercel-protection-bypass': config.bypass } : {}),
+    },
+    body: sent.raw,
+  };
+}
+
+// Posts one request to the agent's route. A failure that shows it did not get through (the connection
+// failed, or the answer was 5xx or 429) is tried again. A refusal (any other answer that is not 2xx) is
+// not: the same request would be refused again. Nor is a timeout, because the request may have arrived,
+// and a second copy of a question would be answered twice.
+//
+// Until Slack's answer is due, a retry is made only if it starts before then. Past that point with
+// nothing in flight, the failure is the answer: Slack sends an event again, and a rep presses the button
+// again. Once the answer has gone without waiting for this (state.late), nobody else will send it, so
+// every attempt is made.
+export async function deliver(config, sent, state, deps = {}) {
+  const http = deps.http ?? fetch;
+  const wait = deps.wait ?? sleep;
+  const now = deps.now ?? Date.now;
+  const attempts = deps.attempts ?? 3;
+  const init = upstreamRequest(config, sent);
+  let error = 'not sent';
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await http(config.target.href, { ...init, signal: AbortSignal.timeout(deps.timeoutMs ?? 15_000) });
+      const body = new Uint8Array(await response.arrayBuffer().catch(() => new ArrayBuffer(0)));
+      if (response.ok) return { ok: true, status: response.status, attempts: attempt, body, contentType: response.headers.get('content-type') };
+      error = 'HTTP ' + response.status;
+      if (response.status < 500 && response.status !== 429) return { ok: false, refused: true, error, attempts: attempt };
+    } catch (failure) {
+      if (failure?.name === 'TimeoutError' || failure?.name === 'AbortError') return { ok: false, unknown: true, error: 'no answer in time, so it may or may not have arrived', attempts: attempt };
+      error = redact(failure?.cause?.code ?? failure?.message ?? failure);
+    }
+    if (attempt === attempts) break;
+    const pause = 250 * attempt * attempt;
+    if (!state.late && now() + pause >= state.ackBy) return { ok: false, error, attempts: attempt };
+    await wait(pause);
+  }
+  return { ok: false, error, attempts };
+}
+
+// Vercel keeps a function running after its response for a promise handed to the request's waitUntil.
+// This is where @vercel/functions finds it, read here so the project installs no package.
+export function background() {
+  const context = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+  return typeof context?.waitUntil === 'function' ? (promise) => context.waitUntil(promise) : undefined;
+}
+
+const plain = (status, text, headers = {}) => new Response(text, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+
+// What Slack is told once the delivery's outcome is known.
+function answer(outcome) {
+  // The agent's own answer: the challenge for a handshake, and whatever it says to an event or a click.
+  if (outcome.ok) return new Response(outcome.body, { status: 200, headers: { 'content-type': outcome.contentType || 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
+  // Refused once is refused every time, so Slack is told not to send it again.
+  if (outcome.refused) return plain(502, 'not delivered', { 'x-slack-no-retry': '1' });
+  // It may have arrived. Another copy could be answered twice.
+  if (outcome.unknown) return plain(200, '');
+  // It did not get through. Slack sends an event again, and shows a click as failed.
+  return plain(503, 'not delivered');
+}
+
+// One line for each delivery: what kind of thing, where, and how it went. Never content, never a secret.
+function report(log, verdict, outcome, state) {
+  const what = [verdict.kind, verdict.channel, verdict.ts].filter(Boolean).join(' ');
+  if (outcome.ok) return log.info(`forwarded ${what} → ${outcome.status}${outcome.attempts > 1 ? ` (attempt ${outcome.attempts})` : ''}`);
+  log.error(
+    `NOT DELIVERED ${what}: ${outcome.error}, after ${outcome.attempts} ${outcome.attempts === 1 ? 'attempt' : 'attempts'}.` +
+      (outcome.refused ? ' The agent’s route refused it: 401 or 403 is SLACK_UPSTREAM_SIGNING_SECRET or SLACK_UPSTREAM_BYPASS_SECRET, a redirect is the bypass, and 404 is SLACK_UPSTREAM_URL.' : '') +
+      (state.answered ? ' Slack had already been answered, so it will not send this again.' : ''),
+  );
+}
+
+// ---------------------------------------------------------------- The request
+export async function handle(request, env = process.env, deps = {}) {
+  const log = deps.log ?? console;
+  const now = deps.now ?? Date.now;
+  const started = now();
+
+  let config;
+  try {
+    config = ingressConfig(env);
+  } catch (error) {
+    log.error('The Slack ingress is not configured, so it takes nothing:\n' + error.message);
+    return plain(503, 'not configured');
+  }
+
+  if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) return plain(413, 'too large');
+  // The body exactly as it arrived. It is verified, and forwarded, as these bytes.
+  const raw = new Uint8Array(await request.arrayBuffer());
+  if (raw.byteLength > MAX_BODY_BYTES) return plain(413, 'too large');
+  const refused = refusal(config.signingSecret, request.headers, raw, now());
+  if (refused) {
+    log.warn(`Refused a request with ${refused}.`);
+    return plain(401, 'unauthorized');
+  }
+
+  const contentType = request.headers.get('content-type') ?? '';
+  const { form, payload } = read(contentType, raw);
+  const verdict = inScope(form, payload, config);
+  if (!verdict.forward) {
+    log.info(`dropped: ${verdict.reason}`);
+    return plain(200, 'ok');
+  }
+
+  const sent = {
+    raw,
+    contentType,
+    stamp: request.headers.get('x-slack-request-timestamp'),
+    retry: Object.fromEntries(RETRY_HEADERS.flatMap((name) => (request.headers.get(name) === null ? [] : [[name, request.headers.get(name)]]))),
+  };
+  const state = { ackBy: started + ACK_WITHIN_MS, late: false, answered: false };
+  const delivery = deliver(config, sent, state, deps)
+    .catch((error) => ({ ok: false, error: redact(error?.message ?? error), attempts: 0 }))
+    .then((outcome) => {
+      report(log, verdict, outcome, state);
+      return outcome;
+    });
+
+  // Whichever comes first: the delivery's outcome, or the moment Slack's answer is due. From that moment
+  // the delivery makes all its attempts, since the answer no longer waits for it.
+  const stop = new AbortController();
+  const due = (deps.due ?? ((ms, signal) => sleep(ms, undefined, { signal }).catch(() => undefined)))(Math.max(0, state.ackBy - now()), stop.signal).then(() => {
+    state.late = true;
+    return DUE;
+  });
+  const first = await Promise.race([delivery, due]);
+  stop.abort();
+  if (first !== DUE) return answer(first);
+
+  // Something is in flight, so it may have arrived. Slack is answered now, and the delivery carries on
+  // after the response. Where nothing can keep it running, the answer waits for it instead.
+  const keep = deps.waitUntil ?? background();
+  if (!keep) return answer(await delivery);
+  state.answered = true;
+  keep(delivery);
+  return plain(200, verdict.challenge ?? '');
+}

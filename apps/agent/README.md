@@ -63,7 +63,7 @@ Names only. `GET /eve/v1/research` reports which are in effect.
 | `THE_ORG_API_KEY`, `XAI_API_KEY`, `GITHUB_TOKEN`, `PROSE_API_KEY` | Optional: reporting lines, X search, a higher GitHub request limit, and a wording polish for drafts. Research runs without them. |
 | `RESEARCH_MAX_RUNS_PER_DAY` | Runs this server starts in 24 hours across all accounts. Default 25, and 0 turns research off. |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Lets the pages reach the agent on a deployment behind Deployment Protection. |
-| `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | The Slack app. The secret verifies what Slack sends. The token posts the account card and, outside a request, keeps it current. |
+| `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | The Slack app. The secret verifies what arrives on the Slack route, and is what the [Slack ingress](../slack-ingress/README.md) signs with as `SLACK_UPSTREAM_SIGNING_SECRET`. The token posts the account card and, outside a request, keeps it current. |
 | `SLACK_ALLOWED_CHANNELS` | The Slack conversations the app answers in: conversation ids (`C…`, `G…`, `D…`), never channel names, separated by commas or spaces. `*` is every conversation. Unset, a local server answers everywhere and a deployed server answers nowhere. |
 | `ACCOUNT_PAGE_ORIGIN` | Where the account pages are served, for the link on every Slack card. Default `https://cognition-gtm-review.vercel.app`. |
 
@@ -78,7 +78,7 @@ Run these in `apps/agent`.
 | `npm run plays` | Rewrites `lib/play-sources.ts` after a play in `plays/` changes. `npm test` fails when it is out of date. |
 | `npm run org-tree` | Adds a reporting tree to one saved account. See the [product spec](../../docs/account-research.md#reporting-lines). |
 | `npm run seed:hosted` | Copies local accounts to the hosted store. It only reports what it would copy unless given `--write`. |
-| `npm run slack:socket` | Connects the Socket Mode Slack app to the agent's Slack route. See [the relay](#the-socket-mode-relay). |
+| `npm run slack:socket` | The Socket Mode relay, and `--replay` for a missed mention. Slack now arrives through the [Slack ingress](../slack-ingress/README.md). See [the relay](#the-socket-mode-relay). |
 
 ## Slack
 
@@ -114,7 +114,7 @@ It carries no grey context lines. The company's facts, the rest of the buying gr
 
 The Slack app (Account Research Agent) needs the bot scopes `app_mentions:read` and `chat:write`, the `app_mention` event, and Interactivity switched on. Direct messages work the same way and need `message.im` and `im:history`. The app must be a member of the channel it is mentioned in.
 
-Slack reaches `/eve/v1/slack` in one of two ways. An app with Request URLs calls it directly, for both Event Subscriptions and Interactivity. The app in use is a Socket Mode app, which calls no URL: it needs the relay below running, and while no relay is connected Slack delivers its mentions and clicks to nobody.
+Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/README.md), a small Vercel project of its own. The review deployment is password-protected, so Slack cannot call this route itself. The app's Request URLs, for both Event Subscriptions and Interactivity, are the ingress. It verifies Slack's signature and forwards the same bytes here, signed with this deployment's `SLACK_SIGNING_SECRET`, with no machine of ours running. The Socket Mode relay below is the earlier way in. It works only while Socket Mode is switched on for the app, and is kept for replaying a missed mention.
 
 `SLACK_ALLOWED_CHANNELS` decides where the app answers at all. A mention, a direct message, an edit and a click are all held to it, and outside the conversations it names the app does nothing and says nothing. Production is closed while it is unset: a click starts paid research, so a deployed server takes one only where it has been told to. The private pilot sets it to `C0B7C6ZP19A`, the one channel the pilot runs in. A direct message is answered only when its own `D…` conversation id is on the list.
 
@@ -125,6 +125,8 @@ The loopback test verifies payloads and routing: a signed mention, the confirmat
 Not built yet: starting from a company name instead of a domain, answering a thread reply that does not mention the app, and draft buttons on the card. Until a model is configured (`RESEARCH_MODEL`), a question in a thread is answered with a pointer to the account page.
 
 ### The Socket Mode relay
+
+The [Slack ingress](../slack-ingress/README.md) replaces this relay for delivery. With Socket Mode switched off in the app's manifest the relay receives nothing. Its `--check` and `--replay` still work, because they open no socket: they post to the route directly, signed with the deployment's own secret.
 
 `npm run slack:socket` (`scripts/slack-socket.mjs`, rules in `lib/slack-relay.mjs`) opens the app's Socket Mode connection and posts what arrives to the agent's Slack route, as the request Slack itself would have sent, signed with the app's signing secret. It is a relay and nothing else. It reads no account, starts no research and holds no state, and the server it forwards to still decides everything a rep sees. It uses Node's own WebSocket and adds no package.
 
