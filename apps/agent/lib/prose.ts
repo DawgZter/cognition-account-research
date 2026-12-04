@@ -1,21 +1,22 @@
-// Prose, an optional rewrite of draft copy.
+// Prose, the rewrite every draft goes through after the model has written it and before a rep is shown it.
 // API reference: https://labs.slashy.com/docs/api-reference/create-a-chat-completion
 //
 //   POST https://api.slashy.com/v1/chat/completions
 //   Authorization: Bearer <PROSE_API_KEY>, Content-Type: application/json
 //   { "model": "prose", "messages": [{ "role", "content" }] }  ->  choices[0].message.content
 //
-// It is called for one thing: a draft the outreach specialist has already written and saved, one piece of
-// copy at a time. What is sent is the fixed line below and that copy, which is what the rep reads. No
-// account record, finding, contact detail, feedback note, agent instruction or anything about the rep is
-// in the request, because nothing here can reach them: this module imports nothing.
+// It is called for one thing: a draft the outreach specialist has written and the server has checked, one
+// piece of copy at a time (saveDraft in lib/outreach.ts). What is sent is the fixed line below and that
+// copy. No account record, finding, contact detail, feedback note, agent instruction or anything about the
+// rep is in the request, because nothing here can reach them: this module imports nothing.
 //
 // The address and the model are fixed here and no setting changes them. A redirect is not followed, so
 // the key and the copy go to that one origin or nowhere. Copy that holds an address, a number to call, a
 // key or working notes is not sent at all.
 //
-// The key alone turns it on. Every way it can fail is an answer, never a throw, so the caller keeps the
-// draft it had.
+// The key alone turns it on. Every way it can fail is an answer, never a throw, and the answer says which
+// way it was (`cause`): Prose is not set up, the copy was not sent, or Prose was asked and gave no
+// rewrite. The caller records which, so a draft Prose never processed is not taken for one it did.
 
 export const PROSE = 'Prose';
 export const PROSE_URL = 'https://api.slashy.com/v1/chat/completions';
@@ -23,7 +24,11 @@ export const PROSE_MODEL = 'prose';
 const TIMEOUT_MS = 20_000;
 const MAX_COPY = 2_000;
 export type CopyKind = 'email' | 'linkedin';
-export type Rewrite = { ok: true; text: string } | { ok: false; reason: string };
+//   not_set_up  there is no key, so nothing was asked
+//   not_sent    the copy holds something that is not sent anywhere, so nothing was asked
+//   no_answer   Prose was asked and gave no rewrite: an error, a redirect, a timeout or an empty answer
+export type Unprocessed = 'not_set_up' | 'not_sent' | 'no_answer';
+export type Rewrite = { ok: true; text: string } | { ok: false; cause: Unprocessed; reason: string };
 export type ProseDeps = { http?: typeof fetch; signal?: AbortSignal; env?: NodeJS.ProcessEnv };
 
 // The name of the setting only, never its value.
@@ -70,10 +75,11 @@ export function proseText(body: unknown): string | undefined {
 export async function proseRewrite(copy: string, kind: CopyKind, deps: ProseDeps = {}): Promise<Rewrite> {
   const env = deps.env ?? process.env;
   const status = proseStatus(env);
-  if (!status.ready) return { ok: false, reason: `${PROSE} is not set up: ${status.via}.` };
+  if (!status.ready) return { ok: false, cause: 'not_set_up', reason: `${PROSE} is not set up: ${status.via}.` };
   const held = unsendable(copy);
-  if (held) return { ok: false, reason: `Not sent to ${PROSE}: ${held}.` };
+  if (held) return { ok: false, cause: 'not_sent', reason: `Not sent to ${PROSE}: ${held}.` };
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const none = (reason: string): Rewrite => ({ ok: false, cause: 'no_answer', reason });
   try {
     const response = await (deps.http ?? fetch)(PROSE_URL, {
       method: 'POST',
@@ -83,13 +89,13 @@ export async function proseRewrite(copy: string, kind: CopyKind, deps: ProseDeps
       redirect: 'manual',
       signal: deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout,
     });
-    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) return { ok: false, reason: `${PROSE} answered with a redirect, and a redirect is not followed.` };
-    if (!response.ok) return { ok: false, reason: `${PROSE} answered ${response.status}.` };
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) return none(`${PROSE} answered with a redirect, and a redirect is not followed.`);
+    if (!response.ok) return none(`${PROSE} answered ${response.status}.`);
     const text = proseText(await response.json().catch(() => null));
-    return text ? { ok: true, text } : { ok: false, reason: `${PROSE} answered without a rewrite.` };
+    return text ? { ok: true, text } : none(`${PROSE} answered without a rewrite.`);
   } catch (error) {
     // A cancelled turn stops here like any other work. Anything else is the provider being unavailable.
     if (deps.signal?.aborted) throw error;
-    return { ok: false, reason: timeout.aborted ? `${PROSE} gave no answer within ${TIMEOUT_MS / 1000} seconds.` : `${PROSE} could not be reached.` };
+    return none(timeout.aborted ? `${PROSE} gave no answer within ${TIMEOUT_MS / 1000} seconds.` : `${PROSE} could not be reached.`);
   }
 }

@@ -129,14 +129,14 @@ A third specialist, `outreach`, drafts one email and one LinkedIn connection not
 | A draft for one person, asked by several callers at once | `POST /eve/v1/outreach` with `{ "domain", "person" }` and nothing else | The first caller opens the request and starts the turn. A caller that posts the same while it is `open` is answered with the same `request` and `joined: true`, and no second turn starts. A post with a `note` or `feedback` always opens its own request. |
 | Feedback on a draft | `POST /eve/v1/outreach` with `{ "domain", "feedback" }` | The feedback is kept and a new version is drafted. |
 | Research and drafts together | `POST /eve/v1/research` with `{ "domain", "outreach": true }` | The usual run, then drafts to the recommended person. The account page never sends the flag. |
-| Read the result | `GET /eve/v1/outreach?domain=` | Every saved version a rep may read, each feedback note with the drafts it shaped, and each request with how it ended. A version that cites a withheld finding is kept and not read back. |
+| Read the result | `GET /eve/v1/outreach?domain=` | Every saved version a rep may read, each feedback note with the drafts it shaped, and each request with how it ended. A version that cites a withheld finding is kept and not read back. Each version says where it stands with Prose and the review in `processing`, and has `copy` only once it has come through both. |
 
 A `POST` answers with `request`, the id of what was asked. The readback lists it under `requests`, the latest first, and a caller waits only while its `status` is `open`:
 
 | `status` | What it means |
 | --- | --- |
 | `open` | The turn has not ended. `drafts` already lists a version saved so far. |
-| `drafted` | The turn ended and saved the versions in `drafts`. |
+| `drafted` | The turn ended having saved the versions in `drafts`, or asked Prose again about one saved earlier. Whether a version has copy to show is its own `processing`, not the request’s status. |
 | `no_draft` | The turn ended and saved none. `reply` is the agent’s closing answer, which says why. The earlier version is still the copy. |
 | `failed` | The turn failed, or 15 minutes passed with no end reported. `error` says which. |
 | `cancelled` | The turn was stopped. |
@@ -156,7 +156,26 @@ Six rules hold in code (`apps/agent/lib/outreach.ts`), whatever a model writes:
 | A figure is one a cited source states | Each number in the copy has to be in a cited finding, the company’s facts, or the one proof quoted, and that proof has to be in Cognition’s knowledge word for word. Lengths follow the messaging guide. |
 | The knowledge is the current one | The brief carries `currentKnowledge()` (`lib/knowledge.ts`): what Cognition’s own pages have changed since the skills were written, and how recently they were checked. A proof can be quoted from a skill or from an update’s passage. A proof that an update has changed or retired is refused, with what replaced it. Each draft records the skills’ date and the freshness it was checked at, and says so to the rep when the pages were not checked recently. |
 | Feedback shapes the copy and supplies no fact | A note is the rep’s words, for one account or for every account. The brief lists the notes that apply, a draft lists the ones it followed, and each note lists the drafts that followed it. Notes are never read when a draft’s claims are checked. |
-| Prose changes wording only | `polish_draft` is optional and comes after a draft is saved. It takes a person’s key and no text, so Prose is sent the saved email body and note, which is what the rep reads, and nothing else. A rewrite passes two gates. The first is mechanical: every name, figure and link still there, none added, nothing negated, most of the words the same. What passes is saved as a candidate and is not the copy. The second is the outreach agent’s own comparison of each statement and qualifier with the draft and the cited evidence, settled through `review_polish` as accept, refine or decline. Until then, after a decline, and whenever Prose is not set up or fails, the draft as written is the copy. Prose is asked once and no person is asked. |
+| Prose processes every draft, and changes wording only | The order is fixed: the model writes the draft, the server checks it, Prose rewrites it, and the outreach agent checks that the rewrite kept the facts before a rep is shown anything. `save_draft` asks Prose itself, inside the save and after every other check has passed, so no version is saved that Prose was not asked about and no model can skip it. Prose is sent the checked email body and note and nothing else. A rewrite passes two gates. The first is mechanical: every name, figure and link still there, none added, nothing negated, most of the words the same. What passes is saved as a candidate and is not the copy. The second is the outreach agent’s own comparison of each statement and qualifier with the draft and the cited evidence, settled through `review_polish` as accept, refine or decline. No person is asked. |
+
+Every email, reply, LinkedIn message, connection note and revision is a version saved through `save_draft`, so each takes that path. The account agent has no drafting tool and is told to write and reword no outreach text itself, in a Slack thread as anywhere else.
+
+A version says where it stands in `processing`, read from its `polish` record by `processingOf`. Only the first two have copy:
+
+| `processing` | What it means | What a rep is shown |
+| --- | --- | --- |
+| `reviewed` | Prose rewrote a part, and the agent compared every rewrite and accepted, corrected or declined it. | The draft as written, with each accepted or corrected rewrite in its place. |
+| `kept` | Prose answered for every part and left nothing to review: it returned the same words, or the mechanical gate refused the rewrite. | The draft as written. |
+| `waiting` | A rewrite has not been reviewed. | Nothing. |
+| `failed` | Prose was asked about a part and did not answer: an error, a redirect or a timeout. | Nothing. |
+| `skipped` | Prose was not asked about a part: `PROSE_API_KEY` is not set, or the copy holds what is never sent. | Nothing. |
+| `earlier` | The version was saved before Prose processed every draft, and its record does not show that Prose and the review ran for every part. | Nothing. |
+
+A version saved before the rule is under it too, and is not ready for having been readable then. Its record has no answer for each part, so it is read by what it does show. The agent’s decision on a part’s rewrite settles that part. So does a decision on the other part in the same record, where Prose returned no rewrite for this one and nothing was noted against it. Then the version is `reviewed`. A rewrite nobody reviewed is `waiting`. Anything else, including a version with no record of Prose at all or with a status alone, is `earlier`. Nothing is migrated: the saved version stays as it was written, and it is brought through like any other, by `polish_draft` or by a new version. The account page reads such a record the same way (`standing` in `apps/web/lib/outreach.ts`), and shows it as a draft that has not been through Prose.
+
+`waiting`, `failed`, `skipped` and `earlier` are not reviews and are never read as one. Such a version is kept with its number, and neither its rewrite nor the draft as written is shown. It is recovered without a new draft: `polish_draft` asks Prose again about the parts with no answer, and hands back a rewrite that an earlier turn left waiting. It refuses a version that has come through, so a review is never replaced by asking again. With no key set the brief says `noProse` and the specialist does not draft.
+
+Every reader of a saved draft makes this one reading, so there is no way around it: the tools’ answers (`copy` is there only for a version that has come through), the brief of the next draft, the readback, the account page’s popup, and the review a rep sends from in Slack. `latestDraft`, which is all that sending reads of a draft, hands out no copy for a `waiting`, `failed`, `skipped` or `earlier` version, so none is put in a review, and a review made earlier closes when the rep’s press finds that the latest version is one.
 
 Drafts and notes are their own documents beside the accounts (`outreach/<domain>.json`, which also holds the requests, and `outreach/feedback.json`). The account record is untouched, and the account page reads the drafts only for the popup below.
 
@@ -172,14 +191,15 @@ Under the overview’s Recommended outreach, “Draft outreach” opens a popup 
 The rules for the route are in `apps/web/lib/outreach.ts`:
 
 - The person is the one the page recommends, read from the record. A request cannot name anyone else or add a direction.
+- A saved draft is shown only once it has been through Prose and the agent’s review (`standing`, the same reading as the agent’s `processingOf`). While the latest version is being checked the popup waits. If it did not come through, the popup shows none of its text, says why, and offers “Try again”, which has the agent ask Prose again. No earlier version comes back in its place.
 - A saved draft is shown only while the page still holds every finding it cites. One that cites a finding a refresh dropped, or one withheld since, is not shown.
 - Opening the popup for a person nobody has drafted for asks for a draft once. After that a new one is written only on “Redraft”, “Try again” or “Write draft”. A request made while one is being written joins it.
 - A request that ended with no draft shows the agent’s reason, and a failed one shows the error, each with a way to ask again.
 - A read-only copy has no agent. It shows a draft saved with its snapshot and starts none.
 
-Prose is on when `PROSE_API_KEY` is set, and that is its only setting. `lib/prose.ts` posts to `https://api.slashy.com/v1/chat/completions` with the model `prose`, as its [API reference](https://labs.slashy.com/docs/api-reference/create-a-chat-completion) gives them. The address and model are fixed in code and a redirect is not followed. Copy that holds an email address, a phone number, something shaped like a key, or working notes is not sent.
+Prose is on when `PROSE_API_KEY` is set, and that is its only setting. Without it research runs as before and no draft has copy to show. `lib/prose.ts` posts to `https://api.slashy.com/v1/chat/completions` with the model `prose`, as its [API reference](https://labs.slashy.com/docs/api-reference/create-a-chat-completion) gives them. The address and model are fixed in code and a redirect is not followed. Copy that holds an email address, a phone number, something shaped like a key, or working notes is not sent.
 
-The mechanical gate alone is not enough. Prose turned “With regard to the Atlas migration, are the 12 services on the agenda for Monday?” into “Are the 12 services part of the Atlas migration on Monday?”: the same names, figure and day, with Monday moved from the agenda onto the migration. That case is the regression test in `test/outreach.test.mjs`. In the readback, each draft’s `copy` is what a rep uses, and `polish.candidate` is only what Prose returned.
+The mechanical gate alone is not enough. Prose turned “With regard to the Atlas migration, are the 12 services on the agenda for Monday?” into “Are the 12 services part of the Atlas migration on Monday?”: the same names, figure and day, with Monday moved from the agenda onto the migration. That case is the regression test in `test/outreach.test.mjs`. In the readback, each draft’s `copy` is what a rep uses, and a rewrite nobody has reviewed is not in the answer.
 
 The change check compares the proof, since every figure about Cognition reaches the copy through it. A retired claim the copy makes in its own words, with no proof quoted, is not caught in code: the brief and the specialist’s instructions carry that.
 

@@ -65,7 +65,9 @@ export default defineChannel<SessionState, { state: SessionState }>({
       if (caller instanceof Response) return caller;
       const result = normalizeDomain(new URL(request.url).searchParams.get('domain'));
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
-      // Whether the optional polish is set up. A name of a setting only, never a credential.
+      // Whether Prose is set up, which every draft goes through before it has copy to show: the name of
+      // a setting only, never a credential. Each draft says for itself where it stands, in `processing`,
+      // and holds `copy` only when a rep may be shown it.
       return json({ ok: true, polish: proseStatus().via, ...(await outreachReadback(result.domain)) });
     }),
     POST('/eve/v1/outreach', async (request, { from }) => {

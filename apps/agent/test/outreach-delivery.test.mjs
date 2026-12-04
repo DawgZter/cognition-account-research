@@ -8,14 +8,14 @@
 // is what is known.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const agentDir = fileURLToPath(new URL('../agent/', import.meta.url));
 const libDir = fileURLToPath(new URL('../lib/', import.meta.url));
-for (const name of ['VERCEL', 'ACCOUNT_STORE', 'ACCOUNT_STORE_PREFIX', 'RESEARCH_MODEL', 'LAB_MOCK_PORT', 'SLACK_BOT_TOKEN', 'SLACK_ALLOWED_CHANNELS', 'GMAIL_CONNECTOR', 'GMAIL_SEND_ENABLED', 'LINKEDIN_SEND_ENABLED', 'LINKEDIN_ACCOUNTS', 'UNIPILE_API_KEY', 'OUTREACH_SENDER_DOMAINS', 'OUTREACH_SANDBOX_EMAIL', 'OUTREACH_SANDBOX_LINKEDIN']) delete process.env[name];
+for (const name of ['VERCEL', 'ACCOUNT_STORE', 'ACCOUNT_STORE_PREFIX', 'RESEARCH_MODEL', 'LAB_MOCK_PORT', 'SLACK_BOT_TOKEN', 'SLACK_ALLOWED_CHANNELS', 'GMAIL_CONNECTOR', 'GMAIL_SEND_ENABLED', 'LINKEDIN_SEND_ENABLED', 'LINKEDIN_ACCOUNTS', 'UNIPILE_API_KEY', 'OUTREACH_SENDER_DOMAINS', 'OUTREACH_SANDBOX_EMAIL', 'OUTREACH_SANDBOX_LINKEDIN', 'PROSE_API_KEY']) delete process.env[name];
 Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 'outreach-delivery-test-')), 'accounts') });
 
 const store = await import('../lib/store.ts');
@@ -69,7 +69,12 @@ const BODY = [
 ].join('\n\n');
 const NOTE = 'Ada, your post on retiring every Java 8 service by June 30 stood out. Itaú used Devin to move 59 .NET services to Java 6x faster. Would value connecting.';
 const SUBJECT = 'Java 8 retirement by June 30';
-const save = (domain, over = {}) => outreach.saveDraft(domain, { person: 'ada-lovelace', email: { subject: SUBJECT, body: BODY }, linkedin: NOTE, findings: [JAVA], proof: { quote: 'Itaú: 6x faster .NET→Java (59 services)' }, ...over }, { knowledge });
+const DRAFT = { person: 'ada-lovelace', email: { subject: SUBJECT, body: BODY }, linkedin: NOTE, findings: [JAVA], proof: { quote: 'Itaú: 6x faster .NET→Java (59 services)' } };
+// Prose is asked about every version as it is saved, and only a version that has come through it has copy
+// to send (latestDraft in lib/outreach.ts). This stand-in answers with the words it was sent, so each
+// version saved here comes through as it was written.
+const PROSE = { env: { PROSE_API_KEY: 'test-key' }, http: async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content } }] }) };
+const save = (domain, over = {}) => outreach.saveDraft(domain, { ...DRAFT, ...over }, { knowledge, prose: PROSE });
 // An account with one saved draft to Ada.
 async function drafted(domain) {
   await researched(domain);
@@ -322,6 +327,100 @@ test('a review that no longer shows what would go is closed, and nothing is sent
   // A mailbox this server does not send from is named to nobody but the rep.
   const elsewhere = await prepareOffer({ domain, channel: 'email', person: 'ada-lovelace' }, REP, PLACE, { ...deps, mailbox: async () => ({ ok: false, reason: 'not_allowed', address: 'rep@gmail.example' }) });
   assert.deepEqual([elsewhere.reason, elsewhere.address, elsewhere.note.includes('gmail.example')], ['not_allowed', 'rep@gmail.example', false]);
+});
+
+test('only a draft that has been through Prose and the agent’s review is put in a review to send, and a review closes when the latest version is not one', async () => {
+  const domain = 'unprocessed.example';
+  await researched(domain);
+  const mail = gmail();
+  const deps = { settings: settings(), mailbox: mail.mailbox, seat: linkedin().seatOf };
+  // No review is made on either channel, and what the agent is handed holds none of the draft's words.
+  const none = async (why) => {
+    for (const channel of ['email', 'linkedin']) {
+      const refused = await prepareOffer({ domain, channel }, REP, PLACE, deps);
+      assert.deepEqual([refused.ok, refused.reason, why.test(refused.note)], [false, 'no_draft', true], channel + ': ' + refused.note);
+      assert.doesNotMatch(JSON.stringify(refused), /Java 8|Itaú|libraries/);
+    }
+  };
+  const key = { PROSE_API_KEY: 'test-key' };
+  const down = async () => new Response('no', { status: 503 });
+
+  // Saved while Prose was not set up, so Prose was never asked: that is no review.
+  await outreach.saveDraft(domain, DRAFT, { knowledge });
+  await none(/^The latest draft to Ada Lovelace has not been through Prose and its review, so it has no copy to send\. Prose was not asked/);
+  // Prose was asked and did not answer.
+  await outreach.saveDraft(domain, DRAFT, { knowledge, prose: { env: key, http: down } });
+  await none(/Prose was asked and did not answer.* Prose answered 503\./);
+  // Prose rewrote it and the agent has not reviewed the rewrite: neither it nor the draft goes anywhere.
+  const [askBody, askNote] = [BODY.replace('Worth 20 minutes', 'Is it worth 20 minutes'), NOTE.replace('Would value', 'I would value')];
+  const reword = async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content.replace('Worth 20 minutes', 'Is it worth 20 minutes').replace('Would value', 'I would value') } }] });
+  const waiting = await outreach.saveDraft(domain, DRAFT, { knowledge, prose: { env: key, http: reword } });
+  assert.deepEqual([waiting.id, waiting.processing, waiting.candidate, waiting.copy], ['ada-lovelace-v3', 'waiting', { email: askBody, linkedin: askNote }, undefined]);
+  await none(/A rewrite from Prose waits for the outreach agent’s review/);
+  assert.equal(mail.calls.length, 0);
+
+  // Reviewed, what the review shows is the copy as the agent settled it: the rewrite it accepted for the
+  // email, and the note as written where it declined one.
+  const compared = 'Only the ask is reworded; every statement and figure stands as written.';
+  await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: compared }, linkedin: { decision: 'decline', reason: compared } });
+  const offer = await offered({ domain, channel: 'email' }, deps);
+  assert.deepEqual([offer.draft, offer.subject, offer.text], ['ada-lovelace-v3', SUBJECT, askBody]);
+  assert.equal((await offered({ domain, channel: 'linkedin' }, deps)).text, NOTE);
+
+  // A newer version that has not come through closes that review, and nothing is sent in its place:
+  // not the newer draft, and not the earlier copy the rep had approved.
+  await outreach.saveDraft(domain, DRAFT, { knowledge, prose: { env: key, http: down } });
+  const closed = await actOnOffer(offer.id, press(), deps);
+  assert.deepEqual([closed.kind, /has changed since this review, so nothing was sent/.test(closed.why), mail.writes().length], ['closed', true, 0]);
+  await none(/Prose was asked and did not answer/);
+});
+
+test('a version saved before Prose processed every draft is not sent until it has been through, and a review already made of it closes at the press', async () => {
+  // A review of the latest version, made while that version was read as ready.
+  const domain = 'before-prose.example';
+  await drafted(domain);
+  const mail = gmail();
+  const deps = { settings: settings(), mailbox: mail.mailbox, seat: linkedin().seatOf };
+  const offer = await offered({ domain, channel: 'email' }, deps);
+  assert.deepEqual([offer.draft, offer.text], ['ada-lovelace-v1', BODY]);
+
+  // The same version as a record from before the rule holds one: the original as written, and no record
+  // of Prose at all. A rep could read and copy such a version then, and a review of it could be waiting.
+  const file = join(process.env.ACCOUNT_STORE_DIR, 'outreach', domain + '.json');
+  const record = JSON.parse(readFileSync(file, 'utf8'));
+  delete record.drafts[0].polish;
+  writeFileSync(file, JSON.stringify(record));
+  const original = readFileSync(file, 'utf8');
+
+  // Nothing the review shows has moved: it is the latest version, to the same address, with the same
+  // text. Prose never processed it, so the press writes nothing, to send or to save.
+  const held = await actOnOffer(offer.id, press(), deps);
+  assert.deepEqual([held.kind, /nothing was sent/.test(held.why)], ['closed', true]);
+  assert.equal((await actOnOffer(offer.id, press({ act: 'save' }), deps)).kind, 'closed');
+  // No new review is made of it on either channel, and the answer holds none of its words.
+  for (const channel of ['email', 'linkedin']) {
+    const refused = await prepareOffer({ domain, channel }, REP, PLACE, deps);
+    assert.deepEqual([refused.ok, /^The latest draft to Ada Lovelace has not been through Prose and its review, so it has no copy to send\. It was saved before Prose processed every draft/.test(refused.note)], [false, true], channel + ': ' + refused.note);
+    assert.doesNotMatch(JSON.stringify(refused), /Java 8|Itaú|libraries/);
+  }
+  // The original is as it was saved: refusing it rewrote nothing.
+  assert.deepEqual([mail.writes().length, (await readOffer(offer.id)).state, readFileSync(file, 'utf8') === original], [0, 'offered', true]);
+
+  // The way back is the one every version has. Prose is asked about it as it was saved and rewrites it,
+  // and until the agent has reviewed the rewrite there is still nothing to send.
+  const reword = async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content.replace('Worth 20 minutes', 'Is it worth 20 minutes').replace('Would value', 'I would value') } }] });
+  assert.equal((await outreach.polishDraft(domain, 'ada-lovelace', { env: { PROSE_API_KEY: 'test-key' }, http: reword })).processing, 'waiting');
+  assert.equal((await actOnOffer(offer.id, press(), deps)).kind, 'closed');
+  assert.equal((await prepareOffer({ domain, channel: 'email' }, REP, PLACE, deps)).ok, false);
+  const kept = JSON.parse(readFileSync(file, 'utf8')).drafts[0];
+  assert.deepEqual([mail.writes().length, kept.email.body, kept.linkedin], [0, BODY, NOTE]);
+
+  // The agent declines the rewrite, so the draft as written is the copy. The review shows exactly what
+  // would go, and one press sends it once.
+  const compared = 'The rewrite turns the ask into a question the draft did not put.';
+  await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'decline', reason: compared }, linkedin: { decision: 'decline', reason: compared } });
+  const sent = await actOnOffer(offer.id, press(), deps);
+  assert.deepEqual([sent.kind, sent.offer.state, mail.writes().length], ['done', 'sent', 1]);
 });
 
 test('an email goes as a reply in the conversation the mailbox already has, unless the rep asks for a new one', async () => {

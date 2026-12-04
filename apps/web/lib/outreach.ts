@@ -4,7 +4,9 @@
 // The agent’s outreach specialist writes the draft (apps/agent/agent/subagents/outreach): one email and one
 // LinkedIn note to one published person, checked against the record and saved beside the account. Nothing
 // is written here. This side does two things for the popup on the overview:
-//   - it reads the saved drafts and says what the popup shows of them (draftView);
+//   - it reads the saved drafts and says what the popup shows of them (draftView). A version is shown only
+//     once Prose has rewritten it and the agent has checked the rewrite (standing), so the popup is never
+//     handed a draft that skipped either, nor a rewrite nobody reviewed;
 //   - it asks the agent for a draft to the person the page recommends, through the agent’s own route.
 // Nothing here sends a message or connects to a mailbox. The rep copies the text.
 //
@@ -31,11 +33,26 @@ export type SavedDraft = {
   linkedin?: string;
   // Ids of the published findings it rests on.
   findings?: string[];
-  // A reviewed rewrite of a part. Where one was accepted, it is the copy.
-  polish?: { email?: string; linkedin?: string };
+  // What Prose did with it and how the agent's review settled that. `email` and `linkedin` are a reviewed
+  // rewrite of that part, and where one was accepted it is the copy. `parts` is how Prose answered for
+  // each part, and `review` holds a decision for each part the agent compared. `status`, `detail` and
+  // `candidate` are read only of a record with no `parts`, saved before Prose processed every draft: the
+  // one word that summed it up, what was noted against a part, and a rewrite Prose returned. See `standing`.
+  polish?: {
+    at?: string;
+    status?: string;
+    detail?: string;
+    candidate?: Partial<Record<Part, string>>;
+    email?: string;
+    linkedin?: string;
+    parts?: Partial<Record<Part, { result?: string }>>;
+    review?: Partial<Record<Part, unknown>>;
+  };
 };
-// `status` is open, drafted, no_draft, failed or cancelled.
-export type SavedRequest = { id: string; at: string; person?: string; status: string; reply?: string; error?: string };
+type Part = 'email' | 'linkedin';
+// `status` is open, drafted, no_draft, failed or cancelled. `drafts` are the versions its turn saved or
+// brought through Prose.
+export type SavedRequest = { id: string; at: string; person?: string; status: string; drafts?: string[]; reply?: string; error?: string };
 export type OutreachDoc = { drafts?: SavedDraft[]; requests?: SavedRequest[] };
 // Null when nothing is saved. Text that is not the document throws, like a store that cannot be read.
 export function parseOutreach(text: string | null): OutreachDoc | null {
@@ -46,9 +63,11 @@ export function parseOutreach(text: string | null): OutreachDoc | null {
 
 // ---------------------------------------------------------------- What the popup shows
 export type ShownDraft = { id: string; at: string; subject: string; body: string; linkedin: string; to: { email?: string; linkedin?: string; linkedinHref?: string }; findings: string[] };
-// `writing` is a request still being answered. `last` is the latest request when it ended with no new
-// version: declined is the agent's own reason for not drafting. `fresh` is an account nobody has asked a
-// draft of for this person, which is the only time the popup asks without being told to.
+// `writing` is a request still being answered, or a version whose rewrite the agent is still checking.
+// `last` is why there is no new copy: how the latest request ended when it saved no version, where
+// declined is the agent's own reason for not drafting, or that the latest version has not been through
+// Prose and its review. `fresh` is an account nobody has asked a draft of for this person, which is the
+// only time the popup asks without being told to.
 export type DraftView = { draft?: ShownDraft; writing: boolean; fresh: boolean; last?: { status: 'declined' | 'failed' | 'stopped'; reason: string } };
 
 // The agent reads a request still open after this long as one whose turn never reported its end
@@ -62,15 +81,69 @@ const profile = (url: unknown) => {
   return /^https:\/\/([a-z0-9-]+\.)?linkedin\.com\//i.test(href) ? { linkedin: href.replace(/^https:\/\/(www\.)?/i, '').replace(/[?#].*$/, '').replace(/\/$/, ''), linkedinHref: href } : {};
 };
 
+// Where a saved version stands with Prose and the agent's review. The agent writes a draft, asks Prose to
+// reword it as it saves the version, and compares the rewrite with the draft and its evidence before a rep
+// is shown anything. This is the same reading the agent makes of the record (processingOf in
+// apps/agent/lib/outreach.ts), held here because the page reads the document itself.
+//   ready    it has come through: Prose answered for every part, and every rewrite was reviewed
+//   waiting  a rewrite has not been reviewed
+//   failed   Prose was asked about a part and did not answer
+//   skipped  Prose was not asked about a part
+// Only a version that is `ready` has copy. An answer this side does not know is read as not processed.
+//
+// A version with no `parts` was saved before Prose processed every draft. It is under the same rule, and
+// is not ready for having been shown then: one with no record of Prose at all, or with only a status, is
+// `skipped`, and a rewrite nobody reviewed is `waiting`. It is `ready` only where its own record shows
+// the review of every part (settledThen). The agent reads such a record the same way, and nothing is
+// migrated for it: the saved version is as it was.
+export type DraftStanding = 'ready' | 'waiting' | 'failed' | 'skipped';
+const PARTS = ['email', 'linkedin'] as const;
+type SavedPolish = NonNullable<SavedDraft['polish']>;
+// Whether a record with no `parts` shows for itself that one part came through Prose and the review. The
+// agent's decision on that part's rewrite is on the record. Or the same record holds a decision on the
+// other part, Prose returned no rewrite for this one, and nothing is noted against it: a `detail` names no
+// part, so a record with one settles nothing it holds no decision on. A status alone is never enough.
+const settledThen = (polish: SavedPolish, part: Part) =>
+  Boolean(polish.review?.[part]) || (!polish.candidate?.[part] && !polish.detail && (polish.status === 'accepted' || polish.status === 'declined') && PARTS.some((other) => Boolean(polish.review?.[other])));
+export function standing(draft: SavedDraft): DraftStanding {
+  const polish = draft.polish;
+  const parts = polish?.parts;
+  if (!parts || typeof parts !== 'object') {
+    if (!polish || typeof polish !== 'object') return 'skipped';
+    if (polish.status === 'candidate' && PARTS.some((part) => Boolean(polish.candidate?.[part]) && !polish.review?.[part])) return 'waiting';
+    return PARTS.every((part) => settledThen(polish, part)) ? 'ready' : 'skipped';
+  }
+  const results = PARTS.map((part) => parts[part]?.result);
+  if (PARTS.some((part) => parts[part]?.result === 'candidate' && !polish?.review?.[part])) return 'waiting';
+  if (results.some((result) => !['candidate', 'unchanged', 'refused', 'skipped'].includes(result ?? ''))) return 'failed';
+  return results.includes('skipped') ? 'skipped' : 'ready';
+}
+// What the popup says of a latest version that has no copy. The draft's own text is not part of it.
+const HELD: Record<Exclude<DraftStanding, 'ready'>, string> = {
+  waiting: 'The draft was written, but its check did not finish.',
+  failed: 'The draft was written, but Prose did not answer, so it is not ready to use.',
+  skipped: 'The draft was written, but it has not been through Prose, so it is not ready to use.',
+};
+// A rewrite is reviewed in the turn that saved it, within moments. For this long after Prose answered, a
+// version still waiting is read as one being checked now, as it is when the draft was asked for somewhere
+// that records no request, such as a Slack thread.
+export const CHECK_MS = 3 * 60_000;
+
 // The latest version saved for the person is the copy, with a reviewed rewrite in place of a part it was
-// accepted for. It is shown only while every finding it cites is still on the page: a finding that a
-// refresh dropped, or one that has since been withheld, is not something a rep is handed a message about.
-// `onPage` says whether the page holds a finding.
+// accepted for. It is shown only once it has been through Prose and the agent's review (standing), and
+// only while every finding it cites is still on the page: a finding that a refresh dropped, or one that
+// has since been withheld, is not something a rep is handed a message about. `onPage` says whether the
+// page holds a finding.
+//
+// The latest version is the copy or nothing is. One that has not come through shows none of its text,
+// neither the rewrite nor the draft as written, and no earlier version comes back in its place: the popup
+// waits while it is being checked, and otherwise says why it is not ready and offers to try again.
 export function draftView(doc: OutreachDoc | null, person: string, onPage: (finding: string) => boolean, nowMs = Date.now()): DraftView {
   const mine = (doc?.drafts ?? []).filter((draft) => draft?.person === person);
   const latest = [...mine].sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
+  const held = latest ? standing(latest) : 'ready';
   const cited = (latest?.findings ?? []).filter((id) => typeof id === 'string');
-  const copy = latest ? { subject: said(latest.email?.subject), body: said(latest.polish?.email) || said(latest.email?.body), linkedin: said(latest.polish?.linkedin) || said(latest.linkedin) } : null;
+  const copy = latest && held === 'ready' ? { subject: said(latest.email?.subject), body: said(latest.polish?.email) || said(latest.email?.body), linkedin: said(latest.polish?.linkedin) || said(latest.linkedin) } : null;
   const stands = Boolean(copy?.subject && copy.body && copy.linkedin && cited.length && cited.every(onPage));
   const draft: ShownDraft | undefined =
     latest && copy && stands ? { id: latest.id, at: latest.at, ...copy, to: { ...(said(latest.to?.email) ? { email: said(latest.to?.email) } : {}), ...profile(latest.to?.linkedinUrl) }, findings: cited } : undefined;
@@ -78,10 +151,15 @@ export function draftView(doc: OutreachDoc | null, person: string, onPage: (find
   // A request bears on this person when it named them or named nobody.
   const asked = (doc?.requests ?? []).filter((request) => request && (!request.person || request.person === person));
   const stale = (request: SavedRequest) => request.status === 'open' && nowMs - Date.parse(request.at) > OPEN_MS;
-  const writing = asked.some((request) => request.status === 'open' && !stale(request));
-  // Requests are kept in the order they were made. A version saved since the latest one stands in its place.
+  // A rewrite still waiting is being checked while the turn that saved it has not ended and Prose
+  // answered moments ago. Once a request that lists the version has ended, its turn is over.
+  const over = Boolean(latest && asked.some((request) => request.status !== 'open' && Array.isArray(request.drafts) && request.drafts.includes(latest.id)));
+  const checking = Boolean(latest && held === 'waiting' && !over && nowMs - Date.parse(latest.polish?.at ?? latest.at) < CHECK_MS);
+  const writing = asked.some((request) => request.status === 'open' && !stale(request)) || checking;
+  // Requests are kept in the order they were made. A version saved since the latest one stands in its
+  // place: as the copy, or as the reason there is none.
   const ended = asked.at(-1);
-  const superseded = Boolean(draft && ended && draft.at >= ended.at);
+  const superseded = Boolean(latest && ended && latest.at >= ended.at && (draft || held !== 'ready'));
   let last: DraftView['last'];
   if (ended && !superseded && !writing) {
     if (ended.status === 'no_draft') last = { status: 'declined', reason: plain(ended.reply, 1200) || 'No draft was written.' };
@@ -89,6 +167,8 @@ export function draftView(doc: OutreachDoc | null, person: string, onPage: (find
     else if (stale(ended)) last = { status: 'failed', reason: 'The draft did not finish.' };
     else if (ended.status === 'failed') last = { status: 'failed', reason: plain(ended.error, 400) || 'The draft could not be written.' };
   }
+  // A latest version that has not come through is why there is no copy, unless a later request says more.
+  if (!last && !writing && held !== 'ready') last = { status: 'failed', reason: HELD[held] };
   return { ...(draft ? { draft } : {}), writing, fresh: !mine.length && !asked.length, ...(last ? { last } : {}) };
 }
 

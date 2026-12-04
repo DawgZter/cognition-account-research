@@ -11,13 +11,17 @@ const store = mkdtempSync(join(tmpdir(), 'outreach-test-'));
 process.env.ACCOUNT_STORE_DIR = store;
 for (const name of ['GTM_HOSTED_SNAPSHOT', 'ACCOUNT_STORE', 'VERCEL', 'NEXT_PUBLIC_LOGO_CLIENT_ID']) delete process.env[name];
 const outreach = await import('./outreach.ts');
-const { draftView, OPEN_MS } = outreach;
+const { draftView, standing, OPEN_MS, CHECK_MS } = outreach;
 
 // ---------------------------------------------------------------- The saved document
 // In the shape the agent saves (apps/agent/lib/outreach.ts).
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
 const MINUTE = 60_000;
+// A version as it is saved today, with Prose's answer for each part: here it returned both as written, so
+// the version has come through and the draft as written is the copy. A test that is about another answer,
+// or about a version with no such record, gives its own `polish`.
+const THROUGH = { provider: 'Prose', status: 'kept', at: ago(60 * MINUTE), asks: 1, parts: { email: { result: 'unchanged' }, linkedin: { result: 'unchanged' } } };
 const saved = (person: string, version: number, over: object = {}) => ({
   id: `${person}-v${version}`,
   person,
@@ -28,6 +32,7 @@ const saved = (person: string, version: number, over: object = {}) => ({
   linkedin: `Hi Mae, version ${version} of the note.`,
   findings: ['java-8'],
   feedback: [],
+  polish: THROUGH,
   ...over,
 });
 const request = (id: number, status: string, over: object = {}) => ({ id: 'request-' + id, at: ago(30 * MINUTE), kind: 'draft', person: 'mae', status, drafts: [], ...over });
@@ -56,8 +61,9 @@ test('the latest version saved for the person is the copy, with a reviewed rewri
   assert.equal(view(doc, 'annie').draft?.id, 'annie-v5');
   assert.deepEqual(view(doc, 'dorothy'), { writing: false, fresh: true });
 
-  // A rewrite the agent reviewed and kept is the copy for that part. A candidate still waiting is not.
-  const polished = view({ drafts: [saved('mae', 1, { polish: { status: 'accepted', email: 'Hi Mae,\n\nThe reviewed body.', candidate: { linkedin: 'A candidate note.' } } })] }).draft!;
+  // A rewrite the agent reviewed and kept is the copy for that part. One it declined is not.
+  const settled = { status: 'accepted', parts: { email: { result: 'candidate' }, linkedin: { result: 'candidate' } }, candidate: { email: 'Hi Mae,\n\nThe reviewed body.', linkedin: 'A candidate note.' }, email: 'Hi Mae,\n\nThe reviewed body.', review: { email: { decision: 'accept' }, linkedin: { decision: 'decline' } } };
+  const polished = view({ drafts: [saved('mae', 1, { polish: settled })] }).draft!;
   assert.deepEqual([polished.body, polished.linkedin], ['Hi Mae,\n\nThe reviewed body.', 'Hi Mae, version 1 of the note.']);
 
   // No address is made up, and only a LinkedIn profile is ever a link.
@@ -72,6 +78,80 @@ test('a draft is shown only while the page still holds every finding it cites', 
   // The latest version is the copy or nothing is: an earlier one does not come back in its place.
   assert.equal(view({ drafts: [saved('mae', 1, { findings: [] })] }).draft, undefined);
   assert.equal(view({ drafts: [saved('mae', 1, { linkedin: ' ' })] }).draft, undefined);
+});
+
+test('a version is shown only once Prose has answered for it and the agent has reviewed what Prose returned', () => {
+  // How Prose answered for each part, as the agent records it with the version it saves.
+  const parts = (email?: string, linkedin?: string) => ({ ...(email ? { email: { result: email } } : {}), ...(linkedin ? { linkedin: { result: linkedin } } : {}) });
+  const second = (polish: object, over: object = {}) => saved('mae', 2, { polish: { provider: 'Prose', at: ago(60 * MINUTE), ...polish }, ...over });
+  const WRITTEN = 'Hi Mae,\n\nVersion 2 of the body.';
+  const REWRITE = 'Hi Mae,\n\nA rewrite of the body.';
+  const reads = (polish: object) => standing(second(polish) as any);
+
+  // Prose answered and left nothing to review, or the agent settled every rewrite: that version is the copy.
+  assert.equal(reads({ status: 'kept', parts: parts('unchanged', 'refused') }), 'ready');
+  const kept = view({ drafts: [saved('mae', 1), second({ status: 'kept', parts: parts('unchanged', 'refused') })] });
+  assert.deepEqual([kept.draft?.id, kept.draft?.body, kept.writing, kept.last], ['mae-v2', WRITTEN, false, undefined]);
+  const settled = { status: 'accepted', parts: parts('candidate', 'candidate'), candidate: { email: REWRITE, linkedin: 'A rewrite of the note.' }, email: REWRITE, review: { email: { decision: 'accept' }, linkedin: { decision: 'decline' } } };
+  const reviewed = view({ drafts: [second(settled)] }).draft!;
+  assert.deepEqual([reads(settled), reviewed.body, reviewed.linkedin], ['ready', REWRITE, 'Hi Mae, version 2 of the note.']);
+
+  // Prose did not answer, or was never asked. That is not a review: none of the version is shown, as
+  // written or as rewritten, and no earlier version comes back in its place. The popup says why, and its
+  // “Try again” has the agent ask Prose again.
+  const failed = view({ drafts: [saved('mae', 1), second({ status: 'unavailable', parts: parts('failed', 'failed'), detail: 'Prose answered 500.' })], requests: [request(1, 'drafted', { drafts: ['mae-v2'] })] });
+  assert.deepEqual(failed, { writing: false, fresh: false, last: { status: 'failed', reason: 'The draft was written, but Prose did not answer, so it is not ready to use.' } });
+  const skipped = view({ drafts: [second({ status: 'unavailable', parts: parts('skipped', 'skipped'), detail: 'Prose is not set up: PROSE_API_KEY is not set.' })] });
+  assert.deepEqual(skipped, { writing: false, fresh: false, last: { status: 'failed', reason: 'The draft was written, but it has not been through Prose, so it is not ready to use.' } });
+  // A review of one part does not stand in for the part Prose never processed, whatever the status says.
+  const partly = { status: 'accepted', parts: parts('candidate', 'failed'), candidate: { email: REWRITE }, email: REWRITE, review: { email: { decision: 'accept' } } };
+  assert.deepEqual([reads(partly), view({ drafts: [second(partly)] }).draft], ['failed', undefined]);
+  // A part with no answer on record, and an answer this side does not know, are read as not processed.
+  for (const unknown of [parts('unchanged'), {}, parts('unchanged', 'polished')]) assert.equal(reads({ status: 'kept', parts: unknown }), 'failed', JSON.stringify(unknown));
+  assert.equal(reads({ status: 'unavailable', parts: parts('unchanged', 'skipped') }), 'skipped');
+
+  // A rewrite the agent has not reviewed is never shown, and neither is the draft it was made from.
+  const waiting = (at: string) => second({ status: 'candidate', at, parts: parts('candidate', 'unchanged'), candidate: { email: REWRITE } });
+  assert.equal(reads({ status: 'candidate', parts: parts('candidate', 'unchanged'), candidate: { email: REWRITE } }), 'waiting');
+  // Moments after Prose answered, the turn that saved it is still checking it: the popup waits, also
+  // when the draft was asked for where no request is recorded, such as a Slack thread.
+  assert.deepEqual(view({ drafts: [waiting(ago(MINUTE))] }), { writing: true, fresh: false });
+  assert.deepEqual(view({ drafts: [waiting(ago(CHECK_MS - 1000))] }), { writing: true, fresh: false });
+  assert.deepEqual(view({ drafts: [waiting(ago(MINUTE))], requests: [request(1, 'open', { at: ago(2 * MINUTE) })] }), { writing: true, fresh: false });
+  // Once that turn has ended, or the moment has passed, the check did not finish.
+  const unfinished = { writing: false, fresh: false, last: { status: 'failed', reason: 'The draft was written, but its check did not finish.' } };
+  assert.deepEqual(view({ drafts: [waiting(ago(CHECK_MS + 1000))] }), unfinished);
+  assert.deepEqual(view({ drafts: [waiting(ago(MINUTE))], requests: [request(1, 'drafted', { at: ago(2 * MINUTE), drafts: ['mae-v2'] })] }), unfinished);
+  for (const shown of [failed, skipped, unfinished, view({ drafts: [waiting(ago(MINUTE))] })]) assert.doesNotMatch(JSON.stringify(shown), /Version 2|rewrite/);
+
+  // A request made after such a version says more than the version does: the agent's own reason.
+  const told = view({ drafts: [second({ status: 'unavailable', parts: parts('skipped', 'skipped') })], requests: [request(1, 'no_draft', { reply: 'No draft was saved. Drafting needs Prose set up on this server.' })] });
+  assert.deepEqual(told.last, { status: 'declined', reason: 'No draft was saved. Drafting needs Prose set up on this server.' });
+  // One made before it does not: the version is the news.
+  const newer = view({ drafts: [second({ status: 'unavailable', parts: parts('failed', 'failed') }, { at: ago(10 * MINUTE) })], requests: [request(1, 'failed', { error: 'Earlier.' })] });
+  assert.deepEqual(newer.last, { status: 'failed', reason: 'The draft was written, but Prose did not answer, so it is not ready to use.' });
+  // And while a new one is being written, neither is.
+  assert.deepEqual(view({ drafts: [second({ status: 'unavailable', parts: parts('failed', 'failed') })], requests: [request(1, 'open', { at: ago(MINUTE) })] }), { writing: true, fresh: false });
+
+  // A version saved before Prose processed every draft has no `parts`, and is under the same rule. One
+  // with no record of Prose at all, as a version written before any of this holds none, or with a status
+  // alone, has not been through Prose: none of it is shown, though it was shown then, and no earlier
+  // version comes back in its place. Neither does a review of one part settle a part with something
+  // noted against it.
+  const notThrough = { writing: false, fresh: false, last: { status: 'failed', reason: 'The draft was written, but it has not been through Prose, so it is not ready to use.' } };
+  const reviewedThen = { status: 'accepted', candidate: { email: REWRITE }, email: REWRITE, review: { email: { decision: 'accept' } } };
+  for (const earlier of [undefined, { status: 'unavailable', detail: 'Prose is not set up: PROSE_API_KEY is not set.' }, { status: 'kept' }, { status: 'accepted', email: REWRITE }, { ...reviewedThen, detail: 'Prose answered 500.' }]) {
+    const original = saved('mae', 2, { polish: earlier });
+    assert.deepEqual([standing(original as any), view({ drafts: [saved('mae', 1), original] })], ['skipped', notThrough], JSON.stringify(earlier));
+  }
+  // A rewrite nobody reviewed waits as it would today, and here its turn is long over.
+  assert.deepEqual(view({ drafts: [saved('mae', 2, { polish: { status: 'candidate', candidate: { email: REWRITE } } })] }), unfinished);
+  // What such a record shows for each part is honoured: the agent's decision on a rewrite, and beside it
+  // a part Prose returned no rewrite for, with nothing noted against it.
+  const honoured = view({ drafts: [saved('mae', 2, { polish: reviewedThen })] });
+  assert.deepEqual([honoured.draft?.id, honoured.draft?.body, honoured.draft?.linkedin, honoured.last], ['mae-v2', REWRITE, 'Hi Mae, version 2 of the note.', undefined]);
+  const declinedThen = { status: 'declined', candidate: { email: REWRITE, linkedin: 'A rewrite of the note.' }, review: { email: { decision: 'decline' }, linkedin: { decision: 'decline' } } };
+  assert.deepEqual([standing(saved('mae', 2, { polish: declinedThen }) as any), view({ drafts: [saved('mae', 2, { polish: declinedThen })] }).draft?.body], ['ready', WRITTEN]);
 });
 
 test('a request says whether a draft is being written, and how it ended when it saved none', () => {
@@ -248,6 +328,36 @@ test('a draft is asked of the agent for the recommended person, one at a time, a
   const [status, body] = await read(post('northwind.example', agent(null).ask));
   assert.equal(status, 502);
   assert.match(body.error, /research agent is not answering/);
+});
+
+test('the popup is handed none of a version that has not been through Prose and its review, and can ask again', async () => {
+  // Version 2 was saved and Prose did not answer for it. Version 1 came before it.
+  const unanswered = { provider: 'Prose', status: 'unavailable', at: ago(60 * MINUTE), parts: { email: { result: 'failed' }, linkedin: { result: 'failed' } } };
+  put(store, 'northwind.example', { drafts: [saved('mae', 1), saved('mae', 2, { polish: unanswered })], requests: [request(1, 'drafted', { drafts: ['mae-v1', 'mae-v2'] })] });
+  const [status, body] = await read(get('northwind.example', 'mae'));
+  // Why there is no copy, and nothing of either version.
+  assert.deepEqual([status, body], [200, { person: 'mae', writing: false, fresh: false, last: { status: 'failed', reason: 'The draft was written, but Prose did not answer, so it is not ready to use.' } }]);
+  assert.doesNotMatch(JSON.stringify(body), /Version \d|Hi Mae/);
+  // “Try again” asks the agent as any request for a draft does. The agent decides how: it asks Prose again.
+  const admits = agent({ status: 202, body: { ok: true, request: 'request-2' } });
+  assert.deepEqual(await read(post('northwind.example', admits.ask)), [202, { ok: true, request: 'request-2' }]);
+  assert.deepEqual(admits.calls.map((call) => call.init.body), [{ domain: 'northwind.example', person: 'mae' }]);
+
+  // A rewrite the agent is still checking: the popup waits, is handed neither text, and a press joins.
+  const checking = { provider: 'Prose', status: 'candidate', at: ago(MINUTE), parts: { email: { result: 'candidate' }, linkedin: { result: 'unchanged' } }, candidate: { email: 'Hi Mae,\n\nAn unreviewed rewrite.' } };
+  put(store, 'northwind.example', { drafts: [saved('mae', 2, { polish: checking })] });
+  const waiting = await read(get('northwind.example', 'mae'));
+  assert.deepEqual(waiting, [200, { person: 'mae', writing: true, fresh: false }]);
+  const joins = agent({ status: 202, body: { ok: true, request: 'request-3' } });
+  assert.deepEqual(await read(post('northwind.example', joins.ask)), [200, { ok: true, joined: true }]);
+  assert.equal(joins.calls.length, 0);
+
+  // Reviewed, the copy is the rewrite the agent accepted, and the popup has it.
+  const reviewed = { ...checking, status: 'accepted', email: 'Hi Mae,\n\nThe reviewed body.', review: { at: ago(MINUTE), email: { decision: 'accept', reason: 'Same statements.' } } };
+  put(store, 'northwind.example', { drafts: [saved('mae', 2, { polish: reviewed })] });
+  const shown = (await read(get('northwind.example', 'mae')))[1];
+  assert.deepEqual([shown.draft.id, shown.draft.body, shown.draft.linkedin, shown.writing, shown.last], ['mae-v2', 'Hi Mae,\n\nThe reviewed body.', 'Hi Mae, version 2 of the note.', false, undefined]);
+  assert.doesNotMatch(JSON.stringify(shown), /unreviewed/);
 });
 
 test('a read-only copy shows a draft saved with it and starts none', async () => {
