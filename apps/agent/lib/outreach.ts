@@ -33,8 +33,8 @@
 //
 // Nothing here sends a message, and nothing here writes to the account record. Drafts and notes are their
 // own documents beside the accounts: outreach/<domain>.json, which also holds the requests, and
-// outreach/feedback.json. The account page reads the first only for its “Draft outreach” popup
-// (apps/web/lib/outreach.ts), and writes neither.
+// outreach/feedback.json. The web draft dialog reads the first. Slack delivery reads the saved draft
+// when a rep opens their private review in lib/outreach-delivery.ts.
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -753,6 +753,22 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
     linkedin: copy.linkedin,
     note: polish.status === 'accepted' ? 'This is the copy to show the rep. The draft as you wrote it is kept beside it.' : 'The draft stands as you wrote it.',
   };
+}
+
+// ---------------------------------------------------------------- The draft a rep may send
+// The latest version saved for a person, or for whoever the account's most recent draft is to, with the
+// copy a rep is shown and the contact as the account record holds them today. This is all that sending
+// reads of a draft (lib/outreach-delivery.ts): the text is the saved copy and the recipient is the
+// record's, so neither can come from a model. It reads the records and changes nothing.
+export async function latestDraft(domain: string, personKey?: string) {
+  const account = await readAccount(domain);
+  if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
+  const drafts = await draftsOf(domain);
+  const draft = latestFor(drafts, personKey ?? drafts.at(-1)?.person ?? '');
+  if (!draft) return { ready: false as const, note: personKey ? `No draft is saved for “${personKey}” at ${domain}. Ask for one first.` : `No draft is saved for ${domain}. Ask for one first.` };
+  const person = account.people[draft.person];
+  if (!person?.publishedAt) return { ready: false as const, note: `${draft.to.name} is no longer a published person at ${domain}, so the draft to them is not sent.` };
+  return { ready: true as const, draft, copy: copyOfDraft(draft), to: contactOf(person, domain) };
 }
 
 // ---------------------------------------------------------------- Readback

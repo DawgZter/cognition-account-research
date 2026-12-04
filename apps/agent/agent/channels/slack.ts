@@ -25,6 +25,13 @@
 // between people, and anything unclear, ends with no_reply and leaves nothing in the thread. Research
 // still starts only from the card's button.
 //
+// A draft the agent gave in a thread can go out from there, and only one way (lib/slack-outreach.ts). The
+// agent can have the rep who asked shown a private review of the saved copy. That rep's own press on the
+// review is a signed click, which arrives here and not at the agent, and it is what saves the draft to
+// their Gmail, sends the email or the reply from their mailbox, or sends the invite or the message from
+// their LinkedIn. No message, mentioned or not, sends anything. A message that only asks to connect Gmail
+// or LinkedIn is answered here too, with no model: the rep is shown how their own account stands.
+//
 // All of it happens only in the conversations SLACK_ALLOWED_CHANNELS names (lib/slack-account.ts). A
 // mention, a direct message, a reply and a click each pass the same check before anything else is read,
 // and one that fails it gets no card, no turn and no reply.
@@ -38,6 +45,7 @@ import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, 
 import { UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard } from '../../lib/slack-ambient.ts';
 import { mockPort, slackApiBase } from '../../lib/slack-api.ts';
 import { startFollower } from '../../lib/slack-follow-start.ts';
+import { connectAsk, isOutreachAction, outreachClick, showConnection, turnActor } from '../../lib/slack-outreach.ts';
 import { ACTION, accountUrl } from '../../lib/slack-report.ts';
 import research from './research.ts';
 
@@ -77,6 +85,7 @@ const inThread = (domain: string) =>
     'Say which part of your answer is the saved record and which is a quick search, and never state a search result as a finding. If neither holds the answer, say that.',
     'This message opens no research run, so the research and enrichment tools will refuse, and a search saves nothing to the account. If the rep asks for research or a refresh, tell them to press “Refresh” on the card.',
     `If the rep asks for an email, a LinkedIn note or drafts, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe, and give the drafts in your reply in this thread. Nothing is sent to anyone outside it: the rep reviews and sends.`,
+    `If the rep asks for a saved email or LinkedIn note to be sent, sent as a reply, or saved to their Gmail drafts, call review_outreach for ${domain}. It sends nothing: it shows that rep alone the exact saved copy with the controls to send it from their own account, and only their own press there sends. If they ask to connect or check their Gmail or LinkedIn, call connect_account. Never say that anything was sent, and never write an address or a sign-in link yourself.`,
     'Another company needs its own thread: the rep mentions you with that domain in the channel.',
     'Answer in a few short sentences of plain text, with no headings and no tables.',
   ].join(' ');
@@ -98,6 +107,15 @@ async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): 
   if (!answersIn(message.channelId, ctx.edit ? 'message edit' : 'message')) return null;
   const auth = defaultSlackAuth(message, ctx);
   const userId = message.author?.userId;
+  // A message that asks for a connection and for nothing else. The rep is shown how their own Gmail or
+  // LinkedIn stands, with a sign-in link where one is needed, and nobody else sees it. No model runs.
+  const wanted = ctx.edit ? null : connectAsk(message.text);
+  const actor = wanted ? turnActor(auth) : null;
+  if (wanted && actor) {
+    const threadTs = message.threadTs && message.threadTs !== message.ts ? message.threadTs : undefined;
+    await showConnection(client(ctx), { channelId: message.channelId, threadTs, userId: actor.userId }, actor, wanted.service, wanted.again).catch((error) => console.error('The connection could not be shown: ' + said(error)));
+    return null;
+  }
   const account = await threadAccount(message.channelId, message.threadTs);
   if (account) {
     // The message that opened the card, delivered again or edited, is not a question about the account.
@@ -169,6 +187,13 @@ const slack = slackChannel({
   // Every other message a person writes. Eve never hands this hook a message that mentions the app.
   onMessage: reply,
   async onInteraction(action, ctx) {
+    // A press on a rep's private outreach review. It is the only thing that sends, and it is held to the
+    // same conversations, then to the rep the review was made for (lib/slack-outreach.ts).
+    if (isOutreachAction(action.actionId)) {
+      if (!answersIn(ctx.slack.channelId, 'click')) return;
+      const click = { actionId: action.actionId, value: action.value, userId: action.user.id, teamId: ctx.slack.teamId, channelId: ctx.slack.channelId, threadTs: ctx.slack.threadTs || undefined, messageTs: action.messageTs, triggerId: action.triggerId, responseUrl: action.responseUrl };
+      return void (await outreachClick(client(ctx), click).catch((error) => console.error('An outreach press failed: ' + said(error))));
+    }
     // "Open account" is a link. Slack still reports the click, and there is nothing to do with it.
     if (action.actionId !== ACTION.research && action.actionId !== ACTION.dismiss) return;
     if (!answersIn(ctx.slack.channelId, 'click')) return;

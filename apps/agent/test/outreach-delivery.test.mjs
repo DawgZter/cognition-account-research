@@ -1,0 +1,741 @@
+// A saved draft on its way out, against stand-ins: the store is a temporary folder, Gmail and LinkedIn are
+// objects that note what they were asked to write, and Slack is a recorder. Nothing here reaches Slack, a
+// provider or a model, and nothing is sent to anyone.
+//
+// What is held: a review is made from the saved records and shown to one rep; only that rep's own press
+// acts on it; one press writes at most once, however often it is delivered and whichever review it came
+// from; a review that no longer shows what would go is closed instead of sent; and what the rep is told
+// is what is known.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const agentDir = fileURLToPath(new URL('../agent/', import.meta.url));
+const libDir = fileURLToPath(new URL('../lib/', import.meta.url));
+for (const name of ['VERCEL', 'ACCOUNT_STORE', 'ACCOUNT_STORE_PREFIX', 'RESEARCH_MODEL', 'LAB_MOCK_PORT', 'SLACK_BOT_TOKEN', 'SLACK_ALLOWED_CHANNELS', 'GMAIL_CONNECTOR', 'GMAIL_SEND_ENABLED', 'LINKEDIN_SEND_ENABLED', 'LINKEDIN_ACCOUNTS', 'UNIPILE_API_KEY', 'OUTREACH_SENDER_DOMAINS', 'OUTREACH_SANDBOX_EMAIL', 'OUTREACH_SANDBOX_LINKEDIN']) delete process.env[name];
+Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 'outreach-delivery-test-')), 'accounts') });
+
+const store = await import('../lib/store.ts');
+const research = await import('../lib/research.ts');
+const outreach = await import('../lib/outreach.ts');
+const { knowledgeFrom } = await import('../lib/outreach-tools.ts');
+const { OFFER_TTL_MS, WORKING_MS, actOnOffer, asRead, prepareOffer, readOffer } = await import('../lib/outreach-delivery.ts');
+const { OUTREACH_ACTION, connectAsk, connectFromTurn, isOutreachAction, offerCard, outreachClick, privately, reviewFromTurn, showConnection, stateCard, turnActor } = await import('../lib/slack-outreach.ts');
+const { openAccount } = await import('../lib/slack-account.ts');
+
+// ---------------------------------------------------------------- Stand-in records
+const skill = (name) => readFileSync(join(agentDir, 'skills', name, 'SKILL.md'), 'utf8');
+const knowledge = knowledgeFrom({ 'cognition-messaging': skill('cognition-messaging'), 'cognition-proof': skill('cognition-proof'), 'cognition-products': skill('cognition-products') });
+const at = '2026-12-01T00:00:00.000Z';
+const person = (key, name, title, over = {}) => ({ key, name, firstName: name.split(' ')[0], lastName: name.split(' ').slice(1).join(' '), title, source: 'test', foundBy: [], evidence: { role: [], company: [], identity: [] }, observedAt: at, publishedAt: at, email: { status: 'skipped' }, phone: { status: 'skipped' }, ...over });
+const JAVA = 'platform-is-retiring-its-java-8-services-by-june-30';
+const finding = {
+  id: JAVA,
+  title: 'Platform is retiring its Java 8 services by June 30',
+  summary: 'The engineering blog gives every Java 8 service a retirement date, with 214 libraries left to move.',
+  kind: 'Deadline',
+  strength: 'strong',
+  date: '2026-06-30',
+  people: [],
+  team: 'Platform',
+  sources: [{ url: 'https://example.com/engineering/retiring-java-8', canonical: 'example.com/engineering/retiring-java-8', publisher: 'example.com', date: '2026-03-02', passage: 'We are retiring every Java 8 service by June 30. There are 214 libraries left to move.', relation: 'company_engineering', supports: 'The platform team is retiring its Java 8 services.', readAt: at }],
+  recordedAt: at,
+  confirmedAt: at,
+  runId: 'run',
+};
+// A researched account: Ada with a work address at the account's own domain and a LinkedIn profile, and
+// Grace with neither.
+async function researched(domain) {
+  await research.admitRun(domain, (kind) => store.newRun(kind, 'agent', 'test model'), 900_000);
+  await store.updateAccount(domain, (account) => {
+    account.identity = { status: 'resolved', source: 'test', name: 'Example Systems', industry: 'Software', headcount: 1200 };
+    account.people = {
+      'ada-lovelace': person('ada-lovelace', 'Ada Lovelace', 'VP Engineering', { email: { status: 'found', value: 'ada@' + domain }, linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' }),
+      'grace-hopper': person('grace-hopper', 'Grace Hopper', 'Head of Platform'),
+    };
+    account.signals = { status: 'available', runId: account.run.id, startedAt: account.run.startedAt, findings: [structuredClone(finding)], tools: [], orgs: [] };
+  });
+  await research.settleRun(domain, 'completed');
+}
+const BODY = [
+  'Ada, your engineering blog says every Java 8 service retires by June 30, with 214 libraries left to move.',
+  'Itaú used Devin to move 59 .NET services to Java 6x faster. Cognition pairs Devin with forward-deployed engineers who own the rollout.',
+  'Worth 20 minutes to see whether the last libraries fit the same pattern?',
+].join('\n\n');
+const NOTE = 'Ada, your post on retiring every Java 8 service by June 30 stood out. Itaú used Devin to move 59 .NET services to Java 6x faster. Would value connecting.';
+const SUBJECT = 'Java 8 retirement by June 30';
+const save = (domain, over = {}) => outreach.saveDraft(domain, { person: 'ada-lovelace', email: { subject: SUBJECT, body: BODY }, linkedin: NOTE, findings: [JAVA], proof: { quote: 'Itaú: 6x faster .NET→Java (59 services)' }, ...over }, { knowledge });
+// An account with one saved draft to Ada.
+async function drafted(domain) {
+  await researched(domain);
+  return save(domain);
+}
+
+// ---------------------------------------------------------------- Stand-in providers
+const REP = { teamId: 'T0EXAMPLE', userId: 'U0REP00001' };
+const PLACE = { channelId: 'C0PILOT001', threadTs: '1765250000.000100' };
+const MAILBOX = 'rep@cognition.example';
+const settings = (over = {}) => ({ gmailConnector: 'accounts.google.com/test', senderDomains: [], sendEmail: true, sendLinkedin: true, linkedin: new Map(), sandbox: {}, ...over });
+// The rep's own mailbox. `write` answers each write, and `thread` is the conversation it holds with the person.
+function gmail({ address = MAILBOX, thread = null, signature = '', write = () => ({ ok: true, id: 'gmail-1' }) } = {}) {
+  const calls = [];
+  const box = { thread, address, connected: true };
+  const client = {
+    latestThread: async (to) => (calls.push(['latestThread', to]), box.thread),
+    signature: async () => signature,
+    send: async (mime, threadId) => (calls.push(['send', mime, threadId]), write('send')),
+    saveDraft: async (mime, threadId) => (calls.push(['saveDraft', mime, threadId]), write('save')),
+  };
+  const asked = [];
+  return { box, calls, asked, writes: () => calls.filter(([name]) => name === 'send' || name === 'saveDraft'), mailbox: async (actor, options) => (asked.push([actor, options]), box.connected ? { ok: true, address: box.address, client } : { ok: false, reason: 'not_connected' }) };
+}
+// The rep's own LinkedIn account.
+function linkedin({ name = 'Rep Example', accountId = 'acc_rep00001', write = () => ({ ok: true, id: 'li-1' }) } = {}) {
+  const calls = [];
+  const seat = { name, accountId };
+  const client = { invite: async (...args) => (calls.push(['invite', ...args]), write('invite')), message: async (...args) => (calls.push(['message', ...args]), write('message')) };
+  return { calls, seat, seatOf: async () => ({ ok: true, accountId: seat.accountId, name: seat.name, client }) };
+}
+let clicks = 0;
+const press = (over = {}) => ({ act: 'send', userId: REP.userId, teamId: REP.teamId, channelId: PLACE.channelId, click: 'click-' + ++clicks, ...over });
+const offered = async (ask, deps) => {
+  const prepared = await prepareOffer(ask, REP, PLACE, deps);
+  assert.equal(prepared.ok, true, prepared.note);
+  return prepared.offer;
+};
+const headers = (mime) => mime.slice(0, mime.indexOf('\r\n\r\n'));
+
+test('a review is made from the saved records, and one press sends it once', async () => {
+  const domain = 'send-once.example';
+  await drafted(domain);
+  const mail = gmail();
+  const deps = { settings: settings(), mailbox: mail.mailbox };
+
+  const offer = await offered({ domain, channel: 'email' }, deps);
+  // The recipient is the record's work address, the sender is the mailbox Gmail says it is, and the words
+  // are the saved copy. Making it wrote nothing anywhere.
+  assert.deepEqual([offer.to, offer.from, offer.subject, offer.text, offer.draft, offer.state], [{ name: 'Ada Lovelace', address: 'ada@' + domain }, { name: MAILBOX }, SUBJECT, BODY, 'ada-lovelace-v1', 'offered']);
+  assert.deepEqual([offer.actor, offer.place, offer.thread, offer.signed, offer.sandbox], [REP, PLACE, undefined, undefined, undefined]);
+  assert.match(offer.id, /^[a-f0-9]{24}$/);
+  assert.equal(mail.writes().length, 0);
+  assert.deepEqual(await readOffer(offer.id), offer);
+
+  // Someone else, another conversation, and a press Slack sent without its id: nothing is written.
+  assert.equal((await actOnOffer(offer.id, press({ userId: 'U0OTHER001' }), deps)).kind, 'not_yours');
+  assert.equal((await actOnOffer(offer.id, press({ teamId: 'T0ELSEWHERE' }), deps)).kind, 'not_yours');
+  assert.equal((await actOnOffer(offer.id, press({ channelId: 'C0ELSEWHERE' }), deps)).kind, 'closed');
+  assert.equal((await actOnOffer('f'.repeat(24), press(), deps)).kind, 'closed');
+  assert.equal((await actOnOffer('../accounts/x', press(), deps)).kind, 'closed');
+  const unnamed = await actOnOffer(offer.id, press({ click: undefined }), deps);
+  assert.deepEqual([unnamed.kind, /could not be told from a repeat/.test(unnamed.why)], ['again', true]);
+  assert.deepEqual([mail.writes().length, (await readOffer(offer.id)).state], [0, 'offered']);
+
+  // The rep's own press. The mailbox is asked for again before the write, and the review is told it is
+  // taken before anything leaves.
+  const seen = [];
+  const sent = press();
+  const done = await actOnOffer(offer.id, sent, { ...deps, claimed: async (held) => seen.push([held.state, held.act, mail.writes().length]) });
+  assert.deepEqual([done.kind, done.offer.state, done.offer.result.id], ['done', 'sent', 'gmail-1']);
+  assert.deepEqual(seen, [['working', 'send', 0]]);
+  assert.deepEqual(mail.asked.at(-1), [REP, { fresh: true }]);
+  assert.equal(mail.writes().length, 1);
+  const [, mime, threadId] = mail.writes()[0];
+  assert.equal(threadId, undefined);
+  assert.match(headers(mime), new RegExp(`^From: ${MAILBOX}\\r\\nTo: ada@${domain}\\r\\nSubject: ${SUBJECT}\\r\\nMIME-Version: 1\\.0\\r\\nContent-Type: multipart/alternative`));
+  assert.doesNotMatch(headers(mime), /In-Reply-To|References|Cc:|Bcc:/);
+  assert.equal((await readOffer(offer.id)).state, 'sent');
+
+  // The same click delivered again does nothing and says nothing. A new press finds it sent.
+  assert.equal((await actOnOffer(offer.id, sent, deps)).kind, 'repeat');
+  const later = await actOnOffer(offer.id, press(), deps);
+  assert.deepEqual([later.kind, later.offer.state], ['state', 'sent']);
+  assert.equal((await actOnOffer(offer.id, press({ act: 'discard' }), deps)).kind, 'state');
+  assert.equal(mail.writes().length, 1);
+
+  // A second review of the same draft, for the same rep or another one: the same words do not reach the
+  // same address twice.
+  const second = await offered({ domain, channel: 'email' }, deps);
+  assert.notEqual(second.id, offer.id);
+  const blocked = await actOnOffer(second.id, press(), deps);
+  assert.deepEqual([blocked.kind, /This exact email was already sent to Ada Lovelace\. Nothing was sent again\./.test(blocked.why)], ['closed', true]);
+  const other = { teamId: REP.teamId, userId: 'U0OTHER001' };
+  const theirs = (await prepareOffer({ domain, channel: 'email' }, other, PLACE, deps)).offer;
+  const blockedToo = await actOnOffer(theirs.id, press({ userId: other.userId }), deps);
+  assert.match(blockedToo.why, /already sent to Ada Lovelace by <@U0REP00001>/);
+  assert.equal(mail.writes().length, 1);
+  assert.deepEqual([(await readOffer(second.id)).state, (await readOffer(second.id)).result.detail], ['closed', 'already sent']);
+
+  // Two deliveries of one press that land together write once between them.
+  const racing = 'race.example';
+  await drafted(racing);
+  const both = gmail();
+  const raced = await offered({ domain: racing, channel: 'email' }, { settings: settings(), mailbox: both.mailbox });
+  const one = press();
+  const outcomes = await Promise.all([actOnOffer(raced.id, one, { settings: settings(), mailbox: both.mailbox }), actOnOffer(raced.id, one, { settings: settings(), mailbox: both.mailbox })]);
+  assert.deepEqual(outcomes.map((outcome) => outcome.kind).sort(), ['done', 'repeat']);
+  assert.equal(both.writes().length, 1);
+});
+
+test('a refusal writes nothing and can be pressed again, and an answer that confirms nothing is never tried again', async () => {
+  const domain = 'refused.example';
+  await drafted(domain);
+  let answer = { ok: false, outcome: 'refused', detail: 'Daily sending limit reached.' };
+  const mail = gmail({ write: () => answer });
+  const deps = { settings: settings(), mailbox: mail.mailbox };
+  const offer = await offered({ domain, channel: 'email' }, deps);
+
+  const first = press();
+  const refused = await actOnOffer(offer.id, first, deps);
+  assert.deepEqual([refused.kind, refused.offer.state, refused.offer.act, refused.offer.claim], ['again', 'offered', undefined, undefined]);
+  assert.match(refused.why, /^Gmail did not take it, so nothing was sent: Daily sending limit reached\.$/);
+  assert.equal(mail.writes().length, 1);
+  // The refused click is not tried again by its own repeat. The rep's next press is.
+  assert.equal((await actOnOffer(offer.id, first, deps)).kind, 'repeat');
+  assert.equal(mail.writes().length, 1);
+  answer = { ok: true, id: 'gmail-2' };
+  const again = await actOnOffer(offer.id, press(), deps);
+  assert.deepEqual([again.kind, again.offer.state, mail.writes().length], ['done', 'sent', 2]);
+
+  // Gmail no longer accepts the sign-in at the write itself: nothing was written, and the rep signs in.
+  const expired = 'expired-grant.example';
+  await drafted(expired);
+  const lapsed = gmail({ write: () => ({ ok: false, outcome: 'signin', detail: 'Gmail did not accept the sign-in.' }) });
+  const lapsedDeps = { settings: settings(), mailbox: lapsed.mailbox };
+  const waiting = await offered({ domain: expired, channel: 'email' }, lapsedDeps);
+  const asked = await actOnOffer(waiting.id, press(), lapsedDeps);
+  assert.deepEqual([asked.kind, asked.offer.state], ['signin', 'offered']);
+
+  // No answer, a server error, an answer with no id, or a write that throws: it may have gone.
+  for (const [index, write] of [() => ({ ok: false, outcome: 'unknown', detail: 'Gmail did not answer.' }), () => Promise.reject(new Error('socket hang up'))].entries()) {
+    const unsure = `unsure-${index}.example`;
+    await drafted(unsure);
+    const silent = gmail({ write });
+    const silentDeps = { settings: settings(), mailbox: silent.mailbox };
+    const doubtful = await offered({ domain: unsure, channel: 'email' }, silentDeps);
+    const unknown = await actOnOffer(doubtful.id, press(), silentDeps);
+    assert.deepEqual([unknown.kind, unknown.offer.state], ['unconfirmed', 'unconfirmed']);
+    // Not from this review, and not from a new one of the same draft.
+    const pressedAgain = await actOnOffer(doubtful.id, press(), silentDeps);
+    assert.deepEqual([pressedAgain.kind, pressedAgain.offer.state], ['state', 'unconfirmed']);
+    const anew = await offered({ domain: unsure, channel: 'email' }, silentDeps);
+    const held = await actOnOffer(anew.id, press(), silentDeps);
+    assert.deepEqual([held.kind, /was never confirmed, so it is not sent again from here\. Check Gmail first\./.test(held.why)], ['closed', true]);
+    assert.equal(silent.writes().length, 1);
+  }
+
+  // A press that died after taking the review reads as not confirmed once no request could still be at work.
+  const working = { ...offer, state: 'working', claim: { by: 'x', at: new Date(Date.now() - WORKING_MS - 1000).toISOString() } };
+  assert.equal(asRead(working).state, 'unconfirmed');
+  assert.equal(asRead({ ...working, claim: { by: 'x', at: new Date().toISOString() } }).state, 'working');
+});
+
+test('a review that no longer shows what would go is closed, and nothing is sent', async () => {
+  const domain = 'moved-on.example';
+  await drafted(domain);
+  const mail = gmail();
+  const deps = { settings: settings(), mailbox: mail.mailbox };
+
+  // A newer version of the draft.
+  const old = await offered({ domain, channel: 'email' }, deps);
+  await save(domain);
+  const superseded = await actOnOffer(old.id, press(), deps);
+  assert.deepEqual([superseded.kind, /has changed since this review, so nothing was sent/.test(superseded.why)], ['closed', true]);
+  // The review of the new version is the one that sends.
+  const current = await offered({ domain, channel: 'email' }, deps);
+  assert.equal(current.draft, 'ada-lovelace-v2');
+
+  // Another address on file for the person.
+  await store.updateAccount(domain, (account) => void (account.people['ada-lovelace'].email.value = 'a.lovelace@' + domain));
+  assert.equal((await actOnOffer(current.id, press(), deps)).kind, 'closed');
+  await store.updateAccount(domain, (account) => void (account.people['ada-lovelace'].email.value = 'ada@' + domain));
+
+  // Another mailbox than the one the review showed.
+  mail.box.address = 'someone.else@cognition.example';
+  const switched = await actOnOffer(current.id, press(), deps);
+  assert.deepEqual([switched.kind, /Gmail is now connected as someone\.else@cognition\.example, not as rep@cognition\.example/.test(switched.why)], ['closed', true]);
+  mail.box.address = MAILBOX;
+
+  // The rep's sign-in is gone by the time they press: nothing is written, and the review stands.
+  mail.box.connected = false;
+  const signedOut = await actOnOffer(current.id, press(), deps);
+  assert.deepEqual([signedOut.kind, signedOut.offer.state], ['signin', 'offered']);
+  mail.box.connected = true;
+
+  // More than a day old.
+  const stale = await actOnOffer(current.id, press(), { ...deps, now: () => Date.now() + OFFER_TTL_MS + 60_000 });
+  assert.deepEqual([stale.kind, /more than a day old/.test(stale.why)], ['closed', true]);
+
+  // Sending switched off on this server: the email can still be saved to the rep's own drafts.
+  const off = { ...deps, settings: settings({ sendEmail: false }) };
+  const refused = await actOnOffer(current.id, press(), off);
+  assert.deepEqual([refused.kind, /not switched on for this server/.test(refused.why)], ['again', true]);
+  assert.equal(mail.writes().length, 0);
+  const saved = await actOnOffer(current.id, press({ act: 'save' }), off);
+  assert.deepEqual([saved.kind, saved.offer.state, mail.writes().map(([name]) => name)], ['done', 'saved', ['saveDraft']]);
+  // And the same draft is not saved to the same mailbox twice.
+  const twice = await offered({ domain, channel: 'email' }, off);
+  assert.match((await actOnOffer(twice.id, press({ act: 'save' }), off)).why, /already in your Gmail drafts/);
+  assert.equal(mail.writes().length, 1);
+
+  // Discarded by the rep.
+  const unwanted = await offered({ domain, channel: 'email' }, deps);
+  const discarded = await actOnOffer(unwanted.id, press({ act: 'discard' }), deps);
+  assert.deepEqual([discarded.kind, discarded.why], ['closed', 'Discarded. Nothing was sent.']);
+  assert.deepEqual([(await actOnOffer(unwanted.id, press(), deps)).kind, mail.writes().length], ['state', 1]);
+
+  // Nothing to make a review from: no draft, nobody to address, no mailbox.
+  await researched('undrafted.example');
+  const none = await prepareOffer({ domain: 'undrafted.example', channel: 'email' }, REP, PLACE, deps);
+  assert.deepEqual([none.ok, none.reason, /No draft is saved for undrafted\.example/.test(none.note)], [false, 'no_draft', true]);
+  assert.equal((await prepareOffer({ domain: 'never-researched.example', channel: 'email' }, REP, PLACE, deps)).reason, 'no_draft');
+  await save(domain, { person: 'grace-hopper' });
+  const unaddressed = await prepareOffer({ domain, channel: 'email', person: 'grace-hopper' }, REP, PLACE, deps);
+  assert.deepEqual([unaddressed.reason, /No work email at moved-on\.example is on file for Grace Hopper/.test(unaddressed.note)], ['no_address', true]);
+  assert.equal((await prepareOffer({ domain, channel: 'linkedin', person: 'grace-hopper' }, REP, PLACE, { ...deps, seat: linkedin().seatOf })).reason, 'no_address');
+  mail.box.connected = false;
+  assert.equal((await prepareOffer({ domain, channel: 'email', person: 'ada-lovelace' }, REP, PLACE, deps)).reason, 'not_connected');
+  // With nobody named, the review is of the account's most recent draft, which is now the one to Grace.
+  assert.equal((await prepareOffer({ domain, channel: 'email' }, REP, PLACE, deps)).reason, 'no_address');
+  // A mailbox this server does not send from is named to nobody but the rep.
+  const elsewhere = await prepareOffer({ domain, channel: 'email', person: 'ada-lovelace' }, REP, PLACE, { ...deps, mailbox: async () => ({ ok: false, reason: 'not_allowed', address: 'rep@gmail.example' }) });
+  assert.deepEqual([elsewhere.reason, elsewhere.address, elsewhere.note.includes('gmail.example')], ['not_allowed', 'rep@gmail.example', false]);
+});
+
+test('an email goes as a reply in the conversation the mailbox already has, unless the rep asks for a new one', async () => {
+  const domain = 'thread.example';
+  await drafted(domain);
+  const thread = { id: 'thread-1', subject: 'Platform plans', messageId: '<m1@mail.example>', references: '<m0@mail.example>', at: '2026-12-03T10:00:00.000Z' };
+  const mail = gmail({ thread, signature: '<div>Rep Example</div>' });
+  const deps = { settings: settings(), mailbox: mail.mailbox };
+
+  const reply = await offered({ domain, channel: 'email' }, deps);
+  assert.deepEqual([reply.thread, reply.subject, reply.signed, reply.text], [thread, 'Re: Platform plans', true, BODY]);
+  assert.deepEqual(mail.calls[0], ['latestThread', 'ada@' + domain]);
+
+  // The conversation has a newer message by the time the rep presses: the reply would go under the wrong one.
+  mail.box.thread = { ...thread, messageId: '<m2@mail.example>' };
+  const moved = await actOnOffer(reply.id, press(), deps);
+  assert.deepEqual([moved.kind, /has a newer message than the one this review replies to, so nothing was sent/.test(moved.why), mail.writes().length], ['closed', true, 0]);
+  mail.box.thread = thread;
+
+  // Unchanged, it is sent into that conversation, under that message.
+  const sent = await actOnOffer(reply.id, press(), deps);
+  assert.deepEqual([sent.kind, sent.offer.state], ['done', 'sent']);
+  const [, mime, threadId] = mail.writes()[0];
+  assert.equal(threadId, 'thread-1');
+  assert.match(headers(mime), /\r\nSubject: Re: Platform plans\r\n/);
+  assert.match(headers(mime), /\r\nIn-Reply-To: <m1@mail\.example>\r\nReferences: <m0@mail\.example>\r\n <m1@mail\.example>\r\n/);
+
+  // "New email instead" turns a reply into a new email with the draft's own subject, before anything is sent.
+  const fresh = 'fresh.example';
+  await drafted(fresh);
+  const box = gmail({ thread });
+  const freshDeps = { settings: settings(), mailbox: box.mailbox };
+  const offer = await offered({ domain: fresh, channel: 'email' }, freshDeps);
+  const changed = await actOnOffer(offer.id, press({ act: 'fresh', click: undefined }), freshDeps);
+  assert.deepEqual([changed.kind, changed.offer.thread, changed.offer.subject, changed.offer.state], ['changed', undefined, SUBJECT, 'offered']);
+  assert.equal((await actOnOffer(offer.id, press({ act: 'fresh' }), freshDeps)).kind, 'state');
+  assert.equal((await actOnOffer(offer.id, press(), freshDeps)).kind, 'done');
+  assert.equal(box.writes()[0][2], undefined);
+  assert.doesNotMatch(headers(box.writes()[0][1]), /In-Reply-To/);
+  // Asked for as a new email from the start, the mailbox is not searched at all.
+  const direct = 'direct.example';
+  await drafted(direct);
+  const unsearched = gmail({ thread });
+  const plain = await offered({ domain: direct, channel: 'email', fresh: true }, { settings: settings(), mailbox: unsearched.mailbox });
+  assert.deepEqual([plain.thread, plain.subject, unsearched.calls.length], [undefined, SUBJECT, 0]);
+
+  // With a sandbox address set, every email goes there and the review says so.
+  const sandboxed = await offered({ domain: direct, channel: 'email', fresh: true }, { settings: settings({ sandbox: { email: 'tester@cognition.example' } }), mailbox: unsearched.mailbox });
+  assert.deepEqual([sandboxed.to, sandboxed.sandbox], [{ name: 'Ada Lovelace', address: 'tester@cognition.example' }, true]);
+  // A review made with the sandbox on is not sent once it is off, and the other way round.
+  assert.equal((await actOnOffer(sandboxed.id, press(), { settings: settings(), mailbox: unsearched.mailbox })).kind, 'closed');
+  assert.equal(unsearched.writes().length, 0);
+});
+
+test('a LinkedIn note goes from the rep’s own account, as an invite once to a profile or as a message', async () => {
+  const domain = 'linkedin.example';
+  await drafted(domain);
+  const account = linkedin();
+  const deps = { settings: settings(), seat: account.seatOf, mailbox: gmail().mailbox };
+  const PROFILE = 'https://www.linkedin.com/in/ada-lovelace';
+
+  // Switched off, there is no review at all.
+  const off = await prepareOffer({ domain, channel: 'linkedin' }, REP, PLACE, { ...deps, settings: settings({ sendLinkedin: false }) });
+  assert.deepEqual([off.ok, off.reason], [false, 'off']);
+  for (const reason of ['not_configured', 'not_connected', 'error']) assert.equal((await prepareOffer({ domain, channel: 'linkedin' }, REP, PLACE, { ...deps, seat: async () => ({ ok: false, reason }) })).reason, reason);
+
+  const offer = await offered({ domain, channel: 'linkedin' }, deps);
+  assert.deepEqual([offer.to, offer.from, offer.text, offer.subject], [{ name: 'Ada Lovelace', address: PROFILE }, { name: 'Rep Example', account: 'acc_rep00001' }, NOTE, undefined]);
+  assert.equal(account.calls.length, 0);
+  // An email press on a LinkedIn review is not a press on it.
+  assert.equal((await actOnOffer(offer.id, press({ act: 'send' }), deps)).kind, 'closed');
+
+  // The invite goes from the rep's account to the profile's public name, with the saved note.
+  const invited = await actOnOffer(offer.id, press({ act: 'invite' }), deps);
+  assert.deepEqual([invited.kind, invited.offer.state, invited.offer.act], ['done', 'sent', 'invite']);
+  assert.deepEqual(account.calls, [['invite', 'acc_rep00001', 'ada-lovelace', NOTE]]);
+  // One invite from one account to one profile, whatever a later review says.
+  await save(domain);
+  const next = await offered({ domain, channel: 'linkedin' }, deps);
+  const blocked = await actOnOffer(next.id, press({ act: 'invite' }), deps);
+  assert.deepEqual([blocked.kind, /An invite to Ada Lovelace was already sent from this LinkedIn account/.test(blocked.why), account.calls.length], ['closed', true, 1]);
+
+  // As a message.
+  const third = await offered({ domain, channel: 'linkedin' }, deps);
+  const messaged = await actOnOffer(third.id, press({ act: 'message' }), deps);
+  assert.deepEqual([messaged.kind, messaged.offer.act, account.calls.at(-1)], ['done', 'message', ['message', 'acc_rep00001', 'ada-lovelace', NOTE]]);
+
+  // LinkedIn says no: nothing went, and the rep can choose the other way.
+  const refusing = linkedin({ write: (kind) => (kind === 'message' ? { ok: false, outcome: 'refused', detail: 'You are not connected with them on LinkedIn, so a message cannot be sent. It can go as an invite instead.' } : { ok: true, id: 'li-2' }) });
+  const other = 'linkedin-refused.example';
+  await drafted(other);
+  const otherDeps = { settings: settings(), seat: refusing.seatOf };
+  const choice = await offered({ domain: other, channel: 'linkedin' }, otherDeps);
+  const no = await actOnOffer(choice.id, press({ act: 'message' }), otherDeps);
+  assert.deepEqual([no.kind, no.offer.state, /^LinkedIn did not take it, so nothing was sent: You are not connected/.test(no.why)], ['again', 'offered', true]);
+  assert.equal((await actOnOffer(choice.id, press({ act: 'invite' }), otherDeps)).kind, 'done');
+
+  // Another LinkedIn account than the one the review showed, or sending switched off since.
+  const last = 'linkedin-changed.example';
+  await drafted(last);
+  const mine = linkedin();
+  const mineDeps = { settings: settings(), seat: mine.seatOf };
+  const shown = await offered({ domain: last, channel: 'linkedin' }, mineDeps);
+  assert.equal((await actOnOffer(shown.id, press({ act: 'invite' }), { ...mineDeps, settings: settings({ sendLinkedin: false }) })).kind, 'again');
+  assert.equal((await actOnOffer(shown.id, press({ act: 'invite' }), { ...mineDeps, seat: async () => ({ ok: false, reason: 'not_connected' }) })).kind, 'again');
+  mine.seat.name = 'Somebody Else';
+  const swapped = await actOnOffer(shown.id, press({ act: 'invite' }), mineDeps);
+  assert.deepEqual([swapped.kind, /is not the one this review showed, so nothing was sent/.test(swapped.why), mine.calls.length], ['closed', true, 0]);
+});
+
+// ---------------------------------------------------------------- In Slack
+function slackRecorder(answer = () => undefined) {
+  const calls = [];
+  let posts = 0;
+  const call = async (operation, body) => {
+    const sent = { operation, ...structuredClone(body) };
+    calls.push(sent);
+    return answer(sent) ?? { ok: true, ts: `1765250900.${String(++posts).padStart(6, '0')}` };
+  };
+  return { call, calls, last: () => calls.at(-1) };
+}
+const buttons = (message) => message.blocks.filter((block) => block.type === 'actions').flatMap((block) => block.elements);
+const ids = (message) => buttons(message).map((element) => element.action_id);
+const words = (message) => JSON.stringify(message.blocks);
+const turn = (place, userId = REP.userId) => ({ authenticator: 'slack-webhook', attributes: { channel_id: place.channelId, thread_ts: place.threadTs, team_id: REP.teamId, user_id: userId } });
+let threads = 0;
+// A thread that holds an account's card, in a channel or in a direct conversation.
+async function accountThread(domain, channelId = 'C0PILOT001') {
+  const place = { channelId, threadTs: `1765251000.${String(++threads).padStart(6, '0')}` };
+  const opened = await openAccount(slackRecorder().call, { ...place, teamId: REP.teamId, mentionTs: place.threadTs, userId: REP.userId }, domain);
+  assert.equal(opened.posted, true);
+  return place;
+}
+
+test('the review shows exactly what would go, with the controls that send it, to one rep', async () => {
+  const offer = { v: 1, id: 'a'.repeat(24), channel: 'email', domain: 'card.example', person: 'ada-lovelace', draft: 'ada-lovelace-v1', actor: REP, place: PLACE, to: { name: 'Ada <!channel> Lovelace', address: 'ada@card.example' }, from: { name: MAILBOX }, subject: SUBJECT, text: BODY, state: 'offered', createdAt: at, updatedAt: at };
+  const card = offerCard(offer, { sendEmail: true });
+  assert.deepEqual(card.blocks.map((block) => block.type), ['section', 'section', 'section', 'actions']);
+  assert.deepEqual(ids(card), ['outreach_send', 'outreach_save', 'outreach_discard']);
+  for (const element of buttons(card)) assert.equal(element.value, offer.id);
+  // Who to, who from, the subject and the copy, word for word. The copy is plain text, so nothing in it
+  // is read as markup, and a name from the record cannot open a mention.
+  assert.equal(card.blocks[0].text.text, `*Email to Ada &lt;!channel&gt; Lovelace*  ·  ada@card.example\nFrom ${MAILBOX}`);
+  assert.equal(card.blocks[1].text.text, '*Subject*  ' + SUBJECT);
+  assert.deepEqual(card.blocks[2].text, { type: 'plain_text', text: BODY, emoji: false });
+  // Slack asks once more before a send, and says from whom and to whom.
+  const send = buttons(card)[0];
+  assert.deepEqual([send.style, send.confirm.title.text, send.confirm.text.text, send.confirm.confirm.text], ['primary', 'Send this email?', `From ${MAILBOX} to ada@card.example.`, 'Send']);
+  for (const element of buttons(card).slice(1)) assert.equal(element.confirm, undefined);
+
+  // A reply says which conversation, offers a new email instead, and its signature and sandbox are said.
+  const reply = offerCard({ ...offer, thread: { id: 't', subject: 'Platform plans', messageId: '<m1@x.example>', at: '2026-12-03T10:00:00.000Z' }, subject: 'Re: Platform plans', signed: true, sandbox: true }, { sendEmail: true }, 'Gmail did not take it, so nothing was sent: <quota>');
+  assert.deepEqual(ids(reply), ['outreach_send', 'outreach_save', 'outreach_fresh', 'outreach_discard']);
+  assert.equal(buttons(reply)[0].text.text, 'Send reply');
+  assert.match(reply.blocks[0].text.text, /^\*Reply to .*\nFrom rep@cognition\.example, with your Gmail signature\nIn “Platform plans”, last message 3 Dec 2026\nSandbox: this goes to ada@card\.example, not to Ada/);
+  assert.equal(reply.blocks[1].text.text, ':warning: Gmail did not take it, so nothing was sent: &lt;quota&gt;');
+  // With sending off, the review can only save a draft.
+  const off = offerCard(offer, { sendEmail: false });
+  assert.deepEqual(ids(off), ['outreach_save', 'outreach_discard']);
+  assert.match(off.blocks[0].text.text, /Sending from Slack is off here/);
+
+  // LinkedIn: the profile, the account it leaves from, the note, and the two ways it can go.
+  const note = offerCard({ ...offer, channel: 'linkedin', to: { name: 'Ada Lovelace', address: 'https://www.linkedin.com/in/ada-lovelace' }, from: { name: 'Rep Example', account: 'acc_rep00001' }, subject: undefined, text: NOTE }, { sendEmail: true });
+  assert.deepEqual(ids(note), ['outreach_invite', 'outreach_message', 'outreach_discard']);
+  assert.equal(note.blocks[0].text.text, '*LinkedIn note to Ada Lovelace*  ·  <https://www.linkedin.com/in/ada-lovelace|profile>\nFrom Rep Example');
+  assert.deepEqual(note.blocks[1].text, { type: 'plain_text', text: NOTE, emoji: false });
+  assert.match(buttons(note)[0].confirm.text.text, /from Rep Example’s LinkedIn to Ada Lovelace/);
+  assert.match(buttons(note)[1].confirm.text.text, /only if you are already connected/);
+
+  // How it ended, and nothing of the copy once it has gone.
+  const sent = stateCard({ ...offer, state: 'sent', act: 'send' });
+  assert.match(sent.blocks[0].text.text, /^\*Email sent to Ada .*\nFrom rep@cognition\.example$/);
+  assert.deepEqual(buttons(sent).map((element) => [element.action_id, element.url]), [['outreach_link', 'https://mail.google.com/mail/?authuser=rep%40cognition.example#sent']]);
+  assert.match(stateCard({ ...offer, state: 'saved', act: 'save' }).blocks[0].text.text, /^\*Saved to your Gmail drafts\*.*Nothing was sent\.$/s);
+  assert.match(stateCard({ ...offer, state: 'unconfirmed', act: 'send' }).blocks[0].text.text, /^:warning: \*Not confirmed\*\nGmail did not confirm the email to .* Check Sent in Gmail before you write to them again\. It is not sent again from here\.$/);
+  assert.match(stateCard({ ...offer, channel: 'linkedin', state: 'sent', act: 'invite', from: { name: 'Rep Example' } }).blocks[0].text.text, /^\*Invite sent to .*\nFrom Rep Example on LinkedIn\.$/);
+  for (const state of ['sent', 'saved', 'unconfirmed', 'working', 'closed']) assert.ok(!words(stateCard({ ...offer, state, act: 'send' })).includes('214 libraries'), state);
+  for (const message of [card, reply, note, sent]) assert.doesNotMatch(words(message), /"type":"context"/);
+
+  // In a channel only the rep sees it. In their own direct conversation it is an ordinary message.
+  const slack = slackRecorder();
+  assert.equal(await privately(slack.call, { channelId: 'C0PILOT001', threadTs: '1.2', userId: REP.userId }, card), true);
+  assert.deepEqual([slack.last().operation, slack.last().user, slack.last().thread_ts, slack.last().channel], ['chat.postEphemeral', REP.userId, '1.2', 'C0PILOT001']);
+  assert.equal(await privately(slack.call, { channelId: 'D0REPDM001', userId: REP.userId }, card), true);
+  assert.deepEqual([slack.last().operation, slack.last().user, slack.last().thread_ts, slack.last().channel], ['chat.postMessage', undefined, undefined, 'D0REPDM001']);
+  assert.equal(await privately(slackRecorder(() => ({ ok: false, error: 'channel_not_found' })).call, { channelId: 'C0GONE0001', userId: REP.userId }, card), false);
+});
+
+test('the agent can only have the rep who asked shown a review, in the thread’s own account', async () => {
+  const domain = 'turn.example';
+  await drafted(domain);
+  const place = await accountThread(domain);
+  const mail = gmail();
+  const deps = { settings: settings(), mailbox: mail.mailbox, signIn: async () => ({ ok: true, url: 'https://vercel.example/connect/authorize?request=abc' }) };
+
+  const slack = slackRecorder();
+  const shown = await reviewFromTurn(slack.call, turn(place), { domain, channel: 'email' }, deps);
+  assert.deepEqual([shown.posted, shown.silent], [true, false]);
+  assert.match(shown.note, /in a message only they can see\..*Nothing has been sent: only the rep’s own press on the review sends, so never say that anything was sent\./);
+  // One message, to that rep alone, in the thread. Nothing was written to Gmail.
+  assert.equal(slack.calls.length, 1);
+  assert.deepEqual([slack.calls[0].operation, slack.calls[0].user, slack.calls[0].channel, slack.calls[0].thread_ts], ['chat.postEphemeral', REP.userId, place.channelId, place.threadTs]);
+  assert.deepEqual(ids(slack.calls[0]), ['outreach_send', 'outreach_save', 'outreach_discard']);
+  const offer = await readOffer(buttons(slack.calls[0])[0].value);
+  assert.deepEqual([offer.actor, offer.place, offer.text, offer.state], [REP, place, BODY, 'offered']);
+  assert.equal(mail.writes().length, 0);
+  // The address is in the review and never in what the agent is told.
+  assert.ok(words(slack.calls[0]).includes('ada@' + domain) && !JSON.stringify(shown).includes('ada@'));
+
+  // The rep is whoever's signed message started the turn.
+  assert.deepEqual(turnActor(turn(place, 'U0OTHER001')), { teamId: REP.teamId, userId: 'U0OTHER001' });
+  // Anything that is not a person's Slack message in the thread of this account shows nothing.
+  const none = slackRecorder();
+  for (const [auth, ask, said] of [
+    [null, { domain, channel: 'email' }, /did not come from a person’s message in Slack/],
+    [{ authenticator: 'vercel-oidc', attributes: turn(place).attributes }, { domain, channel: 'email' }, /did not come from a person’s message in Slack/],
+    [turn({ channelId: place.channelId }), { domain, channel: 'email' }, /did not come from a person’s message in Slack/],
+    [turn({ channelId: place.channelId, threadTs: '1765259999.000001' }), { domain, channel: 'email' }, /This thread has no account/],
+    [turn(place), { domain: 'another.example', channel: 'email' }, /This thread belongs to turn\.example/],
+  ]) {
+    const refused = await reviewFromTurn(none.call, auth, ask, deps);
+    assert.deepEqual([refused.posted, refused.silent, said.test(refused.note), /[Nn]othing was sent/.test(refused.note)], [false, false, true, true]);
+  }
+  assert.equal(none.calls.length, 0);
+  // And nowhere the server does not answer.
+  process.env.SLACK_ALLOWED_CHANNELS = 'C0SOMEWHERE';
+  try {
+    assert.match((await reviewFromTurn(none.call, turn(place), { domain, channel: 'email' }, deps)).note, /does not answer in that conversation/);
+    assert.match((await connectFromTurn(none.call, turn(place), 'gmail', false, deps)).note, /does not answer in that conversation/);
+  } finally {
+    delete process.env.SLACK_ALLOWED_CHANNELS;
+  }
+  assert.equal(none.calls.length, 0);
+
+  // A rep whose Gmail is not connected gets their own sign-in link instead, and the agent gets no link.
+  mail.box.connected = false;
+  const asked = slackRecorder();
+  const signIn = await reviewFromTurn(asked.call, turn(place), { domain, channel: 'email' }, deps);
+  assert.deepEqual([signIn.posted, signIn.silent, /sign in and then ask again\. Nothing was sent\./.test(signIn.note), JSON.stringify(signIn).includes('vercel.example')], [true, false, true, false]);
+  assert.deepEqual([asked.calls.length, asked.calls[0].operation, asked.calls[0].user], [1, 'chat.postEphemeral', REP.userId]);
+  assert.deepEqual(buttons(asked.calls[0]).map((element) => [element.action_id, element.url]), [['outreach_link', 'https://vercel.example/connect/authorize?request=abc']]);
+  mail.box.connected = true;
+  // A mailbox this server does not send from: the rep alone is told which.
+  const elsewhere = slackRecorder();
+  const refusedBox = await reviewFromTurn(elsewhere.call, turn(place), { domain, channel: 'email' }, { ...deps, mailbox: async () => ({ ok: false, reason: 'not_allowed', address: 'rep@gmail.example' }) });
+  assert.deepEqual([refusedBox.posted, JSON.stringify(refusedBox).includes('gmail.example'), elsewhere.calls.length, words(elsewhere.calls[0]).includes('rep@gmail.example')], [false, false, 1, true]);
+  // Slack refuses the message: the agent is told the rep saw nothing.
+  const deaf = await reviewFromTurn(slackRecorder(() => ({ ok: false, error: 'not_in_channel' })).call, turn(place), { domain, channel: 'email' }, deps);
+  assert.deepEqual([deaf.posted, /the rep was shown nothing\. Nothing was sent/.test(deaf.note)], [false, true]);
+
+  // In the rep's own direct conversation the review is an ordinary message and the whole answer.
+  const dm = await accountThread(domain, 'D0REPDM001');
+  const direct = slackRecorder();
+  const inDm = await reviewFromTurn(direct.call, turn(dm), { domain, channel: 'email' }, deps);
+  assert.deepEqual([inDm.posted, inDm.silent, direct.calls[0].operation, direct.calls[0].thread_ts], [true, true, 'chat.postMessage', dm.threadTs]);
+});
+
+test('a press on the review is the rep’s own signed click, and the review shows how it ended', async () => {
+  const domain = 'click.example';
+  await drafted(domain);
+  const place = await accountThread(domain);
+  const mail = gmail();
+  const hooks = [];
+  const http = async (url, init) => (hooks.push({ url: String(url), ...JSON.parse(init.body) }), new Response('ok'));
+  const deps = { settings: settings(), mailbox: mail.mailbox, http, signIn: async () => ({ ok: true, url: 'https://vercel.example/connect/authorize?request=abc' }) };
+  // A review of an account's draft, as the agent's tool has it shown. Returns the id its buttons carry.
+  const review = async (at = place, of = domain, with_ = deps) => {
+    const posted = slackRecorder();
+    assert.equal((await reviewFromTurn(posted.call, turn(at), { domain: of, channel: 'email' }, with_)).posted, true);
+    return buttons(posted.calls[0])[0].value;
+  };
+  const HOOK = 'https://hooks.slack.com/actions/T0EXAMPLE/1/abc';
+  let triggers = 0;
+  const click = (id, over = {}) => ({ actionId: OUTREACH_ACTION.send, value: id, userId: REP.userId, teamId: REP.teamId, channelId: place.channelId, triggerId: 'trigger-' + ++triggers, responseUrl: HOOK, ...over });
+
+  // A link reports its click and there is nothing to do. So does anything that is not one of the controls.
+  const slack = slackRecorder();
+  const id = await review();
+  for (const stray of [{ actionId: OUTREACH_ACTION.link }, { actionId: 'outreach_unheard_of' }, { value: undefined }]) assert.equal(await outreachClick(slack.call, click(id, stray), deps), 'ignored');
+  assert.ok(isOutreachAction('outreach_send') && isOutreachAction('outreach_link') && !isOutreachAction('account_research'));
+  // Someone else's press: they are told, privately, and nothing happens to the review.
+  assert.equal(await outreachClick(slack.call, click(id, { userId: 'U0OTHER001' }), deps), 'not_yours');
+  assert.deepEqual([slack.calls.length, slack.last().operation, slack.last().user, mail.writes().length, hooks.length], [1, 'chat.postEphemeral', 'U0OTHER001', 0, 0]);
+
+  // The rep's press. The review is redrawn in place through Slack's own answer address: first as
+  // sending, with no buttons left, then as sent. Nothing is posted anew.
+  const pressed = click(id);
+  assert.equal(await outreachClick(slack.call, pressed, deps), 'done');
+  assert.equal(mail.writes().length, 1);
+  assert.deepEqual(hooks.map((hook) => [hook.url, hook.replace_original, hook.text]), [[HOOK, true, 'Sending the email to Ada Lovelace…'], [HOOK, true, 'Email sent to Ada Lovelace']]);
+  assert.deepEqual(hooks.map((hook) => ids(hook)), [[], ['outreach_link']]);
+  assert.equal(slack.calls.length, 1);
+  // Delivered again: silence. Pressed again: the review shows it is sent, and nothing more goes.
+  assert.equal(await outreachClick(slack.call, pressed, deps), 'repeat');
+  assert.deepEqual([hooks.length, slack.calls.length], [2, 1]);
+  assert.equal(await outreachClick(slack.call, click(id), deps), 'state');
+  assert.deepEqual([hooks.length, hooks.at(-1).text, mail.writes().length], [3, 'Email sent to Ada Lovelace', 1]);
+
+  // A refusal stays on the review with its reason, and the buttons stay. Each case below is an account
+  // of its own: the same words do not go to the same address twice, whichever review asks.
+  const refusedDomain = 'click-refused.example';
+  await drafted(refusedDomain);
+  const refusedPlace = await accountThread(refusedDomain);
+  const refusing = gmail({ write: () => ({ ok: false, outcome: 'refused', detail: 'Daily sending limit reached.' }) });
+  const second = await review(refusedPlace, refusedDomain, { ...deps, mailbox: refusing.mailbox });
+  hooks.length = 0;
+  assert.equal(await outreachClick(slack.call, click(second), { ...deps, mailbox: refusing.mailbox }), 'again');
+  assert.deepEqual(ids(hooks.at(-1)), ['outreach_send', 'outreach_save', 'outreach_discard']);
+  assert.match(words(hooks.at(-1)), /:warning: Gmail did not take it, so nothing was sent: Daily sending limit reached\./);
+
+  // Signed out by the time of the press: the review stands, and the sign-in link comes beside it for the rep alone.
+  refusing.box.connected = false;
+  const before = slack.calls.length;
+  assert.equal(await outreachClick(slack.call, click(second), { ...deps, mailbox: refusing.mailbox }), 'signin');
+  assert.match(words(hooks.at(-1)), /Your Gmail has to be connected first\. Nothing was written\./);
+  assert.deepEqual([slack.calls.length - before, slack.last().operation, slack.last().user, buttons(slack.last())[0].url], [1, 'chat.postEphemeral', REP.userId, 'https://vercel.example/connect/authorize?request=abc']);
+  refusing.box.connected = true;
+
+  // Discard closes it.
+  assert.equal(await outreachClick(slack.call, click(second, { actionId: OUTREACH_ACTION.discard }), deps), 'closed');
+  assert.deepEqual([hooks.at(-1).text, ids(hooks.at(-1))], ['Discarded. Nothing was sent.', []]);
+
+  // Where the review cannot be redrawn in place, what it would show is said to the rep anew: an answer
+  // address that is not Slack's is never posted to.
+  const elsewhereDomain = 'click-elsewhere.example';
+  await drafted(elsewhereDomain);
+  const elsewherePlace = await accountThread(elsewhereDomain);
+  const third = await review(elsewherePlace, elsewhereDomain);
+  hooks.length = 0;
+  const elsewhere = slackRecorder();
+  assert.equal(await outreachClick(elsewhere.call, click(third, { responseUrl: 'https://hooks.example.com/actions/x' }), deps), 'done');
+  assert.equal(hooks.length, 0);
+  assert.deepEqual(elsewhere.calls.map((sent) => [sent.operation, sent.user, sent.thread_ts, sent.text]), [['chat.postEphemeral', REP.userId, elsewherePlace.threadTs, 'Sending the email to Ada Lovelace…'], ['chat.postEphemeral', REP.userId, elsewherePlace.threadTs, 'Email sent to Ada Lovelace']]);
+  // In a direct conversation the message itself is rewritten.
+  const dmDomain = 'click-direct.example';
+  await drafted(dmDomain);
+  const dm = await accountThread(dmDomain, 'D0REPDM002');
+  const inDm = slackRecorder();
+  assert.equal(await outreachClick(inDm.call, click(await review(dm, dmDomain), { channelId: dm.channelId, responseUrl: undefined, messageTs: '1765250900.000001' }), deps), 'done');
+  assert.deepEqual(inDm.calls.map((sent) => [sent.operation, sent.ts]), [['chat.update', '1765250900.000001'], ['chat.update', '1765250900.000001']]);
+});
+
+test('a rep is shown how their own Gmail and LinkedIn stand, and nobody else is', async () => {
+  // Only a message that asks for a connection and nothing else is read as one.
+  assert.deepEqual(connectAsk('<@U0LABBOT> connect gmail'), { service: 'gmail', again: false });
+  assert.deepEqual(connectAsk('Please reconnect my Google account.'), { service: 'gmail', again: true });
+  assert.deepEqual(connectAsk('<@U0LABBOT> Connect LinkedIn!'), { service: 'linkedin', again: false });
+  assert.deepEqual(connectAsk('re-connect my email'), { service: 'gmail', again: true });
+  for (const other of ['connect', 'connect gmail and send the email to Ada', 'can you connect my gmail?', 'who should I connect with on linkedin', 'disconnect gmail', '<@U0LABBOT> ramp.com']) assert.equal(connectAsk(other), null, other);
+
+  const where = { channelId: 'C0PILOT001', userId: REP.userId };
+  const signIn = async () => ({ ok: true, url: 'https://vercel.example/connect/authorize?request=xyz' });
+  const text = (sent) => sent.blocks[0].text.text;
+  const shown = async (service, again, deps) => {
+    const slack = slackRecorder();
+    assert.equal(await showConnection(slack.call, where, REP, service, again, { settings: settings(), signIn, ...deps }), true);
+    assert.deepEqual([slack.calls.length, slack.calls[0].operation, slack.calls[0].user, slack.calls[0].thread_ts], [1, 'chat.postEphemeral', REP.userId, undefined]);
+    return slack.calls[0];
+  };
+  // Gmail: connected, not connected, asked to switch, a mailbox the server does not send from, not set up.
+  assert.equal(text(await shown('gmail', false, { mailbox: gmail().mailbox })), `Gmail is connected as ${MAILBOX}. To use another mailbox, ask me to reconnect Gmail.`);
+  const link = await shown('gmail', false, { mailbox: async () => ({ ok: false, reason: 'not_connected' }) });
+  assert.deepEqual([text(link), buttons(link).map((element) => element.url)], ['*Connect Gmail*\nOnly you see this. Sign in with the mailbox you send from.', ['https://vercel.example/connect/authorize?request=xyz']]);
+  const again = await shown('gmail', true, { mailbox: async () => assert.fail('a reconnect does not read the mailbox') });
+  assert.equal(buttons(again)[0].url, 'https://vercel.example/connect/authorize?request=xyz');
+  const wrong = await shown('gmail', false, { mailbox: async () => ({ ok: false, reason: 'not_allowed', address: 'rep@gmail.example' }) });
+  assert.deepEqual([text(wrong), buttons(wrong).length], ['You are signed in as rep@gmail.example that this server does not send from.', 1]);
+  assert.equal(text(await shown('gmail', false, { mailbox: async () => ({ ok: false, reason: 'not_configured' }) })), 'Gmail is not set up on this server.');
+  assert.equal(text(await shown('gmail', true, { signIn: async () => ({ ok: false, reason: 'error' }) })), 'A sign-in link could not be made just now. Ask again in a moment.');
+  // LinkedIn: only how it stands. It is set up for each person by the operator.
+  assert.equal(text(await shown('linkedin', false, { seat: linkedin().seatOf })), 'LinkedIn is connected as Rep Example.');
+  assert.equal(text(await shown('linkedin', false, { seat: linkedin().seatOf, settings: settings({ sendLinkedin: false }) })), 'LinkedIn is connected as Rep Example. Sending on LinkedIn is not switched on here yet.');
+  assert.match(text(await shown('linkedin', false, { seat: async () => ({ ok: false, reason: 'not_connected' }) })), /^No LinkedIn account is connected for you here\./);
+  assert.equal(text(await shown('linkedin', false, { seat: async () => ({ ok: false, reason: 'error', detail: 'UniPile 500: secret detail' }) })), 'Your LinkedIn account could not be confirmed just now.');
+
+  // Asked of the agent in a thread, the agent learns only that it was shown.
+  const slack = slackRecorder();
+  const told = await connectFromTurn(slack.call, turn(PLACE), 'gmail', false, { settings: settings(), mailbox: gmail().mailbox, signIn });
+  assert.deepEqual([told.posted, told.silent, JSON.stringify(told).includes(MAILBOX), slack.calls[0].user, slack.calls[0].thread_ts], [true, false, false, REP.userId, PLACE.threadTs]);
+  assert.equal((await connectFromTurn(slack.call, null, 'gmail')).posted, false);
+  const direct = await connectFromTurn(slackRecorder().call, turn({ channelId: 'D0REPDM001', threadTs: '1.5' }), 'linkedin', false, { settings: settings(), seat: linkedin().seatOf });
+  assert.deepEqual([direct.posted, direct.silent], [true, true]);
+});
+
+test('only a signed click reaches the code that sends, and the agent’s tools carry no text, recipient or link', () => {
+  const read = (...path) => readFileSync(join(agentDir, '..', ...path), 'utf8');
+  const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
+  const files = [...sources(agentDir), ...sources(libDir)];
+  const naming = (pattern) => files.filter((file) => pattern.test(readFileSync(file, 'utf8'))).map((file) => file.slice(file.lastIndexOf('/apps/agent/') + 12)).sort();
+  const imports = (...path) => [...read(...path).matchAll(/^import .* from '([^']+)';$/gm)].map((match) => match[1]).sort();
+
+  // One function acts on a review, one caller turns a click into a press, and one place hears the click.
+  assert.deepEqual(naming(/\bactOnOffer\(/), ['lib/outreach-delivery.ts', 'lib/slack-outreach.ts']);
+  assert.deepEqual(naming(/\boutreachClick\(/), ['agent/channels/slack.ts', 'lib/slack-outreach.ts']);
+  // The clients that write to Gmail and LinkedIn are made in one place, for one Slack user at a time.
+  assert.deepEqual(naming(/\b(gmailClient|unipileClient)\(/), ['lib/gmail.ts', 'lib/outreach-accounts.ts', 'lib/unipile.ts']);
+  assert.deepEqual(naming(/\.(send|saveDraft|invite|message)\((mime|seat\.accountId)/), ['lib/outreach-delivery.ts']);
+  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts']);
+  assert.deepEqual(naming(/@vercel\/connect/), ['lib/outreach-accounts.ts']);
+
+  // The Slack channel holds a press to the conversations it answers in before anything is read of it,
+  // and hands it on as Slack signed it: the clicker, the review's id, and Slack's id for the click.
+  const channel = read('agent', 'channels', 'slack.ts');
+  assert.match(channel, /\n  async onInteraction\(action, ctx\) \{\n(?:    \/\/[^\n]*\n)+    if \(isOutreachAction\(action\.actionId\)\) \{\n      if \(!answersIn\(ctx\.slack\.channelId, 'click'\)\) return;\n/);
+  assert.match(channel, /userId: action\.user\.id, teamId: ctx\.slack\.teamId, channelId: ctx\.slack\.channelId, .*triggerId: action\.triggerId, responseUrl: action\.responseUrl \};/);
+  assert.equal(channel.match(/\boutreachClick\(/g).length, 1);
+  // No message sends: the hooks for a mention, a direct message and an unmentioned message reach the
+  // review and the connection status at most.
+  const hooks = channel.slice(channel.indexOf('async function inbound('), channel.indexOf('const slack = slackChannel('));
+  assert.doesNotMatch(hooks, /outreachClick|actOnOffer|prepareOffer|reviewFromTurn/);
+  assert.match(hooks, /const wanted = ctx\.edit \? null : connectAsk\(message\.text\);\n  const actor = wanted \? turnActor\(auth\) : null;/);
+
+  // The agent's two tools. Each takes what names the thing and nothing that could be sent or shown, reads
+  // the rep from the turn, and is the account agent's alone.
+  const review = read('agent', 'tools', 'review_outreach.ts');
+  const connect = read('agent', 'tools', 'connect_account.ts');
+  assert.deepEqual(imports('agent', 'tools', 'review_outreach.ts'), ['../../lib/slack-api.ts', '../../lib/slack-outreach.ts', '../../lib/tool-input.ts', 'eve/tools', 'zod']);
+  assert.deepEqual(imports('agent', 'tools', 'connect_account.ts'), ['../../lib/slack-api.ts', '../../lib/slack-outreach.ts', 'eve/tools', 'zod']);
+  assert.deepEqual([...review.matchAll(/^    (\w+): /gm)].map((match) => match[1]), ['domain', 'channel', 'person', 'fresh']);
+  assert.deepEqual([...connect.matchAll(/^    (\w+): /gm)].map((match) => match[1]), ['service', 'again']);
+  assert.match(review, /execute: \(ask, ctx\) => reviewFromTurn\(botCall\(\), ctx\.session\.auth\.current, ask\),/);
+  assert.match(connect, /connectFromTurn\(botCall\(\), ctx\.session\.auth\.current, service, Boolean\(again\)\),/);
+  for (const tool of [review, connect]) {
+    assert.match(tool, /\n  availableInSubagents: false,\n  label: false,\n/);
+    assert.match(tool, /\n  endsTurn: \(output\) => output\.silent,\n/);
+  }
+  for (const dir of [['subagents', 'outreach', 'tools'], ['subagents', 'buying_group', 'tools'], ['subagents', 'signals', 'tools'], ['subagents', 'knowledge', 'tools']]) for (const name of readdirSync(join(agentDir, ...dir))) assert.doesNotMatch(name, /review_outreach|connect_account/, dir.join('/'));
+
+  // What the agent is told: a review, never a send, and only when the rep asks for one.
+  const guide = read('agent', 'instructions.md');
+  assert.match(guide, /## Sending, only by the rep’s own press\n\nYou never send anything, and no tool of yours does\./);
+  assert.match(guide, /A request to draft is not a request to send\./);
+  assert.match(guide, /Never say that anything was sent, saved or delivered/);
+  assert.match(guide, /Never write an email address or a sign-in link yourself/);
+  assert.match(channel, /call review_outreach for \$\{domain\}\. It sends nothing: it shows that rep alone the exact saved copy/);
+  assert.match(channel, /Never say that anything was sent, and never write an address or a sign-in link yourself\./);
+});
