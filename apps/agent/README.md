@@ -27,7 +27,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | `POST /eve/v1/outreach` | `{"domain", "person"?, "note"?, "feedback"?}` drafts for an account that is already researched. Needs a model. Starts no research run. |
 | `POST /eve/v1/slack` | Slack's events and button clicks, signed by Slack. See [Slack](#slack). |
 
-A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The pages call the research route only. They neither request nor show drafts. Slack reaches the agent on its own route, which takes only requests that carry Slack's signature. All of these ship as one production release: the pages, the research route and the Slack route are one deployment of one project.
+A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The account overview requests and displays reviewed drafts for the selected recommendation through the outreach route. Slack reaches the agent on its own route, which takes only requests that carry Slack's signature. All of these ship as one production release: the pages, the research route and the Slack route are one deployment of one project.
 
 With `npm run dev` running at the repository root:
 
@@ -110,7 +110,7 @@ Run these in `apps/agent`.
 | `npm run plays` | Rewrites `lib/play-sources.ts` after a play in `plays/` changes. `npm test` fails when it is out of date. |
 | `npm run org-tree` | Adds a reporting tree to one saved account. See [reporting lines](../../docs/account-research.md#reporting-lines). |
 | `npm run seed:hosted` | Copies local accounts to the hosted store. It only reports what it would copy unless given `--write`. |
-| `npm run slack:socket` | The Socket Mode relay, and `--replay` for a missed mention. Slack now arrives through the [Slack ingress](../slack-ingress/README.md). See [the relay](#the-socket-mode-relay). |
+| `npm run slack:socket` | The Socket Mode relay, and `--replay` for a missed mention. Hosted events arrive through the [Slack ingress](../slack-ingress/README.md). See [the relay](#the-socket-mode-relay). |
 
 ## Slack
 
@@ -151,7 +151,7 @@ In a direct message the app answers in a thread under the rep's message, and tha
 
 Every such message costs one model call, also the ones that end in `no_reply`, and each message in the channel itself gets a session of its own. A server with no model hears none of them. Each turn in a thread carries the thread's replies since the agent last answered (`threadContext: { since: 'last-agent-reply' }`), so the agent reads a message beside the talk between people that came before it, including messages that got no turn. That needs the conversation's history scope, which the pilot's app has. If Slack cannot be read, the history is empty or stale and the turn still runs on the saved record and its own session.
 
-**The search in a thread.** The account agent searches the web with one tool of its own, `public_search` (`lib/public-search.ts`), and Eve's hosted `web_search` is off for it (`agent/tools/web_search.ts`). It has two uses, both in a turn a Slack message started: a question in an account's thread that the saved record cannot answer, and finding which company a rep means when they name one without its domain. The hosted tool runs inside the model call, so a use of it left no call to audit, a call that named no mode ran as Parallel's `basic`, and an answer could say it had checked with nothing behind it.
+**The search in a thread.** The account agent searches the web with one tool of its own, `public_search` (`lib/public-search.ts`), and Eve's hosted `web_search` is off for it (`agent/tools/web_search.ts`). It has two uses, both in a turn a Slack message started: a question in an account's thread that the saved record cannot answer, and finding which company a rep means when they name one without its domain.
 
 | | |
 | --- | --- |
@@ -161,7 +161,7 @@ Every such message costs one model call, also the ones that end in `no_reply`, a
 | The receipt | `public-search {"backend":"parallel","mode":"turbo","ok":true,"results":3}`: one log line for each use, and the same four fields in the tool's result. Never the question, a query, an address or an excerpt. `mode` is what the call asked for. |
 | What the agent may say | That it searched, only after `searched: true` in that turn, and then only links that are a result's `url`. This part is the agent's instruction and the tool's own note, not a check on what it writes: nothing reads the reply. A reply that claims a search can be held against the session's tool calls and the log. |
 
-A search saves nothing to the account. The signals specialist and its scouts keep Eve's `web_search` as before, and publish only what `read_source` has read. `ai`, which the tool imports, is a dependency of this app at the version Eve's peer dependency already locked.
+A search saves nothing to the account. The signals specialist and its scouts keep Eve's `web_search` and publish only what `read_source` has read. `ai`, which the tool imports, is a dependency of this app at the version Eve's peer dependency already locked.
 
 The card is drawn from the account record and from nothing else (`lib/slack-report.ts`), and it holds only what a rep acts on:
 
@@ -254,25 +254,24 @@ A rep can have the agent read LinkedIn as their own account, through their own s
 | `agent/tools/network_connect.ts`, `agent/tools/network_read.ts` | The agent's two tools: show the connection, make one read |
 | `test/linkedin-mcp.test.mjs` | The exchange and the Slack side against stand-ins. Nothing in it reaches the server, Vercel, LinkedIn or Slack |
 
-Nothing here has been run against the server or Vercel Connect from this repository. The first `connect LinkedIn lookups` in a direct message is the check: it shows what the server lists against what the settings name. The rep's own `D…` conversation has to be in `SLACK_ALLOWED_CHANNELS` for a direct message to be answered at all.
+In a direct message, `connect LinkedIn lookups` checks the server’s tool list against the configuration. The rep’s `D…` conversation must be in `SLACK_ALLOWED_CHANNELS`.
 
 ### The Slack app
 
 The Slack app (Account Research Agent) needs the bot scopes `app_mentions:read` and `chat:write`, the `app_mention` event, and Interactivity switched on. Direct messages work the same way and need `message.im` and `im:history`. The app must be a member of the channel it is mentioned in.
 
-A message that mentions nobody reaches the app only when it is subscribed to the channel's messages: the bot event `message.channels` with the scope `channels:history` for a public channel, and `message.groups` with `groups:history` for a private one. The pilot's app has them, and the ingress logs `forwarded message C… <ts> → 200` for each such message. Without them Slack sends nothing, and no log anywhere shows it. A new scope takes effect once the app is reinstalled in the workspace.
+A message that mentions nobody reaches the app only when it is subscribed to the channel's messages: the bot event `message.channels` with the scope `channels:history` for a public channel, and `message.groups` with `groups:history` for a private one. The ingress logs `forwarded message C… <ts> → 200` for each such message. Without them Slack sends nothing, and no log anywhere shows it. A new scope takes effect once the app is reinstalled in the workspace.
 
-Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/README.md), a small Vercel project of its own. The review project is password-protected, so Slack cannot call this route itself. The app's Request URLs, for both Event Subscriptions and Interactivity, are the ingress. It verifies Slack's signature and forwards the same bytes here, signed with this project's `SLACK_SIGNING_SECRET`, with no machine of ours running. The Socket Mode relay below is the earlier way in. It works only while Socket Mode is switched on for the app, and is kept for replaying a missed mention.
+Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/README.md), a small Vercel project of its own. The review project is password-protected, so Slack cannot call this route itself. The app's Request URLs, for both Event Subscriptions and Interactivity, are the ingress. It verifies Slack's signature and forwards the same bytes here, signed with this project's `SLACK_SIGNING_SECRET`, with no machine of ours running. The Socket Mode relay is available locally. Use it for local development or to replay a missed mention while Socket Mode is enabled.
 
 For the deployment target, signing setup and behavior across releases, see the [ingress operating guide](../slack-ingress/README.md#the-target-is-production).
 
-`SLACK_ALLOWED_CHANNELS` decides where the app answers at all. A mention, a direct message, an edit and a click are all held to it, and outside the conversations it names the app does nothing and says nothing. Production is closed while it is unset: a click starts paid research, so a deployed server takes one only where it has been told to. A direct message is answered only when its own `D…` conversation id is on the list.
 
 The token and secret are the two settings above: the app is installed in one workspace, and an install through Vercel Connect would change how `lib/slack-api.ts` finds its token.
 
 The loopback test exercises a signed mention, confirmation and admission to the shared research session. A workspace that refuses the progress block gets the card once more with progress as text, which then stays that way for the thread.
 
-Not built yet: starting from a company name instead of a domain, draft buttons on the account's card, editing a draft inside the review (ask the agent for a new version instead), and connecting LinkedIn from Slack. Until a model is configured (`RESEARCH_MODEL`), a question in a thread is answered with a pointer to the account page.
+To revise a draft, ask the agent in the account thread. To connect a LinkedIn sender, pin the rep’s UniPile account in the server settings. A rep can connect read-only LinkedIn lookups separately in a direct message.
 
 ### The Socket Mode relay
 
