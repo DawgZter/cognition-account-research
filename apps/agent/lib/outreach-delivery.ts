@@ -25,35 +25,53 @@
 //     timeout, a server error, an answer that confirms nothing, or a press that died part-way, stays
 //     "not confirmed" for good: the rep is told to look, and nothing here sends it again.
 //
+//   On LinkedIn an offer is one of three things.  The saved note, which goes as an invitation to someone
+//     the rep is not connected with and as a message to someone they are. An invitation with no note,
+//     which needs no saved copy at all: it is a person on the record and nothing else, and it carries no
+//     text anywhere, in the review, in the record or in the request. And the saved copy as a comment under
+//     a post of that person's, or a reply under one comment there. The words are always the saved copy of
+//     the outreach writer (lib/outreach.ts). Nothing here writes any, and none come from the agent.
+//
 // Slack is not known here. lib/slack-outreach.ts draws an offer for its rep and turns a click into a press.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isAddress, mimeOf, type MailThread, type Written } from './gmail.ts';
-import { latestDraft } from './outreach.ts';
+import { latestDraft, outreachContact } from './outreach.ts';
 import { linkedinSeat, mailboxOf, outreachSettings, type Actor, type Mailbox, type OutreachSettings, type Seat } from './outreach-accounts.ts';
 import { now, readDocument, updateDocument } from './store.ts';
-import { linkedinSlug, profileUrl } from './unipile.ts';
+import { linkedinPost, linkedinSlug, profileUrl, sameName, type Post, type Relation } from './unipile.ts';
 
 export type Channel = 'email' | 'linkedin';
-// What a press can write: an email sent or saved as a draft, an invite or a message on LinkedIn.
-export type Act = 'send' | 'save' | 'invite' | 'message';
+// What a LinkedIn offer is of: the saved note, an invitation with no note, or the saved copy as a comment.
+export type LinkedinKind = 'note' | 'connect' | 'comment';
+// What a press can write: an email sent or saved as a draft, and on LinkedIn an invite, a message or a comment.
+export type Act = 'send' | 'save' | 'invite' | 'message' | 'comment';
 export type Offer = {
   v: 1;
   id: string;
   channel: Channel;
+  // LinkedIn only. An offer saved before there was more than one kind is of the note.
+  kind?: LinkedinKind;
   domain: string;
-  // The person the draft is to, and the version of it this offer shows.
+  // The person it is to, and the version of their draft this offer shows. An invitation with no note
+  // shows no draft and has none.
   person: string;
-  draft: string;
+  draft?: string;
   // The one Slack user who may act on it, and the conversation it was shown in.
   actor: Actor;
   place: { channelId: string; threadTs?: string };
   // Exactly who it goes to and from, as the review shows them: an email address or a LinkedIn profile
   // address, and the rep's mailbox or the name on their LinkedIn account (with its UniPile id).
-  to: { name: string; address: string };
+  to: { name: string; title?: string; address: string };
   from: { name: string; account?: string };
-  // Exactly what goes: the subject of an email, and the text.
+  // Exactly what goes: the subject of an email, and the text. An invitation with no note has no text.
   subject?: string;
   text: string;
+  // LinkedIn: how the rep's account stood to the person when the review was made, which decides what the
+  // review offers. It is read again at the press.
+  relation?: Relation;
+  // A comment: the post it goes under, by LinkedIn's own number for it, the comment it replies under when
+  // it is a reply, and what the review shows of the post.
+  post?: { activity: string; comment?: string; url: string; author: string; excerpt: string };
   // The mailbox's own Gmail signature goes under the text.
   signed?: boolean;
   // The conversation the email is a reply in, and the message it goes under.
@@ -121,7 +139,7 @@ const change = (id: string, apply: (offer: Offer) => void | false) =>
 // in `address`, for the rep alone.
 export type Prepared =
   | { ok: true; offer: Offer }
-  | { ok: false; channel: Channel; reason: 'no_draft' | 'no_address' | 'off' | 'not_configured' | 'not_connected' | 'not_allowed' | 'error'; note: string; address?: string };
+  | { ok: false; channel: Channel; reason: 'no_person' | 'no_draft' | 'no_address' | 'no_post' | 'already' | 'pending' | 'off' | 'not_configured' | 'not_connected' | 'not_allowed' | 'error'; note: string; address?: string };
 const MAIL_NOTE = {
   not_configured: 'Gmail is not set up on this server.',
   not_connected: 'The rep’s Gmail is not connected.',
@@ -145,20 +163,37 @@ const SEAT_WHY = {
   error: 'Your LinkedIn account could not be confirmed just now, so nothing was sent. Press again in a moment.',
 } as const;
 
-export type Ask = { domain: string; channel: Channel; person?: string; fresh?: boolean };
-// Reads the draft, the recipient and the sender, and saves what the rep may approve. `fresh` asks for a
-// new email where the mailbox already has a conversation with the person. It writes to no provider.
+// `person` is a key or a name the rep used. `fresh` asks for a new email where the mailbox already has a
+// conversation with the person. `kind` says what a LinkedIn offer is of, and `post` is the address of the
+// post a comment goes under.
+export type Ask = { domain: string; channel: Channel; person?: string; fresh?: boolean; kind?: LinkedinKind; post?: string };
+// A link as it reads in a Slack message, which wraps it and escapes its ampersands.
+const linkOf = (value: unknown) => String(value ?? '').trim().replace(/^<|>$/g, '').split('|')[0].replaceAll('&amp;', '&');
+// Reads the person, the saved copy where the offer has any, and the sender, and saves what the rep may
+// approve. On LinkedIn it also reads, as the rep's own account, how they stand to the person or what the
+// post is, so the review offers only what can go. It writes to no provider.
 export async function prepareOffer(ask: Ask, actor: Actor, place: Offer['place'], deps: DeliveryDeps = {}): Promise<Prepared> {
   const { domain, channel } = ask;
+  const kind: LinkedinKind | undefined = channel === 'linkedin' ? (ask.kind ?? 'note') : undefined;
   const no = (reason: Extract<Prepared, { ok: false }>['reason'], text: string, address?: string): Prepared => ({ ok: false, channel, reason, note: text, ...(address ? { address } : {}) });
-  const found = await latestDraft(domain, ask.person);
-  if (!found.ready) return no('no_draft', found.note);
   const settings = settingsOf(deps);
-  const { draft, copy } = found;
+  if (channel === 'linkedin' && !settings.sendLinkedin) return no('off', 'Sending on LinkedIn is not switched on for this server.');
+  // Who. A name the rep used becomes the key of one published person, or the offer is not made. An
+  // invitation with no note has no draft to point at a person, so the record points at them.
+  const named = ask.person || kind === 'connect' ? await outreachContact(domain, ask.person) : null;
+  if (named && !named.ready) return no('no_person', named.note);
+  // What. The saved copy, read for every offer that carries words, and for none that does not.
+  const found = kind === 'connect' ? null : await latestDraft(domain, named?.person);
+  if (found && !found.ready) return no('no_draft', found.note);
+  const person = found?.draft.person ?? named?.person;
+  const to = found?.to ?? named?.to;
+  if (!person || !to) return no('no_draft', `Nothing is saved for ${domain} to review.`);
   const at = now();
-  const base = { v: 1 as const, id: randomBytes(12).toString('hex'), channel, domain, person: draft.person, draft: draft.id, actor, place, state: 'offered' as const, createdAt: at, updatedAt: at };
+  const base = { v: 1 as const, id: randomBytes(12).toString('hex'), channel, domain, person, ...(found ? { draft: found.draft.id } : {}), actor, place, state: 'offered' as const, createdAt: at, updatedAt: at };
   let offer: Offer;
   if (channel === 'email') {
+    if (!found) return no('no_draft', `No draft is saved for ${domain}. Ask for one first.`);
+    const copy = found.copy;
     const address = settings.sandbox.email ?? found.to.email?.toLowerCase();
     if (!isAddress(address)) return no('no_address', `No work email at ${domain} is on file for ${found.to.name}, so there is no address to send to. The account page shows what was looked up.`);
     const mailbox = await mailboxFor(deps, actor);
@@ -183,26 +218,56 @@ export async function prepareOffer(ask: Ask, actor: Actor, place: Offer['place']
       ...(settings.sandbox.email ? { sandbox: true } : {}),
     };
   } else {
-    if (!settings.sendLinkedin) return no('off', 'Sending on LinkedIn is not switched on for this server. The note stays in the thread for the rep to use.');
-    const slug = settings.sandbox.linkedin ?? linkedinSlug(found.to.linkedinUrl);
-    if (!slug) return no('no_address', `No LinkedIn profile is on file for ${found.to.name}.`);
+    const slug = settings.sandbox.linkedin ?? linkedinSlug(to.linkedinUrl);
+    if (!slug) return no('no_address', `No LinkedIn profile is on file for ${to.name}.`);
+    // An invitation with no note carries no words. Everything else carries the saved copy and only that.
+    const words = kind === 'connect' ? '' : (found?.copy.linkedin ?? '');
+    if (kind !== 'connect' && !words) return no('no_draft', `No LinkedIn copy is saved for ${to.name}. Ask for one first.`);
     const seat = await seatFor(deps, actor);
     if (!seat.ok) {
       if (seat.reason === 'error') console.error('The LinkedIn account could not be confirmed: ' + (seat.detail ?? ''));
       return no(seat.reason, SEAT_NOTE[seat.reason]);
     }
-    offer = { ...base, to: { name: found.to.name, address: profileUrl(slug) }, from: { name: seat.name, account: seat.accountId }, text: copy.linkedin, ...(settings.sandbox.linkedin ? { sandbox: true } : {}) };
+    const shown = { ...base, kind, to: { name: to.name, ...(to.title ? { title: to.title } : {}), address: profileUrl(slug) }, from: { name: seat.name, account: seat.accountId }, text: words, ...(settings.sandbox.linkedin ? { sandbox: true } : {}) };
+    if (kind === 'comment') {
+      const target = linkedinPost(linkOf(ask.post));
+      if (!target) return no('no_post', 'That is not the address of one LinkedIn post, or of one comment on it. Ask the rep for the link to the post.');
+      let post: Post;
+      try {
+        post = await seat.client.post(seat.accountId, target);
+      } catch (error) {
+        console.error('A LinkedIn post could not be read: ' + said(error));
+        return no('no_post', 'That LinkedIn post could not be read as the rep’s account just now.');
+      }
+      // The copy was written to one person, so it goes under a post of theirs and under no other.
+      if (!sameName(post.author.slug, slug)) return no('no_post', `That post is not by ${to.name}. A comment is offered only under a post by the person the copy was written for.`);
+      if (!post.canComment) return no('no_post', 'LinkedIn does not let the rep’s account comment on that post.');
+      offer = { ...shown, post: { ...target, url: post.url, author: post.author.name || to.name, excerpt: post.excerpt } };
+    } else {
+      // How the rep's account stands to the person, so the review offers what can go. Where LinkedIn
+      // cannot be asked just now the review is still made, and the press asks again.
+      let relation: Relation = 'unknown';
+      try {
+        relation = (await seat.client.member(seat.accountId, slug)).relation;
+      } catch (error) {
+        console.error('A LinkedIn member could not be read: ' + said(error));
+      }
+      if (relation === 'self') return no('no_address', `The LinkedIn profile on file for ${to.name} is the rep’s own.`);
+      if (relation === 'pending') return no('pending', `An invitation from the rep to ${to.name} is already pending on LinkedIn, so there is nothing to send until it is answered.`);
+      if (kind === 'connect' && relation === 'connected') return no('already', `The rep is already connected with ${to.name} on LinkedIn, so there is no invitation to send.`);
+      offer = { ...shown, relation };
+    }
   }
   await updateDocument<Offer>(OFFERS + offer.id, (current) => (current ? false : offer));
-  note({ step: 'offered', channel, reply: Boolean(offer.thread), sandbox: Boolean(offer.sandbox) });
+  note({ step: 'offered', channel, kind, reply: Boolean(offer.thread), sandbox: Boolean(offer.sandbox) });
   return { ok: true, offer };
 }
 
 // ---------------------------------------------------------------- The ledger
 // What may arrive once, as a key. An email is the same text to the same address, whoever sends it and
 // whether as a reply or not. A saved draft is the same text in the same mailbox and conversation. An
-// invite is one LinkedIn account to one profile, whatever the note. A message is the same text to the
-// same profile.
+// invite is one LinkedIn account to one profile, with a note or without one. A message is the same text
+// to the same profile. A comment is the same text under the same post, or under the same comment there.
 function targetOf(offer: Offer, act: Act) {
   const words = sha(offer.text.replace(/\s+/g, ' ').trim());
   const key =
@@ -212,7 +277,9 @@ function targetOf(offer: Offer, act: Act) {
         ? ['gmail-draft', offer.from.name, offer.to.address, offer.thread?.id ?? '', words]
         : act === 'invite'
           ? ['invite', offer.from.account ?? '', offer.to.address]
-          : ['message', offer.to.address, words];
+          : act === 'comment'
+            ? ['comment', offer.post?.activity ?? '', offer.post?.comment ?? '', words]
+            : ['message', offer.to.address, words];
   return TARGETS + sha(JSON.stringify(key)).slice(0, 40);
 }
 // Takes the target for one press. Returns the record that stands in the way, or null when it was taken.
@@ -266,9 +333,10 @@ const STORE = 'This could not be recorded just now, so nothing was sent. Press a
 const where = (channel: Channel) => (channel === 'email' ? 'Gmail' : 'LinkedIn');
 const already = (offer: Offer, act: Act, standing: Target) => {
   const other = standing.by.userId !== offer.actor.userId ? ` by <@${standing.by.userId.replace(/[^A-Z0-9]/gi, '')}>` : '';
-  if (standing.phase !== 'done') return `An earlier attempt to ${act === 'save' ? 'save this' : 'send this to ' + offer.to.name} was never confirmed, so it is not ${act === 'save' ? 'saved' : 'sent'} again from here. Check ${where(offer.channel)} first.`;
+  if (standing.phase !== 'done') return `An earlier attempt to ${act === 'save' ? 'save this' : act === 'comment' ? 'post this' : 'send this to ' + offer.to.name} was never confirmed, so it is not ${act === 'save' ? 'saved' : act === 'comment' ? 'posted' : 'sent'} again from here. Check ${where(offer.channel)} first.`;
   if (act === 'save') return 'This draft is already in your Gmail drafts. Nothing was saved again.';
   if (act === 'invite') return `An invite to ${offer.to.name} was already sent from this LinkedIn account${other}. Nothing was sent again.`;
+  if (act === 'comment') return `This exact comment was already posted there${other}. Nothing was posted again.`;
   return `This exact ${act === 'send' ? 'email' : 'message'} was already sent to ${offer.to.name}${other}. Nothing was sent again.`;
 };
 
@@ -291,16 +359,26 @@ export async function actOnOffer(id: string, press: Press, deps: DeliveryDeps = 
   }
 
   // The records as they stand now. The offer shows one version of one draft to one address: if any of
-  // that has moved, the rep has not seen what would go.
+  // that has moved, the rep has not seen what would go. An invitation with no note shows a person and no
+  // draft, so it is held to the person, and to carrying no words at all.
   const settings = settingsOf(deps);
-  const found = await latestDraft(offer.domain, offer.person);
-  if (!found.ready || found.draft.id !== offer.draft) return { kind: 'closed', why: SUPERSEDED };
-  if (offer.channel === 'email') {
-    const address = settings.sandbox.email ?? found.to.email?.toLowerCase();
-    if (address !== offer.to.address || found.copy.body !== offer.text || (!offer.thread && found.copy.subject !== offer.subject)) return { kind: 'closed', why: SUPERSEDED };
+  const kind: LinkedinKind | undefined = offer.channel === 'linkedin' ? (offer.kind ?? 'note') : undefined;
+  let ownSubject = offer.subject;
+  if (kind === 'connect') {
+    const who = await outreachContact(offer.domain, offer.person);
+    const slug = who.ready ? (settings.sandbox.linkedin ?? linkedinSlug(who.to.linkedinUrl)) : null;
+    if (!slug || profileUrl(slug) !== offer.to.address || offer.text || offer.draft) return { kind: 'closed', why: SUPERSEDED };
   } else {
-    const slug = settings.sandbox.linkedin ?? linkedinSlug(found.to.linkedinUrl);
-    if (!slug || profileUrl(slug) !== offer.to.address || found.copy.linkedin !== offer.text) return { kind: 'closed', why: SUPERSEDED };
+    const found = await latestDraft(offer.domain, offer.person);
+    if (!found.ready || found.draft.id !== offer.draft) return { kind: 'closed', why: SUPERSEDED };
+    if (offer.channel === 'email') {
+      const address = settings.sandbox.email ?? found.to.email?.toLowerCase();
+      if (address !== offer.to.address || found.copy.body !== offer.text || (!offer.thread && found.copy.subject !== offer.subject)) return { kind: 'closed', why: SUPERSEDED };
+      ownSubject = found.copy.subject;
+    } else {
+      const slug = settings.sandbox.linkedin ?? linkedinSlug(found.to.linkedinUrl);
+      if (!slug || profileUrl(slug) !== offer.to.address || found.copy.linkedin !== offer.text) return { kind: 'closed', why: SUPERSEDED };
+    }
   }
 
   if (press.act === 'fresh') {
@@ -308,13 +386,16 @@ export async function actOnOffer(id: string, press: Press, deps: DeliveryDeps = 
     const next = await change(id, (current) => {
       if (current.state !== 'offered' || !current.thread) return false;
       delete current.thread;
-      current.subject = found.copy.subject;
+      current.subject = ownSubject;
     });
     return next?.state === 'offered' ? { kind: 'changed', offer: next } : { kind: 'state', offer: asRead(next ?? offer, nowMs) };
   }
 
+  // A press does what its review is of, and nothing else: an invitation with no note cannot become a
+  // message, and a comment cannot become an invitation.
   const act = press.act;
-  if ((offer.channel === 'email') !== (act === 'send' || act === 'save')) return { kind: 'closed', why: GONE };
+  const allowed: Act[] = offer.channel === 'email' ? ['send', 'save'] : kind === 'connect' ? ['invite'] : kind === 'comment' ? ['comment'] : ['invite', 'message'];
+  if (!allowed.includes(act)) return { kind: 'closed', why: GONE };
   if (!press.click) return { kind: 'again', offer, why: NO_CLICK };
 
   // The sender, asked for again and held against what the review showed. Everything that is only read
@@ -347,9 +428,17 @@ export async function actOnOffer(id: string, press: Press, deps: DeliveryDeps = 
     if (!seat.ok) return { kind: 'again', offer, why: SEAT_WHY[seat.reason] };
     if (!slug) return { kind: 'closed', why: GONE };
     if (seat.accountId !== offer.from.account || seat.name !== offer.from.name) return { kind: 'closed', why: 'The LinkedIn account connected for you is not the one this review showed, so nothing was sent. Ask for the review again.' };
-    // The member is looked up as the rep's account only now, after their press, and the write goes to
-    // the id that lookup returned for this profile and to no other (lib/unipile.ts).
-    write = () => (act === 'invite' ? seat.client.invite(seat.accountId, slug, offer.text) : seat.client.message(seat.accountId, slug, offer.text));
+    const post = offer.post;
+    if (act === 'comment' && !post) return { kind: 'closed', why: GONE };
+    // The member, or the post, is read again as the rep's account at the write, and the write goes to the
+    // id that read returned for this profile or this post and to no other (lib/unipile.ts). An invitation
+    // with no note is given no words: its request carries none.
+    write = () =>
+      act === 'invite'
+        ? seat.client.invite(seat.accountId, slug, kind === 'connect' ? undefined : offer.text)
+        : act === 'comment' && post
+          ? seat.client.comment(seat.accountId, { activity: post.activity, ...(post.comment ? { comment: post.comment } : {}) }, offer.text, slug)
+          : seat.client.message(seat.accountId, slug, offer.text);
   }
 
   // 1. Take the offer, in one step with the check that it may be taken.
