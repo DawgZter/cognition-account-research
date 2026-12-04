@@ -9,12 +9,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
-for (const name of ['VERCEL', 'ACCOUNT_STORE', 'RESEARCH_MODEL', 'DEEPLINE_STUB_FAIL', 'THE_ORG_API_KEY', 'XAI_API_KEY', 'RESEARCH_MAX_SOURCE_READS', 'RESEARCH_MAX_X_SEARCHES']) delete process.env[name];
+for (const name of ['VERCEL', 'ACCOUNT_STORE', 'RESEARCH_MODEL', 'DEEPLINE_STUB_FAIL', 'THE_ORG_API_KEY', 'XAI_API_KEY', 'RESEARCH_MAX_SOURCE_READS', 'RESEARCH_MAX_X_SEARCHES', 'PROFILE_LOOKUP_MCP_URL', 'PROFILE_LOOKUP_MCP_TOKEN', 'RESEARCH_MAX_PROFILE_LOOKUPS']) delete process.env[name];
 Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 'x-signals-test-')), 'accounts'), DEEPLINE_BIN: join(fixtures, 'deepline-stub.mjs'), ORG_CHART_SOURCE: 'off' });
 
-const { newRun, readAccount } = await import('../lib/store.ts');
+const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
-const { attachGroupProfiles, findXHandles, PAGE_COPY, PROFILE_SEARCH, searchAccountPosts, verifyPageHandles, xLimits, xState } = await import('../lib/x-signals.ts');
+const { attachGroupProfiles, attachProfileHandle, findXHandles, PAGE_COPY, PROFILE_SEARCH, searchAccountPosts, verifyPageHandles, xLimits, xSearchAllowance, xState } = await import('../lib/x-signals.ts');
+const { groupOnX } = await import('../lib/x-coverage.ts');
+const { discoverGroupProfiles, discoveryLimits, PROFILE_MCP } = await import('../lib/x-discovery.ts');
 const { xSearchSettings } = await import('../lib/x-search.ts');
 
 const domain = 'icons.example.com';
@@ -191,7 +193,7 @@ test('a search covers the buying group by default, says who it could not cover, 
   // lists waits to be named, and nobody's profile is asked for twice in a run.
   const first = await search();
   assert.deepEqual([xai.calls, asked.length], [[['ada_builds', 'gracehopper'], ['postshq']], 1]);
-  assert.deepEqual([first.status, first.lookup, first.allowance], ['found', 'confirmed', { allowed: 6, used: 2 }]);
+  assert.deepEqual([first.status, first.lookup, first.allowance], ['found', 'confirmed', { allowed: 12, used: 2 }]);
   assert.deepEqual(first.coverage, {
     searched: [{ handle: 'postshq', whose: 'the company’s own account' }, { handle: 'ada_builds', whose: 'Ada Lovelace' }, { handle: 'gracehopper', whose: 'Grace Hopper' }],
     noHandle: [{ key: 'edsger-dijkstra', name: 'Edsger Dijkstra', why: 'The provider’s profile of them states no X handle.' }],
@@ -269,6 +271,243 @@ test('a search covers the buying group by default, says who it could not cover, 
   assert.deepEqual([(await elsewhere({ scope: 'people' })).code, (await elsewhere({ scope: 'company' })).code, xai.calls.length, asked.length], ['no_people_handles', 'no_company_handle', before, 1]);
 });
 
+// The account of the test above, as it left it: five of the run's twelve search requests used, Ada and
+// Grace published with a verified handle, Edsger published with none, and the company's own account.
+test('a survey asks for no topic and reads each person by themselves, and a later one reads only who has not been read', async () => {
+  const account = 'posts.example.com';
+  // Nobody is left to look up, so the provider's index is not asked again.
+  const profiles = async () => assert.fail('every published person was asked about already');
+  const survey = (input = {}, env = {}) => searchAccountPosts(account, input, { read, http, profiles, env: { XAI_API_KEY: KEY, ...env }, now: NOW, sleep: async () => {} });
+  const lead = (handle, id, postedOn, passage) => ({ handle, post_url: `https://x.com/${handle}/status/${id}`, posted_on: postedOn, is_reply: false, passage, reading: 'What the search makes of it.' });
+  const [adas, edsgers, miras] = [idAt('2026-12-01T10:00:00Z'), idAt('2026-12-03T10:00:00Z'), idAt('2026-12-04T10:00:00Z')];
+  posts.set(adas, { handle: 'ada_builds', name: 'Ada L.', text: 'Rewriting the nightly export so that it resumes after a crash. The retry path is still to do.' });
+  posts.set(edsgers, { handle: 'edsger_d', name: 'Edsger Dijkstra', text: 'Still moving the build scripts off the old runner, forty jobs to go.' });
+  posts.set(miras, { handle: 'mirastone', name: 'Mira Stone', text: 'Our flaky test queue doubled this month and nobody owns it yet.' });
+  assert.equal(xSearchAllowance({}), 12);
+
+  // Ada wrote about her work, on a subject nobody asked about. Grace wrote nothing about hers.
+  const sent = [];
+  xai.answer = (body, init) => {
+    sent.push(body);
+    return (body.tools[0].allowed_x_handles[0] === 'ada_builds' ? answering(said([lead('ada_builds', adas, '2026-12-01', 'The retry path is still to do.')]), cite(adas)) : answering(said([]), []))(body, init);
+  };
+  let mark = xai.calls.length;
+  const first = await survey();
+  // One request for each person, and none for the company's account, which is read only when asked for.
+  assert.deepEqual(xai.calls.slice(mark).map((handles) => handles.join()).sort(), ['ada_builds', 'gracehopper']);
+  // The search model is given no topic and is told there is none, and asked for eight posts a person.
+  for (const body of sent) {
+    assert.match(body.input[0].content, /there is no topic to search for/);
+    assert.match(body.input[0].content, /copied word for word/);
+    assert.match(body.input[1].content, /Looking for: what each account wrote about its own work\. No topic is given\.\nReturn at most 8 posts\.$/);
+  }
+  assert.deepEqual([first.survey, first.status, first.allowance, first.window], [true, 'found', { allowed: 12, used: 7 }, { from: '2026-09-08', to: '2026-12-09' }]);
+  assert.equal(first.detail, '2 accounts read: 1 with posts about their own work and 1 with none in the window.');
+  assert.deepEqual(first.accounts.map((one) => [one.handle, one.whose, one.key, one.status, one.posts, one.saved]), [['ada_builds', 'Ada Lovelace', 'ada-lovelace', 'found', 1, undefined], ['gracehopper', 'Grace Hopper', 'grace-hopper', 'no_hits', 0, undefined]]);
+  assert.match(first.accounts[1].detail, /found no post by @gracehopper, written on or after 2026-09-08 and before 2026-12-09, about their own work\.$/);
+  // The post is X's own words under her verified handle, as for any search.
+  assert.deepEqual(first.sources.map((post) => [post.url, post.passage, post.author.key, post.relation, post.link]), [[`https://x.com/ada_builds/status/${adas}`, 'The retry path is still to do.', 'ada-lovelace', 'employee_statement', 'cited']]);
+  assert.match(first.note, /^No topic was asked for\./);
+  assert.deepEqual([first.coverage.searched.map((entry) => entry.handle), first.coverage.noHandle.map((person) => person.key), first.coverage.notAsked.map((entry) => entry.handle)], [['ada_builds', 'gracehopper'], ['edsger-dijkstra'], ['postshq', 'barbaraliskov', 'mirastone']]);
+  // Everybody with no handle has been asked about, and everybody with a handle has been read. This
+  // server is not set up for the separate professional profile lookup, so nobody is owed it.
+  const reached = async () => groupOnX(await readAccount(account), { XAI_API_KEY: KEY });
+  assert.deepEqual(await reached(), {
+    people: [
+      { key: 'ada-lovelace', name: 'Ada Lovelace', handle: true, handleLookup: 'has_handle', discovery: 'not_configured', postsRead: true },
+      { key: 'grace-hopper', name: 'Grace Hopper', handle: true, handleLookup: 'has_handle', discovery: 'not_configured', postsRead: true },
+      { key: 'edsger-dijkstra', name: 'Edsger Dijkstra', handle: false, handleLookup: 'asked', discovery: 'not_configured', postsRead: false },
+    ],
+    handleNotLookedUp: [],
+    discoveryNotMade: [],
+    discoveryRetryable: [],
+    discoveryStillOpen: [],
+    postsNotRead: [],
+    discoveryPass: { configured: false, allowance: { allowed: 12, used: 0, left: 12 } },
+  });
+
+  // Edsger's handle is verified after the survey was made. The record says his posts are unread, and the
+  // next survey asks for him alone: the two already read are handed back and cost nothing.
+  assert.equal((await attachProfileHandle(account, { person: 'edsger-dijkstra', handle: 'edsger_d', provider: 'A provider' })).attached, true);
+  const late = await reached();
+  assert.deepEqual([late.handleNotLookedUp, late.postsNotRead], [[], ['Edsger Dijkstra']]);
+  assert.equal(late.note, 'With a verified handle whose posts no survey of this run has read: Edsger Dijkstra. search_x_posts with no `query` reads only the accounts it has not read.');
+  xai.answer = answering(said([lead('edsger_d', edsgers, '2026-12-03', 'off the old runner, forty jobs to go')]), cite(edsgers));
+  mark = xai.calls.length;
+  const second = await survey();
+  assert.deepEqual(xai.calls.slice(mark), [['edsger_d']]);
+  assert.deepEqual(second.accounts.map((one) => [one.handle, one.status, one.posts, one.saved]), [['ada_builds', 'found', 1, true], ['gracehopper', 'no_hits', 0, true], ['edsger_d', 'found', 1, undefined]]);
+  assert.deepEqual([second.status, second.sources.map((post) => post.author.key), second.allowance.used, second.coverage.noHandle], ['found', ['ada-lovelace', 'edsger-dijkstra'], 8, []]);
+  assert.deepEqual((await reached()).postsNotRead, []);
+  // With nobody new, a survey asks nothing and spends nothing.
+  const third = await survey();
+  assert.deepEqual([xai.calls.length, third.allowance.used, third.accounts.map((one) => one.saved)], [mark + 1, 8, [true, true, true]]);
+
+  // The company's own account is read when it is asked for, and “nothing” is said only when every
+  // account asked for was read.
+  xai.answer = answering(said([]), []);
+  const company = await survey({ scope: 'company' });
+  assert.deepEqual([xai.calls.at(-1), company.status, company.accounts.map((one) => [one.handle, one.whose, one.status]), company.allowance.used, 'note' in company], [['postshq'], 'no_hits', [['postshq', 'the company’s own account', 'no_hits']], 9, false]);
+
+  // A request that fails has read nobody. It is an error, never “nothing”, and nothing is saved for
+  // that account, so asking again asks xAI again.
+  xai.answer = () => Response.json({ error: 'Internal error' }, { status: 500 });
+  const down = await survey({ handles: ['mirastone'] });
+  assert.deepEqual([down.status, down.accounts.map((one) => [one.handle, one.status, one.posts]), down.sources, down.allowance.used], ['error', [['mirastone', 'error', 0]], [], 10]);
+  assert.match(down.detail, /^0 accounts read: 0 with posts about their own work and 0 with none in the window\. 1 not read, /);
+  assert.match(down.accounts[0].detail, /^xAI’s X Search request returned 500: Internal error, after 2 attempts\.$/);
+  xai.answer = answering(said([lead('mirastone', miras, '2026-12-04', 'Our flaky test queue doubled this month')]), cite(miras));
+  const retried = await survey({ handles: ['mirastone'] });
+  assert.deepEqual([retried.status, retried.accounts.map((one) => [one.handle, one.whose, one.key, one.status, one.posts]), retried.allowance.used], ['found', [['mirastone', 'Mira Stone', undefined, 'found', 1]], 11]);
+
+  // When the run has no request left, an account already read is still handed back, and one that was
+  // not is named as not read instead of being passed over in silence.
+  mark = xai.calls.length;
+  const short = await survey({ handles: ['barbaraliskov', 'mirastone'] }, { RESEARCH_MAX_X_SEARCHES: '11' });
+  assert.deepEqual(short.accounts.map((one) => [one.handle, one.status, one.saved]), [['barbaraliskov', 'not_searched', undefined], ['mirastone', 'found', true]]);
+  assert.match(short.accounts[0].detail, /^Not read\. A run allows 11 X Search requests, of which 0 were left, /);
+  assert.deepEqual([short.status, short.allowance, xai.calls.length], ['found', { allowed: 11, used: 11 }, mark]);
+
+  // Each account's survey is a search of its own on the record, and a step of its own on Activity.
+  const record = await readAccount(account);
+  assert.deepEqual(xState(record).searches.filter((one) => one.survey).map((one) => `${one.handles.join()}: ${one.outcome?.status}`).sort(), ['ada_builds: found', 'edsger_d: found', 'gracehopper: no_hits', 'mirastone: found', 'postshq: no_hits']);
+  // Resolving the company has a step that starts the same way (“Read what Example Systems does”). It
+  // is no search of X, so only the steps that name a handle are these.
+  const steps = record.run.steps.filter((step) => step.label.startsWith('Read what @'));
+  assert.deepEqual(steps.map((step) => `${step.label}: ${step.status}`).sort(), [
+    'Read what @ada_builds posted about their work: done',
+    'Read what @edsger_d posted about their work: done',
+    'Read what @gracehopper posted about their work: done',
+    'Read what @mirastone posted about their work: done',
+    'Read what @mirastone posted about their work: failed',
+    'Read what @postshq posted about their work: done',
+  ]);
+  // The account agent sees the same standing when it reads the account, so a person the signals research
+  // never reached is visible to it.
+  const review = await research.reviewAccount(account);
+  assert.deepEqual(review.buyingGroupOnX.people.map((person) => [person.key, person.handleLookup, person.discovery, person.postsRead]), [['ada-lovelace', 'has_handle', 'not_configured', true], ['grace-hopper', 'has_handle', 'not_configured', true], ['edsger-dijkstra', 'has_handle', 'not_configured', true]]);
+  // A question about one subject is still a search of its own, and is not answered from a survey.
+  xai.answer = answering(said([]), []);
+  const asked = await searchAccountPosts(account, { query: 'which coding agents does the team use day to day', handles: ['ada_builds'] }, { read, http, profiles, env: { XAI_API_KEY: KEY }, now: NOW });
+  assert.deepEqual([asked.status, asked.survey, asked.repeated, xai.calls.at(-1), asked.allowance.used], ['no_hits', undefined, undefined, ['ada_builds'], 12]);
+  assert.match(asked.detail, /that bears on this\.$/);
+});
+
+// The same account again: Ada, Grace and Edsger each have a verified handle and a finished survey, and
+// none of them has been through the separate professional profile lookup. Nothing here makes that lookup:
+// its outcomes are written to the record as the lookup saves them, and the record is read.
+test('the professional profile lookup is a status of its own, which a verified handle and a finished survey do not stand in for', async () => {
+  const account = 'posts.example.com';
+  // A server set up for the lookup, by its one trusted address. The token is made up and goes nowhere.
+  const lookup = { XAI_API_KEY: KEY, PROFILE_LOOKUP_MCP_URL: PROFILE_MCP.url, PROFILE_LOOKUP_MCP_TOKEN: ['token', 'for', 'this', 'test'].join('-') };
+  const reached = async (env = lookup) => groupOnX(await readAccount(account), env);
+  const standing = (result) => result.people.map((person) => [person.key, person.handleLookup, person.discovery, person.postsRead]);
+  const runId = (await readAccount(account)).run.id;
+  const DAY = 86_400_000;
+  const outcome = (key, over = {}) => ({ key, runId, at: new Date().toISOString(), outcome: 'kept_existing', email: 'none', tried: [], settled: true, attempts: 1, detail: 'They already had a verified X handle, which stands.', ...over });
+  const save = (entries, lookups) =>
+    updateAccount(account, (record) => {
+      record.x.discovery = entries;
+      if (lookups !== undefined) record.run.lookups.xProfileLookups = lookups;
+    });
+
+  // Everyone has a handle and was read, and everyone is still owed the lookup.
+  const first = await reached();
+  assert.deepEqual(standing(first), [['ada-lovelace', 'has_handle', 'not_made', true], ['grace-hopper', 'has_handle', 'not_made', true], ['edsger-dijkstra', 'has_handle', 'not_made', true]]);
+  assert.deepEqual(
+    [first.discoveryNotMade, first.discoveryRetryable, first.discoveryStillOpen, first.handleNotLookedUp, first.postsNotRead, first.discoveryPass],
+    [['Ada Lovelace', 'Grace Hopper', 'Edsger Dijkstra'], [], [], [], [], { configured: true, allowance: { allowed: 12, used: 0, left: 12 } }],
+  );
+  assert.match(first.note, /^Not yet put through the separate professional profile lookup, .*: Ada Lovelace, Grace Hopper, Edsger Dijkstra\. A verified handle does not stand in for it\. discover_x_profiles makes it for them by itself\.$/);
+  // A server that is not set up for the lookup owes it to nobody, and lists nobody for it.
+  const off = await reached({ XAI_API_KEY: KEY });
+  assert.deepEqual([off.people.map((person) => person.discovery), off.discoveryNotMade, off.discoveryPass.configured, 'note' in off], [['not_configured', 'not_configured', 'not_configured'], [], false, false]);
+
+  // An outcome counts only while it stands. Ada's settled today. Grace's did not finish in this run.
+  // Edsger's settled longer ago than an outcome is kept for, which is no outcome.
+  await save([outcome('ada-lovelace'), outcome('grace-hopper', { settled: false, outcome: 'lookup_error' }), outcome('edsger-dijkstra', { at: new Date(Date.now() - discoveryLimits.staleMs - DAY).toISOString() })]);
+  const second = await reached();
+  assert.deepEqual(second.people.map((person) => person.discovery), ['done', 'retry_by_name', 'not_made']);
+  assert.deepEqual([second.discoveryNotMade, second.discoveryRetryable, second.discoveryStillOpen], [['Edsger Dijkstra'], [{ key: 'grace-hopper', name: 'Grace Hopper' }], []]);
+  assert.match(second.note, /did not finish in this run: Grace Hopper\. discover_x_profiles tries again for a person whose key is given in `retry`\.$/);
+  // What stands is theirs on any server. What does not is owed only where the lookup can be made.
+  assert.deepEqual((await reached({ XAI_API_KEY: KEY })).people.map((person) => person.discovery), ['done', 'not_configured', 'not_configured']);
+
+  // Grace's lookup has now been tried as often as a run tries one: it is open and cannot be finished, and
+  // is never listed as made. One an earlier run left unfinished is taken up again by itself.
+  await save([outcome('ada-lovelace'), outcome('grace-hopper', { settled: false, outcome: 'lookup_error', attempts: discoveryLimits.attempts }), outcome('edsger-dijkstra', { settled: false, outcome: 'lookup_error', runId: 'an-earlier-run' })]);
+  const third = await reached();
+  assert.deepEqual(third.people.map((person) => person.discovery), ['done', 'left_open', 'not_made']);
+  assert.deepEqual([third.discoveryNotMade, third.discoveryRetryable, third.discoveryStillOpen], [['Edsger Dijkstra'], [], [{ name: 'Grace Hopper', why: 'Their lookup did not finish, and it has been tried as often as it will be in this run.' }]]);
+  assert.match(third.note, /is still open and cannot be finished in this run: Grace Hopper\. Say so\. It was not made, and it is not a sign that they have no profile\./);
+
+  // A member published late, who already has a verified handle from the company's own page. She is owed
+  // the lookup like anyone else, and her posts are unread.
+  await research.publishPerson(account, { key: 'barbara-liskov', relevance: 'Returned by a role search for engineering.' });
+  const fourth = await reached();
+  assert.deepEqual(fourth.people.find((person) => person.key === 'barbara-liskov'), { key: 'barbara-liskov', name: 'Barbara Liskov', handle: true, handleLookup: 'has_handle', discovery: 'not_made', postsRead: false });
+  assert.deepEqual([[...fourth.discoveryNotMade].sort(), fourth.postsNotRead, fourth.handleNotLookedUp], [['Barbara Liskov', 'Edsger Dijkstra'], ['Barbara Liskov'], []]);
+  // The lookup's own round says the same of each person, by the same rule: who the next call takes, and
+  // who it leaves. This server is not set up for it here, so it reports and asks nobody.
+  const round = await discoverGroupProfiles(account, {}, { read, http, env: { XAI_API_KEY: KEY } });
+  const next = Object.fromEntries(round.people.map((person) => [person.key, person.next]));
+  assert.deepEqual([round.status, next], ['unavailable', { 'ada-lovelace': 'none', 'grace-hopper': 'none', 'barbara-liskov': 'lookup', 'edsger-dijkstra': 'lookup' }]);
+  assert.match(round.people.find((person) => person.key === 'grace-hopper').detail, /It has been tried as often as it will be in this run\.$/);
+
+  // The run allows lookups for so many people. With one left, one of the two is named as still to make
+  // and the other as open, with the reason, so nothing reads as finished that is not.
+  await save((await readAccount(account)).x.discovery, 11);
+  const fifth = await reached();
+  assert.deepEqual([fifth.discoveryNotMade.length, fifth.discoveryStillOpen.map((person) => person.name).sort(), fifth.discoveryPass.allowance], [1, [[...fourth.discoveryNotMade].find((name) => !fifth.discoveryNotMade.includes(name)), 'Grace Hopper'].sort(), { allowed: 12, used: 11, left: 1 }]);
+  assert.ok(fifth.discoveryStillOpen.some((person) => person.why === 'This run allows profile lookups for 12 people and has none left for them.'));
+  // With none left, nobody is listed as still to make.
+  await save((await readAccount(account)).x.discovery, 12);
+  const sixth = await reached();
+  assert.deepEqual([sixth.discoveryNotMade, sixth.discoveryRetryable, sixth.discoveryStillOpen.map((person) => person.name).sort(), sixth.postsNotRead], [[], [], ['Barbara Liskov', 'Edsger Dijkstra', 'Grace Hopper'], ['Barbara Liskov']]);
+});
+
+test('a profile lookup the provider did not answer is asked again, twice in a run at most, and is never kept as an answer', async () => {
+  const account = 'retry.example.com';
+  assert.equal((await research.admitRun(account, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).admitted, true);
+  await research.resolveAccount(account);
+  await research.findPeople(account, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await research.publishPerson(account, { key, relevance: 'Returned by a role search for engineering.' });
+  const profile = (name, linkedin, slug) => ({ basic_profile: { name }, social_handles: { professional_network_identifier: { profile_url: 'https://www.linkedin.com/in/' + linkedin }, twitter_identifier: { slug } } });
+  const outcome = { asked: 0, fails: true };
+  const profiles = async () => {
+    outcome.asked++;
+    if (outcome.fails) throw new Error('The provider timed out.');
+    return { profiles: [profile('Ada Lovelace', 'ada-lovelace', 'ada_codes'), profile('Grace Hopper', 'grace-hopper', '')] };
+  };
+  const reached = async () => groupOnX(await readAccount(account), {});
+
+  // The provider does not answer. That is said of each person, and it is no answer about either.
+  const first = await attachGroupProfiles(account, { profiles });
+  assert.deepEqual(first.looked.map((one) => [one.key, one.unfinished, one.handle]), [['ada-lovelace', true, undefined], ['grace-hopper', true, undefined]]);
+  assert.match(first.looked[0].outcome, /^The provider could not be asked: The provider timed out\./);
+  assert.deepEqual(xState(await readAccount(account)).profiles.map((lookup) => [lookup.key, lookup.unfinished, lookup.attempts]), [['ada-lovelace', true, 1], ['grace-hopper', true, 1]]);
+  assert.deepEqual((await reached()).handleNotLookedUp, ['Ada Lovelace', 'Grace Hopper']);
+
+  // So the next call asks again, and what the provider then says replaces the failure.
+  outcome.fails = false;
+  const second = await attachGroupProfiles(account, { profiles });
+  assert.deepEqual([outcome.asked, second.looked.map((one) => [one.key, one.handle, one.unfinished])], [2, [['ada-lovelace', 'ada_codes', undefined], ['grace-hopper', undefined, undefined]]]);
+  assert.deepEqual(xState(await readAccount(account)).profiles.map((lookup) => [lookup.key, lookup.handle, lookup.unfinished, lookup.attempts]), [['ada-lovelace', 'ada_codes', undefined, undefined], ['grace-hopper', undefined, undefined, undefined]]);
+  assert.deepEqual([(await reached()).handleNotLookedUp, (await attachGroupProfiles(account, { profiles })).looked, outcome.asked], [[], [], 2]);
+
+  // A provider that keeps failing is asked twice in a run and then left, until the next run.
+  const stuck = 'stuck.example.com';
+  assert.equal((await research.admitRun(stuck, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).admitted, true);
+  await research.resolveAccount(stuck);
+  await research.findPeople(stuck, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  await research.publishPerson(stuck, { key: 'ada-lovelace', relevance: 'Returned by a role search for engineering.' });
+  Object.assign(outcome, { asked: 0, fails: true });
+  for (let call = 0; call < 3; call++) await attachGroupProfiles(stuck, { profiles });
+  assert.deepEqual([outcome.asked, xLimits.profileAttempts, xState(await readAccount(stuck)).profiles.map((lookup) => [lookup.key, lookup.unfinished, lookup.attempts])], [2, 2, [['ada-lovelace', true, 2]]]);
+  // It still does not count as a lookup that was made.
+  assert.deepEqual(groupOnX(await readAccount(stuck), {}).handleNotLookedUp, ['Ada Lovelace']);
+});
+
 test('a profile gives a handle only when it is that person’s own, and a group published earlier gains its handles on a refresh', async () => {
   const account = 'profiles.example.com';
   assert.equal((await research.admitRun(account, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).admitted, true);
@@ -329,4 +568,61 @@ test('the copy is one fixed provider action, asked the way that was verified to 
   const tool = (name) => readFileSync(fileURLToPath(new URL(`../agent/subagents/signals/tools/${name}.ts`, import.meta.url)), 'utf8');
   assert.ok(tool('find_x_handles').includes('execute: ({ domain, url }, ctx) => findXHandles(domain, url, signalDeps(ctx)),'));
   assert.ok(tool('search_x_posts').includes('await searchAccountPosts(domain, { query, scope, handles }, signalDeps(ctx))'));
+});
+
+// What only the specialist can do is held by what it is told. No test can show that a model follows it:
+// that takes a research run.
+test('the specialist is told to read people’s posts with no topic first, to sort what they show, and to reach whoever was published late', async () => {
+  const text = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
+  const guide = text('../agent/subagents/signals/instructions.md');
+  // The people lane starts without a topic, and the specialist chooses between the two ways of asking.
+  assert.match(guide, /Start that lane without a topic/);
+  assert.match(guide, /\*\*A survey\*\*, with no `query`, reads what each person wrote about their own work/);
+  assert.match(guide, /\*\*A question\*\*, with a `query`, searches by meaning for posts that bear on one thing/);
+  assert.match(guide, /Which you use, and when, is yours to decide from what you have learned so far/);
+  assert.match(guide, /A question that finds nothing has shown only that nobody wrote about that one thing/);
+  // What a person's posts are good for comes after the test of a finding, which it does not loosen.
+  const sorting = guide.indexOf('## What a person’s own posts are good for');
+  assert.ok(sorting > guide.indexOf('## What makes a signal') && sorting < guide.indexOf('## Publishing'));
+  for (const kind of [/\*\*Work they still have to carry\.\*\*/, /\*\*A tool in their own hands\.\*\*/, /\*\*What they work on, and no more\.\*\*/, /\*\*Nothing about the work\.\*\*/]) assert.match(guide, kind);
+  assert.match(guide, /Put it to the three questions above like any other source/);
+  assert.match(guide, /Do not publish a finding so as to have something to show for a person/);
+  assert.match(guide, /For each published person whose posts were read, add one line on what they write about working on/);
+  // Whoever is published while it works is reached before it finishes, and after it when need be.
+  assert.match(guide, /So after that last call, run the survey once more/);
+  assert.match(guide, /If `handleNotLookedUp`, `discoveryNotMade` or `postsNotRead` names anyone/);
+  assert.match(guide, /## A follow-up for people published late\n\n.*Do not run the pass again/);
+  // The professional profile lookup is owed to everyone, a verified handle does not stand in for it, and
+  // one that is open is never reported as made.
+  assert.match(guide, /also one who already has a verified handle and whose posts you have read: a handle does not stand in for it/);
+  assert.match(guide, /If `discoveryRetryable` names anyone, their lookup did not finish\. Call `discover_x_profiles` once with their keys in `retry`/);
+  assert.match(guide, /Never report that lookup as made, and never as a sign that they have no profile/);
+  assert.match(guide, /When `discoveryPass` says the lookup is not set up on this server, nobody is owed it/);
+  assert.match(guide, /Call `discover_x_profiles` for whoever is under `discoveryNotMade`, which includes a person who already has a verified handle/);
+  const root = text('../agent/instructions.md');
+  assert.match(root, /When `handleNotLookedUp`, `discoveryNotMade`, `discoveryRetryable` or `postsNotRead` names someone, delegate to `signals` once more/);
+  assert.match(root, /Every published person is owed that lookup, also one who already has a verified handle/);
+  assert.match(root, /Do this once in a run/);
+  assert.match(root, /`discoveryStillOpen` names people whose profile lookup cannot be finished in this run.*do not delegate for them/);
+  assert.match(root, /Never describe a lookup that is open as made/);
+  assert.match(root, /Only a published finding is cited/);
+  // Both agents read the same standing, from the one place that works it out.
+  const finish = text('../agent/subagents/signals/tools/finish_signals.ts');
+  assert.ok(finish.includes("import { groupOnX } from '../../../../lib/x-coverage.ts';") && finish.includes('buyingGroupOnX: groupOnX(account)'));
+  assert.ok(text('../lib/research.ts').includes('...(open ? { buyingGroupOnX: groupOnX(account) } : {}),'));
+  // It goes by the lookup's own rule for what stands, and holds no copy of it.
+  const coverage = text('../lib/x-coverage.ts');
+  assert.match(coverage, /discoveryStep\(discovered\.get\(person\.key\), runId\)/);
+  assert.doesNotMatch(coverage, /staleMs|attempts/);
+
+  // The tool says the same, and takes a call with no question.
+  const { xTools } = await import('../lib/x-tools.ts');
+  const tool = xTools.search_x_posts;
+  assert.match(tool.description, /Leave `query` out for a survey/);
+  assert.match(tool.description, /it is never a sign that a person has not written about their work/);
+  const takes = (input) => tool.inputSchema.safeParse({ domain: 'example.com', ...input }).success;
+  assert.deepEqual([takes({}), takes({ scope: 'people' }), takes({ query: 'which coding agents the team uses' }), takes({ query: 'short' }), takes({ query: '' })], [true, true, true, false, false]);
+
+  // Nothing here knows an account, a person, a product or a post: what to look for comes from the run.
+  for (const source of [guide, root, tool.description, text('../lib/x-search.ts'), text('../lib/x-signals.ts'), coverage]) assert.doesNotMatch(source, /\bZed\b|zeddotdev|as__cii|GPUI|\bCollab\b|worktree/i);
 });

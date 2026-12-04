@@ -18,6 +18,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation } from './store.ts';
+// The shape of a verified X handle on the record. Only the type is taken, so nothing of that module runs here.
+import type { XHandleRecord } from './x-signals.ts';
 
 // ---------------------------------------------------------------- Words
 const slug = (value: string) => value.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -94,6 +96,8 @@ export function publisherOf(url: URL) {
   return host;
 }
 const X_STATUS = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d{5,25})(?:\/|$)/;
+// The address of an account on X, which is how X's embed service says whose account a post is on.
+const X_ACCOUNT = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/@?([A-Za-z0-9_]{1,15})\/?(?:[?#].*)?$/i;
 const GITHUB_BLOB = /^\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})\/blob\/([^/]+)\/(.+)$/;
 const githubOrgOf = (url: URL) => (hostOf(url) === 'github.com' || hostOf(url) === 'raw.githubusercontent.com' ? url.pathname.split('/')[1]?.toLowerCase() : undefined);
 
@@ -106,7 +110,9 @@ export type PageReader = (url: string) => Promise<{ content: string; url?: strin
 // date. A receipt saved on the record is looked for first, since it is there on every server.
 export type HeldPage = { text: string; date?: string; author?: string; provider: string };
 export type SignalDeps = { read: PageReader; http?: typeof fetch; signal?: AbortSignal; held?: (domain: string, runId: string, url: URL) => HeldPage | undefined };
-type Page = { text: string; truncated: boolean; date?: string; author?: string; title?: string };
+// `author` is the name a page gives its writer. For a post on X that is the name the account shows, which
+// its owner chose, and `handle` is the account itself, as X states it. No other page has a handle.
+type Page = { text: string; truncated: boolean; date?: string; author?: string; handle?: string; title?: string };
 
 // What a page says, without the markup around it, for comparing words with words.
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', mdash: '-', ndash: '-', rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"', hellip: '...' };
@@ -135,12 +141,14 @@ export function sourceDate(input: unknown, nowMs = Date.now()): string | undefin
   return match[1] + (match[2] ? '-' + match[2] + (match[3] ? '-' + match[3] : '') : '');
 }
 // A post on X is read from X's own embed service, which returns the post's words, author and date
-// without a sign-in. The page itself is an empty shell to anything that is not a browser.
+// without a sign-in. The page itself is an empty shell to anything that is not a browser. X answers by
+// the post's id, whatever handle the address was written with, so the account it names is X's word for
+// whose post this is, and the handle in the address is only what the caller wrote.
 async function readX(user: string, id: string, deps: SignalDeps): Promise<Page> {
   const target = `https://twitter.com/${user}/status/${id}`;
   const response = await (deps.http ?? fetch)('https://publish.twitter.com/oembed?' + new URLSearchParams({ url: target, omit_script: '1', dnt: '1' }), { signal: deps.signal });
   if (!response.ok) throw new Error(`X returned ${response.status} for this post. It may be deleted or from a private account.`);
-  const body = (await response.json()) as { html?: string; author_name?: string };
+  const body = (await response.json()) as { html?: string; author_name?: string; author_url?: string };
   const html = clean(body.html);
   // The embed ends with the post's date as its link text, such as "June 5, 2026".
   const stated = html.match(/>\s*([A-Z][a-z]+) (\d{1,2}), (\d{4})\s*<\/a>\s*<\/blockquote>/);
@@ -149,6 +157,7 @@ async function readX(user: string, id: string, deps: SignalDeps): Promise<Page> 
     text: plainText(html.replace(/<\/p>[\s\S]*$/, '')),
     truncated: false,
     author: clean(body.author_name) || undefined,
+    handle: clean(body.author_url).match(X_ACCOUNT)?.[1],
     date: month ? `${stated![3]}-${String(month).padStart(2, '0')}-${stated![2].padStart(2, '0')}` : undefined,
   };
 }
@@ -305,6 +314,97 @@ const peopleFor = (account: Account, list: PersonInput[] = []) => {
   return list
     .map((entry) => personFor(account, entry.name, entry.key))
     .filter((person) => person.name && !seen.has(slug(person.name)) && seen.add(slug(person.name)));
+};
+// Whose words a post on X is. The name an X account shows is whatever its owner typed, and anyone can
+// type somebody else's. So a post is never tied to a person by that name, nor by the name a caller gives.
+// It is tied by the account it is on, which X states, and only through a handle verified for this
+// account, which lib/x-signals.ts keeps on the record with its evidence:
+//   the company's own handle          the company's post, and no one person's
+//   a handle verified for one person  that person's, joined to them when the account holds them
+//   any other handle                  whoever X shows it as, named with the handle and joined to nobody
+// An author who is not joined to a person is named with the handle. Nothing ties them to the account, and
+// a bare name could be read as a person the account holds who happens to share it.
+//
+// The same link decides what the post can be evidence of. `link` says which it is, and is absent for an
+// account nothing ties to the company. A post on such an account is a third party's, whatever it says
+// about itself and however it reached here, by a pasted address or a search's receipt: it cannot be
+// cited in the company's or an employee's own voice (OWN_VOICE), so it supports "reported" at most, and
+// by itself it names nobody on the account (namesNobody).
+const withHandle = (name: string | undefined, handle: string) => (name ? `${name.slice(0, 100)} (@${handle})` : '@' + handle);
+function xAuthor(account: Account, handle: string, shownAs?: string): { author: SignalPerson; link?: 'company' | 'person' } {
+  const verified = (account as Account & { x?: { handles?: XHandleRecord[] } }).x?.handles ?? [];
+  const record = verified.find((entry) => entry.handle.toLowerCase() === handle.toLowerCase());
+  if (!record) return { author: { name: withHandle(shownAs, handle) } };
+  if (record.owner === 'account') return { author: { name: clean(account.identity.name) || shownAs || '@' + handle }, link: 'company' };
+  // The person the evidence names by key, and otherwise the one person on the account by that name.
+  const evidence = record.evidence;
+  const tied = evidence.kind === 'profile' || evidence.kind === 'anchor' ? account.people[evidence.person] : undefined;
+  const people = tied ? [tied] : Object.values(account.people).filter((person) => sameName(person.name, record.person ?? ''));
+  return { author: people.length === 1 ? { name: people[0].name, key: people[0].key } : { name: withHandle(clean(record.person) || shownAs, handle) }, link: 'person' };
+}
+// The relations that speak in the company's or an employee's own voice. On X only a verified account can.
+const OWN_VOICE: SourceRelation[] = [...FIRST_PARTY, 'job_posting'];
+// Whether a record's sources tie anybody to it. Posts on X that are not in the company's or an employee's
+// own voice do not, by themselves: anyone can post about a person, and a rep should not be sent to
+// somebody on a stranger's word. Beside a source that does, the people named stay.
+const namesNobody = (sources: SignalSource[]) => sources.length > 0 && sources.every((source) => source.publisher === 'X' && !OWN_VOICE.includes(source.relation));
+const NAMES_NOBODY =
+  'No person was saved with this record. It rests only on posts on X from accounts that are not verified as the company’s or its people’s, and those tie nobody on the account to what they say. Add a source in the company’s or an employee’s own voice, or verify the account with find_x_handles, and publish again with the people.';
+
+// What a fresh check of a post on X found that bears on copies of it the account already holds.
+//   withdrawn  the post is not on the account its address names, so it is nobody's under that address
+//   outside    the post is on an account nothing ties to the company, with the author it is saved under
+type Stale = { withdrawn: Set<string>; outside: Map<string, SignalPerson> };
+// Brings what the account already holds into line with that check, in every finding and tool that cites
+// the post, so an older copy does not go on saying what the check has just refused. Only those sources
+// change. A record keeps its other sources, its dates and its history. One left with no source is taken
+// down, a tool whose remaining sources no longer carry its adoption is lowered to what they do carry,
+// and the people named come off a record left resting on outside posts alone.
+function correctSaved(a: Account, stale: Stale): boolean {
+  const signals = a.signals;
+  if (!signals || (!stale.withdrawn.size && !stale.outside.size)) return false;
+  const fix = (sources: SignalSource[]) =>
+    sources.flatMap((source): SignalSource[] => {
+      if (stale.withdrawn.has(source.canonical)) return [];
+      const author = stale.outside.get(source.canonical);
+      if (!author) return [source];
+      const relation: SourceRelation = OWN_VOICE.includes(source.relation) ? 'press' : source.relation;
+      const same = relation === source.relation && source.author?.name === author.name && !source.author?.key && !source.author?.role;
+      return [same ? source : { ...source, author, relation }];
+    });
+  const touched = (before: SignalSource[], after: SignalSource[]) => after.length !== before.length || after.some((source, index) => source !== before[index]);
+  let changed = false;
+  signals.findings = signals.findings.flatMap((finding): Finding[] => {
+    const sources = fix(finding.sources);
+    if (!touched(finding.sources, sources)) return [finding];
+    changed = true;
+    return sources.length ? [{ ...finding, sources, people: namesNobody(sources) ? [] : finding.people }] : [];
+  });
+  signals.tools = signals.tools.flatMap((tool): AgenticTool[] => {
+    const sources = fix(tool.sources);
+    if (!touched(tool.sources, sources)) return [tool];
+    changed = true;
+    if (!sources.length) return [];
+    const carried = sources.some((source) => ADOPTION_BASIS[tool.adoption].includes(source.relation));
+    const adoption: AgenticTool['adoption'] = carried ? tool.adoption : sources.some((source) => OWN_VOICE.includes(source.relation)) ? 'mentioned' : 'reported';
+    return [{ ...tool, sources, adoption, people: namesNobody(sources) ? [] : tool.people }];
+  });
+  // A recommendation does not go on citing a finding that was taken down, nor a reason to write now
+  // that rested on it.
+  if (changed && a.outreach) {
+    const held = a.outreach.findings.filter((id) => signals.findings.some((finding) => finding.id === id));
+    if (held.length !== a.outreach.findings.length) {
+      a.outreach.findings = held;
+      if (!signals.findings.some((finding) => held.includes(finding.id) && findingDate(finding))) a.outreach.whyNow = undefined;
+    }
+  }
+  return changed;
+}
+const applyStale = async (account: Account, stale: Stale) => {
+  if (!stale.withdrawn.size && !stale.outside.size) return;
+  await updateAccount(account.domain, (a) => {
+    if (!open(a) || a.run.id !== account.run.id || !correctSaved(a, stale)) return false;
+  });
 };
 
 // ---------------------------------------------------------------- Reading for the agent
@@ -480,10 +580,19 @@ type Dropped = { url: string; reason: string };
 // A page that needs a sign-in is not fetched. It holds up when a receipt of this run holds the passage.
 // For any other page the page itself is what counts, and a receipt stands in only when the page cannot
 // be read or does not show the passage to a signed-out reader.
-async function confirmSources(account: Account, inputs: SourceInput[], deps: SignalDeps): Promise<{ kept: SignalSource[]; dropped: Dropped[] }> {
+// A post on X is published as the words of the account X shows it on, whoever the caller says wrote it:
+// an address that names another account is left out, and the author is worked out from the handles
+// verified for this account (see xAuthor). A post on an account nothing ties to the company is kept as a
+// third party's: `adjusted` says which sources were saved under a weaker relation than they were cited
+// with, and `stale` what the check means for copies the account already holds (see correctSaved).
+async function confirmSources(account: Account, inputs: SourceInput[], deps: SignalDeps): Promise<{ kept: SignalSource[]; dropped: Dropped[]; adjusted: Dropped[]; stale: Stale }> {
   const confirmed: { at: number; source: SignalSource }[] = [];
   const dropped: Dropped[] = [];
-  const held = (await readAccount(account.domain))?.signals;
+  const adjusted: { at: number; note: Dropped }[] = [];
+  const stale: Stale = { withdrawn: new Set(), outside: new Map() };
+  // The record as it stands now: handles and people are added while the signals research works.
+  const current = (await readAccount(account.domain)) ?? account;
+  const held = current.signals;
   const confirmedOrgs = new Set((held?.orgs ?? []).filter((org) => org.confirmed).map((org) => org.name.toLowerCase()));
   const receipts = new Map((held?.receipts ?? []).filter((receipt) => receipt.runId === account.run.id).map((receipt) => [receipt.canonical, receipt]));
   await Promise.all(
@@ -528,6 +637,44 @@ async function confirmSources(account: Account, inputs: SourceInput[], deps: Sig
       const stated = sourceDate(provided?.date ?? page?.date ?? input.date);
       if (input.date && !provided?.date && !page?.date && !stated) return drop(`“${clean(input.date).slice(0, 40)}” is not a date this source could carry. Give YYYY-MM-DD, YYYY-MM or YYYY as the page states it, or leave the date out.`);
       const author = clean(provided?.author?.name ?? page?.author ?? input.author?.name);
+      let by: SignalSource['author'] = author ? { ...personFor(account, author), role: clean(provided?.author?.role ?? input.author?.role).slice(0, 120) || undefined } : undefined;
+      let relation = input.relation;
+      const post = hostOf(url) === 'x.com' ? url.pathname.match(X_STATUS) : null;
+      if (post) {
+        // An address written as x.com/i/status/… names no account. When X could not be asked again and a
+        // receipt confirmed the passage, the address is the receipt's, which was saved under the account
+        // X returned the post for.
+        const cited = post[1].toLowerCase() === 'i' ? undefined : post[1];
+        const handle = page ? page.handle : cited;
+        if (!handle) return drop('X returned this post without saying whose account it is on, so it cannot be published as anyone’s words.');
+        if (cited && cited.toLowerCase() !== handle.toLowerCase()) {
+          stale.withdrawn.add(canonicalUrl(url));
+          return drop(
+            `X shows this post on @${handle}’s account, not @${cited}’s, so it is not @${cited}’s words. If it is the post you mean, cite it by its own address, https://x.com/${handle}/status/${post[2]}, and say whose words they are. Anything the account had saved from the address you gave is taken down.`,
+          );
+        }
+        // The name the account shows is X's or the receipt's, never the caller's. X states no title, so
+        // none is saved for the author of a post.
+        const whose = xAuthor(current, handle, clean(page ? page.author : provided?.author?.name) || undefined);
+        by = whose.author;
+        // The company's own account is the company speaking, not a named person at it.
+        if (whose.link === 'company' && relation === 'employee_statement') relation = 'company_engineering';
+        // An account nothing ties to the company speaks for itself alone. Its post is kept, as a third
+        // party's, and what it was cited as is said back to the caller.
+        if (!whose.link) {
+          stale.outside.set(canonicalUrl(url), whose.author);
+          if (OWN_VOICE.includes(relation)) {
+            adjusted.push({
+              at,
+              note: {
+                url: clean(input.url).slice(0, 200),
+                reason: `@${handle} is not an X account verified as ${account.domain}’s or as one of its people’s, so this post was saved as a third party’s (press), not as ${relation}. It supports “reported” at most, and by itself it ties nobody on the account to what it says. It can be cited in their own voice once find_x_handles lists @${handle} as verified.`,
+              },
+            });
+            relation = 'press';
+          }
+        }
+      }
       confirmed.push({
         at,
         source: {
@@ -537,8 +684,8 @@ async function confirmSources(account: Account, inputs: SourceInput[], deps: Sig
           publisher: publisherOf(url),
           date: stated,
           passage: passage.slice(0, 600),
-          author: author ? { ...personFor(account, author), role: clean(provided?.author?.role ?? input.author?.role).slice(0, 120) || undefined } : undefined,
-          relation: input.relation,
+          author: by,
+          relation,
           supports: clean(input.supports).slice(0, 300),
           readAt: now(),
           checked: provided ? 'provider' : 'page',
@@ -548,7 +695,7 @@ async function confirmSources(account: Account, inputs: SourceInput[], deps: Sig
     }),
   );
   // In the order they were given, whichever page answered first.
-  return { kept: confirmed.sort((a, b) => a.at - b.at).map((entry) => entry.source), dropped };
+  return { kept: confirmed.sort((a, b) => a.at - b.at).map((entry) => entry.source), dropped, adjusted: adjusted.sort((a, b) => a.at - b.at).map((entry) => entry.note), stale };
 }
 // One source per page. A page cited again replaces what was kept for it.
 const mergeSources = (before: SignalSource[], fresh: SignalSource[]) => {
@@ -586,14 +733,16 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
     await done('failed', failure(error));
     throw error;
   }
-  const { kept, dropped } = checked;
+  const { kept, dropped, adjusted } = checked;
   await done(kept.length ? 'done' : 'failed', `${kept.length} of ${input.sources.length} ${input.sources.length === 1 ? 'source' : 'sources'} confirmed`);
+  // What the check refused is corrected in what the account already holds, whether or not this publishes.
+  await applyStale(account, checked.stale);
   if (!kept.length) throw refusal('Nothing was published: no source could be confirmed.', dropped);
   // What a company sells is not a finding about its own engineering work.
   if (kept.every((source) => SELLING.includes(source.relation))) throw new Error('Nothing was published. ' + NOT_ADOPTION + ' Cite a source in the company’s own engineering voice, or leave this out.');
   const date = sourceDate(input.date, Date.now() + 366 * 864e5);
   // Set afresh each time the change is applied, as any change that reports to its caller must be.
-  const out: { saved?: Finding; merged?: boolean } = {};
+  const out: { saved?: Finding; merged?: boolean; unnamed?: boolean } = {};
   await updateAccount(domain, (a) => {
     if (!open(a) || a.run.id !== account.run.id) throw new Error('The run this finding was researched in has ended.');
     const signals = ensure(a);
@@ -605,6 +754,9 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
       signals.findings.find((finding) => finding.kind === clean(input.kind) && [...cited].every((canonical) => finding.sources.some((source) => source.canonical === canonical)));
     out.merged = Boolean(known);
     const at = now();
+    const sources = mergeSources(known?.sources ?? [], kept);
+    const people = peopleFor(a, input.people);
+    out.unnamed = people.length > 0 && namesNobody(sources);
     const saved: Finding = {
       id: known?.id ?? id,
       title: clean(input.title).slice(0, 140),
@@ -613,9 +765,9 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
       kind: clean(input.kind).slice(0, 32),
       strength: input.strength,
       date,
-      people: peopleFor(a, input.people),
+      people: out.unnamed ? [] : people,
       team: clean(input.team).slice(0, 80) || undefined,
-      sources: mergeSources(known?.sources ?? [], kept),
+      sources,
       recordedAt: known?.recordedAt ?? at,
       confirmedAt: at,
       runId: a.run.id,
@@ -629,6 +781,8 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
     ...(out.merged ? { updated: 'The account already held this finding. It was updated, not added again.' } : {}),
     sources: out.saved!.sources.length,
     ...(dropped.length ? { leftOut: dropped } : {}),
+    ...(adjusted.length ? { adjusted } : {}),
+    ...(out.unnamed ? { peopleLeftOut: NAMES_NOBODY } : {}),
   };
 }
 
@@ -663,24 +817,31 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
     await done('failed', failure(error));
     throw error;
   }
-  const { kept } = checked;
+  const { kept, adjusted } = checked;
   const dropped = [...checked.dropped, ...selling.map((source) => ({ url: clean(source.url).slice(0, 200), reason: NOT_ADOPTION }))];
   await done(kept.length ? 'done' : 'failed', `${kept.length} of ${input.sources.length} ${input.sources.length === 1 ? 'source' : 'sources'} confirmed`);
+  // What the check refused is corrected in what the account already holds, whether or not this publishes.
+  await applyStale(account, checked.stale);
   if (!kept.length) throw refusal(`“${name}” was not recorded: no source could be confirmed.`, dropped);
   const basis = ADOPTION_BASIS[input.adoption];
   if (!kept.some((source) => basis.includes(source.relation))) {
     const most = kept.some((source) => source.relation === 'job_posting') ? 'mentioned' : 'reported';
+    // A source that was cited in the company's own voice and could not be kept as that says why.
     throw new Error(
-      `“${name}” was not recorded as ${input.adoption.replace('_', ' ')}. That needs ${input.adoption === 'reported' ? 'a vendor’s or the press’s statement' : input.adoption === 'mentioned' ? 'an employee, the company’s engineering pages, its own repository or its job post' : 'a source in the company’s own engineering voice: an employee, its engineering pages or its own repository'}. The confirmed sources here support “${most}” at most.`,
+      `“${name}” was not recorded as ${input.adoption.replace('_', ' ')}. That needs ${input.adoption === 'reported' ? 'a vendor’s or the press’s statement' : input.adoption === 'mentioned' ? 'an employee, the company’s engineering pages, its own repository or its job post' : 'a source in the company’s own engineering voice: an employee, its engineering pages or its own repository'}. The confirmed sources here support “${most}” at most.` +
+        adjusted.map((entry) => ` ${entry.url}: ${entry.reason}`).join(''),
     );
   }
-  const out: { saved?: AgenticTool } = {};
+  const out: { saved?: AgenticTool; unnamed?: boolean } = {};
   await updateAccount(domain, (a) => {
     if (!open(a) || a.run.id !== account.run.id) throw new Error('The run this tool was researched in has ended.');
     const signals = ensure(a);
     const id = `${slug(name)}--${slug(team)}`.slice(0, 96);
     const known = signals.tools.find((tool) => tool.id === id);
     const at = now();
+    const sources = mergeSources(known?.sources ?? [], kept);
+    const people = peopleFor(a, input.people);
+    out.unnamed = people.length > 0 && namesNobody(sources);
     const saved: AgenticTool = {
       id,
       name,
@@ -689,9 +850,9 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
       team,
       adoption: input.adoption,
       use: clean(input.use).slice(0, 240),
-      people: peopleFor(a, input.people),
+      people: out.unnamed ? [] : people,
       questions: (input.questions ?? []).map((question) => clean(question).slice(0, 160)).filter(Boolean).slice(0, 4),
-      sources: mergeSources(known?.sources ?? [], kept),
+      sources,
       recordedAt: known?.recordedAt ?? at,
       confirmedAt: at,
       runId: a.run.id,
@@ -700,7 +861,16 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
     out.saved = saved;
   });
   const saved = out.saved!;
-  return { published: true, id: saved.id, team: saved.team, adoption: saved.adoption, sources: saved.sources.length, ...(dropped.length ? { leftOut: dropped } : {}) };
+  return {
+    published: true,
+    id: saved.id,
+    team: saved.team,
+    adoption: saved.adoption,
+    sources: saved.sources.length,
+    ...(dropped.length ? { leftOut: dropped } : {}),
+    ...(adjusted.length ? { adjusted } : {}),
+    ...(out.unnamed ? { peopleLeftOut: NAMES_NOBODY } : {}),
+  };
 }
 
 // ---------------------------------------------------------------- Outcome and readback

@@ -400,3 +400,33 @@ test('a caller can name the requests itself, so two kinds of account are never s
   await split.run({ groups: [['a1', 'a2', 'a3'], ['b1']], perRequest: 2 });
   assert.deepEqual(split.calls.map((call) => call.body.tools[0].allowed_x_handles), [['a1', 'a2'], ['a3'], ['b1']]);
 });
+
+test('a survey names no topic: the search is told to read what the accounts wrote about their own work', async () => {
+  const id = idAt('2026-11-20T10:00:00Z');
+  const { calls, run } = harness(reply([lead('acme', id, '2026-11-20', 'We are halfway through moving the queue workers.')], { citations: [`https://x.com/i/status/${id}`] }));
+  const result = await run({ query: undefined, survey: true, limit: 8 });
+  // A post it returns is held to the same checks as any other, and the result says it was a survey.
+  assert.deepEqual([result.status, result.survey, result.query, result.sources.map((post) => post.postId)], ['found', true, '', [id]]);
+  const [{ body }] = calls;
+  // Its instructions say there is no topic, and how to read without one. The rules for a post are the same.
+  assert.match(body.input[0].content, /there is no topic to search for/);
+  assert.match(body.input[0].content, /search for each account's own posts without a topic/);
+  assert.match(body.input[0].content, /copied word for word/);
+  assert.match(body.input[0].content, /A repost of someone else's post is not theirs\./);
+  assert.doesNotMatch(body.input[0].content, /what the researcher is looking for/);
+  assert.equal(body.input[1].content, 'Accounts: @acme\nWindow: posts written on or after 2026-09-08 and before 2026-12-09 (UTC)\nLooking for: what each account wrote about its own work. No topic is given.\nReturn at most 8 posts.');
+  // The request is otherwise the one a question makes: the same handles, window and rounds of searching.
+  assert.deepEqual([body.max_turns, body.tools], [2, [{ type: 'x_search', allowed_x_handles: ['acme'], from_date: '2026-09-08', to_date: '2026-12-09' }]]);
+
+  // A question given beside it is not sent, and “nothing” is said of their own work, not of a question.
+  const beside = harness(reply([]));
+  const none = await beside.run({ survey: true });
+  assert.ok(!beside.calls[0].body.input[1].content.includes('monolith'));
+  assert.deepEqual([none.status, none.query, none.detail], ['no_hits', '', 'X Search returned no post by @acme, written on or after 2026-09-08 and before 2026-12-09, about their own work.']);
+  // A question is still asked the way it was, and still needs its words.
+  const question = harness(reply([]));
+  const asked = await question.run();
+  assert.match(question.calls[0].body.input[0].content, /what the researcher is looking for/);
+  assert.doesNotMatch(question.calls[0].body.input[0].content, /there is no topic to search for/);
+  assert.deepEqual(['survey' in asked, (await harness(reply([])).run({ query: undefined })).code], [false, 'no_query']);
+});

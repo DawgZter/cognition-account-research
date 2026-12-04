@@ -62,6 +62,19 @@ const setting = (name: string, fallback: number, env: NodeJS.ProcessEnv = proces
 };
 // How many people one run may ask about.
 export const discoveryAllowance = (env: NodeJS.ProcessEnv = process.env) => setting('RESEARCH_MAX_PROFILE_LOOKUPS', 12, env);
+// Whether an outcome that settled has stood longer than it is kept for. A stale outcome is no outcome.
+export const discoveryStale = (prior: XDiscovery, nowMs = Date.now()) => prior.settled && nowMs - Date.parse(prior.at) > discoveryLimits.staleMs;
+// Where one person's lookup stands in a run, and so what a further call would do about it. The round
+// below and the readback of who has been reached (lib/x-coverage.ts) both go by this, so they cannot
+// come to say different things.
+//   settled        an outcome that stands: it settled, and within the time one is kept for
+//   lookup         never made, settled too long ago to stand, or left unfinished by an earlier run.
+//                  The next call makes it by itself
+//   retry_by_name  it did not finish in this run, and is tried again only when the person is named
+//   tried_out      it did not finish in this run and has been tried as often as it will be
+export type DiscoveryStep = 'settled' | 'lookup' | 'retry_by_name' | 'tried_out';
+export const discoveryStep = (prior: XDiscovery | undefined, runId: string): DiscoveryStep =>
+  !prior ? 'lookup' : prior.settled ? (discoveryStale(prior) ? 'lookup' : 'settled') : prior.runId !== runId ? 'lookup' : prior.attempts >= discoveryLimits.attempts ? 'tried_out' : 'retry_by_name';
 
 // Whether this server can look a profile up at all, without making a call. Names only, never the token.
 export function profileLookupStatus(env: NodeJS.ProcessEnv = process.env) {
@@ -471,29 +484,26 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
     return own;
   };
   const latest = (record: Account) => new Map((xState(record).discovery ?? []).map((entry) => [entry.key, entry]));
-  const stale = (prior: XDiscovery) => prior.settled && Date.now() - Date.parse(prior.at) > discoveryLimits.staleMs;
+  const stale = (prior: XDiscovery) => discoveryStale(prior);
   // Who a call asks about. Nobody whose lookup settled within the month. Anybody an earlier run left
   // unfinished, so a provider that failed once does not leave a person unasked for good. And within a
   // run, a person whose lookup did not finish only when they are named, and only so many times.
   const due = (record: Account, person: Person, prior: XDiscovery | undefined) => {
-    if (!prior) return true;
-    if (prior.settled) return stale(prior);
-    if (prior.runId !== record.run.id) return true;
-    return retry.has(person.key) && prior.attempts < discoveryLimits.attempts;
+    const step = discoveryStep(prior, record.run.id);
+    return step === 'lookup' || (step === 'retry_by_name' && retry.has(person.key));
   };
   const standing = (record: Account, person: Person, prior: XDiscovery | undefined, own: string[]): Standing => {
     const handle = own[0] ? { handle: own[0] } : {};
     if (!prior) return { key: person.key, name: person.name, outcome: 'not_looked_up', email: 'not_asked', detail: own.length ? 'They have a verified X handle. The separate lookup has not been made for them yet.' : 'No profile lookup has been made for them.', ...handle, next: 'lookup' };
-    const sameRun = prior.runId === record.run.id;
-    const spent = !prior.settled && sameRun && prior.attempts >= discoveryLimits.attempts;
+    const step = discoveryStep(prior, record.run.id);
     return {
       key: person.key,
       name: person.name,
       outcome: prior.outcome,
       email: prior.email,
-      detail: prior.detail + (spent ? ' It has been tried as often as it will be in this run.' : ''),
+      detail: prior.detail + (step === 'tried_out' ? ' It has been tried as often as it will be in this run.' : ''),
       ...handle,
-      next: prior.settled ? (stale(prior) ? 'lookup' : 'none') : !sameRun ? 'lookup' : spent ? 'none' : 'retry_by_name',
+      next: step === 'settled' || step === 'tried_out' ? 'none' : step,
     };
   };
   const report = (record: Account, status: 'done' | 'nothing_to_do' | 'unavailable' | 'in_progress', note: string, more: Record<string, unknown> = {}) => ({

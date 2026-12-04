@@ -15,7 +15,7 @@ const agentDir = fileURLToPath(new URL('../agent/', import.meta.url));
 for (const name of ['VERCEL', 'ACCOUNT_STORE', 'RESEARCH_MODEL', 'DEEPLINE_STUB_FAIL', 'THE_ORG_API_KEY', 'GITHUB_TOKEN', 'RESEARCH_MAX_SOURCE_READS', 'RESEARCH_MAX_GITHUB_READS']) delete process.env[name];
 Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 'signals-test-')), 'accounts'), DEEPLINE_BIN: join(fixtures, 'deepline-stub.mjs'), ORG_CHART_SOURCE: 'off' });
 
-const { newRun, readAccount } = await import('../lib/store.ts');
+const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const signals = await import('../lib/signals.ts');
 const { signalTools, sourceInput } = await import('../lib/signal-tools.ts');
@@ -58,6 +58,7 @@ const http = async (address) => {
   if (host === 'publish.twitter.com')
     return Response.json({
       author_name: 'Grace Hopper',
+      author_url: 'https://twitter.com/gracehopper',
       html: '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">We moved 40 services off Java 8 this quarter and the last 12 are the hard ones.</p>&mdash; Grace Hopper (@gracehopper) <a href="https://twitter.com/gracehopper/status/1800000000000000001?ref_src=twsrc%5Etfw">June 5, 2026</a></blockquote>',
     });
   assert.equal(host, 'api.github.com', 'no other host is asked directly');
@@ -181,6 +182,11 @@ test('a finding is published with the sources that were read and hold their pass
 
 test('the same finding is never listed twice: a second source joins it, and a post on X brings its own author and date', async () => {
   const domain = 'example.com';
+  // The account holds Grace's X handle with its evidence, as lib/x-signals.ts saves one. That, and not the
+  // name the X account shows, is what makes a post on it hers (test/signals-x-author.test.mjs).
+  await updateAccount(domain, (account) => {
+    account.x = { handles: [{ handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'grace-hopper' }, verifiedAt: account.run.startedAt, runId: account.run.id }], searches: [] };
+  });
   // The same fact, worded the same, from another source: the author is not the person it will be raised with.
   const again = await signals.publishFinding(
     domain,
@@ -199,7 +205,8 @@ test('the same finding is never listed twice: a second source joins it, and a po
   let account = await readAccount(domain);
   assert.equal(account.signals.findings.length, 1);
   const post = account.signals.findings[0].sources[1];
-  // X states the author and the day. What the caller guessed for the date is not used.
+  // X states the account and the day, and the account is the one verified as Grace's. What the caller
+  // guessed for the date is not used.
   assert.deepEqual([post.publisher, post.date, post.author, post.canonical], ['X', '2026-06-05', { name: 'Grace Hopper', key: 'grace-hopper' }, 'x.com/gracehopper/status/1800000000000000001']);
   assert.ok(api.includes('publish.twitter.com/oembed'));
 

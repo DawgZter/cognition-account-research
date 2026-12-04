@@ -502,6 +502,34 @@ test('a search in a run names people by key, spends the run’s allowance, shows
   assert.deepEqual(crust.crustStanding(await readAccount(domain), env).allowance, third.allowance);
 });
 
+test('a namesake at another employer is never the account’s person: no source, no receipt, and nothing to publish', async () => {
+  const domain = 'namesake.example.com';
+  const { run } = await seed(domain);
+  // Another Ada Lovelace, under another profile address, writing about another company.
+  const THEIRS = postUrl('ada-lovelace-99_agents');
+  const ELSEWHERE = 'We rolled Claude Code out to every engineer at Somewhere Else last month.';
+  const theirs = (company) => post({ share_urn: 'urn:li:share:99', share_url: THEIRS, text: ELSEWHERE, actor: actor('Ada Lovelace', 'ada-lovelace-99', { company_name: company }) });
+
+  // A search of the published Ada is by her profile address. A post the index returns under any other
+  // address is not hers, whatever name it carries, and only her own post is kept.
+  const named = await crust.searchLinkedinForRun(domain, { people: ['ada-lovelace'], terms: CLAUDE }, harness({ posts: [post(), theirs('Somewhere Else')], total_count: 2 }).options);
+  assert.deepEqual([named.sources.map((source) => [source.url, source.author.key]), named.leads, named.rejected, named.receipts], [[[POST_URL, 'ada-lovelace']], [], { other_author: 1 }, { saved: 1 }]);
+  // Across the company, a post the index lists under another employer is left out altogether.
+  const wide = await crust.searchLinkedinForRun(domain, { terms: CLAUDE }, harness({ posts: [theirs('Somewhere Else')], total_count: 1 }).options);
+  assert.deepEqual([wide.status, wide.rejected], ['no_hits', { other_company: 1 }]);
+  // Listed under a company that only shares the account’s name, the namesake is a lead: somewhere to
+  // look, with the profile it came from, and never a source.
+  const lead = await crust.searchLinkedinForRun(domain, { terms: CLAUDE }, harness({ posts: [theirs('Example Systems')], total_count: 1 }).options);
+  assert.deepEqual([lead.status, lead.sources, lead.leads.map((entry) => [entry.author.name, entry.author.profileUrl]), 'receipts' in lead], ['found', [], [['Ada Lovelace', profile('ada-lovelace-99')]], false]);
+
+  // Nothing was kept for the namesake’s post in any of the three, so it cannot be published as the
+  // words of the Ada the account holds, however the caller names its author.
+  assert.deepEqual((await readAccount(domain)).signals.receipts.map((receipt) => receipt.url), [POST_URL]);
+  assert.equal(crust.heldCrustPage(domain, run.id, THEIRS), undefined);
+  await assert.rejects(signals.publishFinding(domain, finding([cite(THEIRS, ELSEWHERE, { author: { name: 'Ada Lovelace' } })], { title: 'A namesake’s post as Ada’s' }), deps), /Nothing was published: no source could be confirmed\. .*LinkedIn shows this page only to someone signed in/);
+  assert.equal((await readAccount(domain)).signals.findings.length, 0);
+});
+
 test('a run reads only as many records as it is allowed, and a count reads none', async () => {
   const domain = 'records.example.com';
   await seed(domain);

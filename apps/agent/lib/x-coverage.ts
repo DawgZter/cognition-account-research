@@ -1,0 +1,123 @@
+// Where each published person of the buying group stands on X in the run as it is now. It reads the
+// account record, asks nothing and spends nothing. finish_signals hands it to the signals specialist and
+// review_account to the account agent, as `buyingGroupOnX`.
+//
+// A person is published by another specialist while the signals research works, so somebody can be
+// published after the last lookup or the last survey was made. This is how that is seen.
+//
+// Four things are told apart for each person, because having one says nothing about the others:
+//
+//   handle          whether a verified X handle is held for them, however it was verified
+//   handleLookup    for a person with no handle: whether a provider's profile of them was asked for a
+//                   handle in this run (attachGroupProfiles in lib/x-signals.ts)
+//   discovery       the separate professional profile lookup every published person passes through, a
+//                   search for an address to look up by and then the lookup itself (lib/x-discovery.ts).
+//                   It is owed to a person who already has a verified handle exactly as it is to one who
+//                   has none. A verified handle, or a provider's profile, is not this lookup having been
+//                   made, and is never read as that
+//   postsRead       whether a survey of this run read a handle of theirs
+//
+// `discovery` goes by the lookup's own rules (discoveryStep), so this never says something the lookup
+// would not: an outcome counts only while it stands, which is a month, and one that did not finish is
+// never read as made. What a person is listed under is only ever something this server could still do in
+// this run. A lookup it is not set up to make is owed to nobody, and one the run has no allowance left
+// for, or has tried as often as it will, is listed as still open, never as done.
+import { crustStatus } from './crust-signals.ts';
+import type { Account, Run } from './store.ts';
+import { discoveryAllowance, discoveryStep, profileLookupStatus } from './x-discovery.ts';
+import { xSearchStatus } from './x-search.ts';
+import { handleOwner, xState } from './x-signals.ts';
+
+//   done            an outcome that stands
+//   not_made        never made, made too long ago to stand, or left unfinished by an earlier run
+//   retry_by_name   it did not finish in this run, and is tried again when the person is named
+//   left_open       it did not finish in this run and has been tried as often as the run will
+//   not_configured  this server is not set up to make it, and nothing stands from a server that was
+export type XReach = {
+  key: string;
+  name: string;
+  handle: boolean;
+  handleLookup: 'has_handle' | 'asked' | 'not_asked';
+  discovery: 'done' | 'not_made' | 'retry_by_name' | 'left_open' | 'not_configured';
+  postsRead: boolean;
+};
+type Lookups = Run['lookups'] & { xProfileLookups?: number };
+
+export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env) {
+  const state = xState(account);
+  const runId = account.run.id;
+  const own = new Map<string, string[]>();
+  for (const record of state.handles) {
+    const key = record.owner === 'person' ? handleOwner(account, record).key : undefined;
+    if (key) own.set(key, [...(own.get(key) ?? []), record.handle.toLowerCase()]);
+  }
+  // A request the provider did not answer is not a lookup that was made.
+  const profiled = new Set((state.profiles ?? []).filter((lookup) => lookup.runId === runId && !lookup.unfinished).map((lookup) => lookup.key));
+  const discovered = new Map((state.discovery ?? []).map((entry) => [entry.key, entry]));
+  const read = new Set(
+    state.searches
+      .filter((search) => search.runId === runId && search.survey && search.outcome)
+      .flatMap((search) => search.handles.map((handle) => handle.toLowerCase())),
+  );
+  const configured = profileLookupStatus(env).ready;
+  const people: XReach[] = Object.values(account.people)
+    .filter((person) => person.publishedAt)
+    .map((person): XReach => {
+      const handles = own.get(person.key) ?? [];
+      const step = discoveryStep(discovered.get(person.key), runId);
+      return {
+        key: person.key,
+        name: person.name,
+        handle: handles.length > 0,
+        handleLookup: handles.length ? 'has_handle' : profiled.has(person.key) ? 'asked' : 'not_asked',
+        // An outcome that stands is theirs whichever server made it. Anything else is owed only by a
+        // server that can make the lookup.
+        discovery: step === 'settled' ? 'done' : !configured ? 'not_configured' : step === 'lookup' ? 'not_made' : step === 'tried_out' ? 'left_open' : 'retry_by_name',
+        postsRead: handles.some((handle) => read.has(handle)),
+      };
+    });
+
+  // The run allows lookups for so many people, a retry among them. Whoever it has no room left for is
+  // still open: the people never looked up are counted first, since a retry is the caller's choice.
+  const allowed = discoveryAllowance(env);
+  const used = (account.run.lookups as Lookups).xProfileLookups ?? 0;
+  const left = Math.max(0, allowed - used);
+  let room = left;
+  const discoveryNotMade: string[] = [];
+  const discoveryRetryable: { key: string; name: string }[] = [];
+  const discoveryStillOpen: { name: string; why: string }[] = [];
+  const noRoom = `This run allows profile lookups for ${allowed} ${allowed === 1 ? 'person' : 'people'} and has none left for them.`;
+  for (const person of people.filter((one) => one.discovery === 'not_made')) {
+    if (room-- > 0) discoveryNotMade.push(person.name);
+    else discoveryStillOpen.push({ name: person.name, why: noRoom });
+  }
+  for (const person of people.filter((one) => one.discovery === 'retry_by_name')) {
+    if (room-- > 0) discoveryRetryable.push({ key: person.key, name: person.name });
+    else discoveryStillOpen.push({ name: person.name, why: 'Their lookup did not finish. ' + noRoom });
+  }
+  for (const person of people.filter((one) => one.discovery === 'left_open')) discoveryStillOpen.push({ name: person.name, why: 'Their lookup did not finish, and it has been tried as often as it will be in this run.' });
+
+  const handleNotLookedUp = crustStatus(env).ready ? people.filter((person) => person.handleLookup === 'not_asked').map((person) => person.name) : [];
+  const postsNotRead = xSearchStatus(env).ready ? people.filter((person) => person.handle && !person.postsRead).map((person) => person.name) : [];
+  const said = [
+    handleNotLookedUp.length ? `Published with no verified handle, and no provider’s profile of them has been asked for one in this run: ${handleNotLookedUp.join(', ')}. find_x_handles asks.` : '',
+    discoveryNotMade.length
+      ? `Not yet put through the separate professional profile lookup, or put through it too long ago for the outcome to stand: ${discoveryNotMade.join(', ')}. A verified handle does not stand in for it. discover_x_profiles makes it for them by itself.`
+      : '',
+    discoveryRetryable.length ? `Their professional profile lookup did not finish in this run: ${discoveryRetryable.map((person) => person.name).join(', ')}. discover_x_profiles tries again for a person whose key is given in \`retry\`.` : '',
+    discoveryStillOpen.length ? `Their professional profile lookup is still open and cannot be finished in this run: ${discoveryStillOpen.map((person) => person.name).join(', ')}. Say so. It was not made, and it is not a sign that they have no profile.` : '',
+    postsNotRead.length ? `With a verified handle whose posts no survey of this run has read: ${postsNotRead.join(', ')}. search_x_posts with no \`query\` reads only the accounts it has not read.` : '',
+  ].filter(Boolean);
+  return {
+    people,
+    handleNotLookedUp,
+    discoveryNotMade,
+    discoveryRetryable,
+    discoveryStillOpen,
+    postsNotRead,
+    // Whether this server makes the professional profile lookup at all, and what the run has left for it.
+    // Where it does not, the lookup is owed to nobody and nobody is listed for it.
+    discoveryPass: { configured, allowance: { allowed, used, left } },
+    ...(said.length ? { note: said.join(' ') } : {}),
+  };
+}
