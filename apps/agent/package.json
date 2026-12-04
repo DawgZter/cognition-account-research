@@ -18,6 +18,7 @@
   "private": true,
   "dependencies": {
     "@vercel/blob": "2.9.0",
+    "ai": "7.0.187",
     "deepline": "0.4.42",
     "eve": "1.6.1",
     "zod": "4.6.7"
