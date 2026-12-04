@@ -14,7 +14,7 @@ import { splitSkill, type MountedSkill } from './persona-guide.ts';
 const RULE = `**This is Cognition’s knowledge, not a finding about the account.** Read it for ideas about what to search for and which words to search with. Nothing in it is evidence, and nothing from it is published, quoted or cited on the account page:
 
 - A use case, a fit signal or a competitor’s name tells you what would be worth finding at this company. Whether it is true there is decided by a source you read, and by nothing else.
-- A customer story, a metric or a claim about another company is Cognition’s own dated material. It is never a source for this account, even when it names this account.
+- A customer story, a metric or a claim about another company is Cognition’s own dated material. When it names this account, follow the lead to the original public page. Only the passage read there can support a vendor-reported workflow.
 - Do not publish a finding because the guide makes it likely. Do not word a finding or a tool in the guide’s terms. Say what the source says.
 - When a search suggested by the guide finds nothing, that is the answer. Do not stretch a weaker source to fit the idea.`;
 
@@ -28,7 +28,7 @@ export const SIGNAL_GUIDES = {
       'Use when you plan your searches and when a lane comes back thin: Cognition’s use-case catalogue and customer stories, as ideas for the kinds of engineering work to look for at this company. Search ideas only, never evidence about the account and never a source.',
     reading: `**What you use.** The use-case catalogue in section A is a list of the kinds of work Devin is bought for. Turn each one that could plausibly exist at this company into something to look for in its own words: the migration, the upgrade, the backlog, the test gap, the security queue, the on-call load. The customer stories in section B show what such work looked like, in public, at companies of a similar industry and size, which tells you the vocabulary a team like this one uses for it. Pick the three or four ideas that fit what the company does and how big it is, and leave the rest.
 
-**What you leave.** Every metric, quotation and customer name. The proof-selection rules in section C are for outreach, which is not your job.`,
+**What you leave.** Every metric and quotation from the guide itself. The proof-selection rules in section C are for outreach, which is not your job.`,
   },
   'cognition-icp-personas': {
     name: 'ICP fit signals',

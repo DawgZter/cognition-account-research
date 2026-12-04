@@ -558,10 +558,16 @@ test('the signals specialist runs beside the buying group, its scouts only read,
   assert.match(root, /Nobody drafts an email or a LinkedIn note in this run/);
   assert.match(root, /The author of a source does not have to be the person you recommend/);
   assert.ok(existsSync(join(agentDir, 'tools', 'recommend_outreach.ts')));
+  const reconciliation = root.indexOf('even when X coverage is complete');
+  assert.ok(reconciliation > root.indexOf('Wait for both') && reconciliation < root.indexOf('5. Call `recommend_outreach`'));
+  assert.match(text('subagents', 'buying_group', 'instructions.md'), /public address, person, product and workflow/);
+  assert.match(root, /For an existing Cognition workflow, prefer a published person/);
 
   // The specialist chooses when to search in parallel, and is told how that is done: scouts in one step.
   const guide = text('subagents', 'signals', 'instructions.md');
   assert.match(guide, /hand each to a `scout` \*\*in the same step\*\*, so they run at the same time/);
+  assert.match(guide, /including unfamiliar alternatives for agents that optimize a measurable outcome/);
+  assert.match(guide, /A tool-only follow-up ends after reporting/);
   assert.match(guide, /Whatever the scouts bring back, the reading of it is yours/);
   assert.match(guide, /\*\*A product integration or a marketing page is never adoption\.\*\*/);
   assert.match(guide, /Do not look into anyone’s private life/);
