@@ -9,10 +9,14 @@ import { knowledgeFrom, outreachTools } from '../../../../lib/outreach-tools.ts'
 // Cognition's own pages have changed since is read at each save (currentKnowledge in lib/outreach.ts).
 const knowledge = knowledgeFrom({ 'cognition-messaging': messaging, 'cognition-proof': proof, 'cognition-products': products });
 
-// The server checks a draft against the records before it is kept (lib/outreach.ts). It sends nothing.
+// The server checks a draft against the records and asks Prose to reword it before the version is kept,
+// in that order and in the one call (lib/outreach.ts). Asking Prose is no choice of the model's: it is
+// part of the save. What comes back says where the version stands, and holds `copy` only when there is
+// text a rep may be shown. It sends nothing to the contact.
+const SAVED = { waiting: 'Draft saved, rewrite ready to compare', kept: 'Draft saved for review', reviewed: 'Draft saved for review', earlier: 'Draft saved for review', failed: 'Draft saved, Prose did not answer', skipped: 'Draft saved, not through Prose' } as const;
 export default defineTool({
   description: outreachTools.save_draft.description,
   inputSchema: outreachTools.save_draft.inputSchema,
-  label: { start: () => 'Checking the draft against the account', complete: () => 'Draft saved for review' },
-  execute: ({ domain, ...draft }) => saveDraft(domain, draft, { knowledge }),
+  label: { start: () => 'Checking the draft and asking Prose', complete: (_input, output) => SAVED[(output as { processing?: keyof typeof SAVED } | undefined)?.processing ?? 'kept'] ?? 'Draft saved' },
+  execute: ({ domain, ...draft }, ctx) => saveDraft(domain, draft, { knowledge, prose: { signal: ctx.abortSignal } }),
 });

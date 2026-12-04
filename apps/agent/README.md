@@ -11,7 +11,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | Account agent | `agent/tools/` | Resolves the company, delegates to the specialists, reads the saved record back, and records one recommended contact. It can also ask for contact details, the reporting tree and org chart photos itself. |
 | `buying_group` | `agent/subagents/buying_group/` | Finds and publishes who to approach, with evidence, and chooses its own enrichment. |
 | `signals`, with `scout` | `agent/subagents/signals/` | Reads public sources and publishes only findings it can quote from a source it read. Scouts search in parallel and publish nothing. |
-| `outreach` | `agent/subagents/outreach/` | Drafts one email and one LinkedIn note, only when a rep asks. It saves them for review and has no tool that sends. |
+| `outreach` | `agent/subagents/outreach/` | Drafts one email and one LinkedIn note, only when a rep asks. Every version is rewritten by Prose as it is saved, and the specialist checks the rewrite against the draft and its evidence before a rep is shown anything. It has no tool that sends. |
 | `knowledge` | `agent/subagents/knowledge/` | Checks Cognition's own pages for product, positioning and customer story changes, and publishes dated updates with the passage quoted. |
 
 `buying_group` and `signals` run at the same time. The research tools work only inside a run that `POST /eve/v1/research` opened. With no model configured the agent runs `scripted_account_pass` instead: a fixed sequence with no model call and no judgment. A deployed server refuses to research in that mode.
@@ -60,7 +60,8 @@ Names only. `GET /eve/v1/research` reports which are in effect.
 | `ACCOUNT_STORE_DIR` | The local store. Default `work/accounts`. |
 | `BLOB_READ_WRITE_TOKEN`, `ACCOUNT_STORE_PREFIX` | The private Vercel Blob store a deployed agent writes and the pages read. |
 | `ORG_CHART_SOURCE`, `ZOOMINFO_ORG_CHART=off` | Where the people of a company are read from: `zoominfo` (local sign-in only), `deepline` or `off`. |
-| `THE_ORG_API_KEY`, `XAI_API_KEY`, `GITHUB_TOKEN`, `PROSE_API_KEY` | Optional: reporting lines, X search, a higher GitHub request limit, and a wording polish for drafts. Research runs without them. |
+| `THE_ORG_API_KEY`, `XAI_API_KEY`, `GITHUB_TOKEN` | Optional: reporting lines, X search and a higher GitHub request limit. Research runs without them. |
+| `PROSE_API_KEY` | Prose, which rewrites every draft before the outreach agent checks it and a rep is shown it. Research runs without it. Drafting does not: a draft saved without it has no copy to show. |
 | `RESEARCH_MAX_RUNS_PER_DAY` | Runs this server starts in 24 hours across all accounts. Default 25, and 0 turns research off. |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Lets the pages reach the agent on a deployment behind Deployment Protection. |
 | `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | The Slack app. The secret verifies what arrives on the Slack route, and is what the [Slack ingress](../slack-ingress/README.md) signs with as `SLACK_UPSTREAM_SIGNING_SECRET`. The token posts the account card and, outside a request, keeps it current. On the review project both are set for Production: the ingress forwards to the production release. |
