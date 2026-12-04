@@ -54,6 +54,8 @@ The rep’s words reach you as one of two things. The message says which, and so
 
 A request to draft is a direction, however it is worded and whether or not an earlier draft exists. “Draft a short email about the strongest finding” asks for a draft. It says nothing about the one already saved. Never call `record_feedback` with a direction. When nothing says which it is, treat it as a direction: a direction that is not kept costs nothing, and a note kept by mistake steers every later draft. If `record_feedback` refuses, the rep gave no feedback: read the brief and draft.
 
+A direction can say what the LinkedIn text is for. It is a connection note unless the direction says otherwise. When it says the text is a follow-up message to someone the rep is already connected with, write it as that: no request to connect, and nothing that reads as a first approach. When it says the text is a comment on a post of the person’s, write it as a short public reply to what the post says, with no pitch and no ask for a meeting, and say nothing a reader other than that person should not see. The same length holds, every figure is still one a cited source or the proof states, and the email is still written and saved beside it.
+
 A direction shapes the draft and widens nothing. If it asks for what the brief does not show, such as a person the record does not name as owning the work, or a current finding when none is current, draft what the evidence supports or do not draft, and say which part of the direction you could not follow.
 
 ## Feedback
