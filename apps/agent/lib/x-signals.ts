@@ -42,7 +42,12 @@ export type XHandleEvidence =
   // reader returned the page without its links (see pageCopy).
   | { kind: 'page'; url: string; tie: 'name' | 'site_link' | PageTie; shown: string; section?: string; via?: string }
   // A provider's enriched profile of one person on the account, by their key.
-  | { kind: 'profile'; provider: string; person: string; profileUrl?: string };
+  | { kind: 'profile'; provider: string; person: string; profileUrl?: string }
+  // An independent public page that ties the handle to one person on the account, by their key. The
+  // handle was first suggested by a private profile lookup (lib/x-discovery.ts), which verifies nothing
+  // by itself: `url` is the page that does, `anchor` says what kind of page it is, and `shown` the words
+  // on it that make the tie.
+  | { kind: 'anchor'; url: string; anchor: string; shown: string; person: string };
 export type XHandleRecord = {
   // As the evidence gives it, without @.
   handle: string;
@@ -107,7 +112,35 @@ export type XRunSearch = (XSearchOutcome | { status: 'unavailable' | 'error' | '
 type XSearchRecord = { key: string; runId: string; at: string; query: string; handles: string[]; outcome?: XSearchOutcome };
 // What a provider's profile said about one published person's X handle, the last time it was asked.
 type XProfileLookup = { key: string; runId: string; at: string; outcome: string; handle?: string };
-export type XState = { handles: XHandleRecord[]; searches: XSearchRecord[]; profiles?: XProfileLookup[] };
+// Where the search for one published person's professional X profile stands (lib/x-discovery.ts). It
+// holds what was tried and how it ended, and nothing private: never an email address, never a candidate
+// handle that was not confirmed, never anything a provider or the lookup returned.
+// Every published person is looked up once, whether or not they already have a verified handle.
+//   verified                an independent public page confirmed the handle, which is now among `handles`
+//   confirmed_existing      they already had a verified handle, and the lookup suggested that same one
+//   kept_existing           they already had a verified handle, and the lookup added nothing to it
+//   candidate_unconfirmed   the lookup suggested a profile and nothing independent ties it to the person
+//   awaiting_corroboration  the lookup suggested a profile and the check that could confirm it did not finish
+//   no_match, ambiguous     the lookup answered: nobody, or more than one
+//   no_linkedin             the account holds no LinkedIn address for the person, so nothing was asked
+//   lookup_error            the lookup did not finish
+// `email` is how the search for a personal address to look up by ended, and `tried` which providers were
+// asked. `settled` is false for an outcome another try could change.
+export type XDiscovery = {
+  key: string;
+  runId: string;
+  at: string;
+  outcome: 'verified' | 'confirmed_existing' | 'kept_existing' | 'candidate_unconfirmed' | 'awaiting_corroboration' | 'no_match' | 'ambiguous' | 'no_linkedin' | 'lookup_error';
+  email: 'candidate' | 'none' | 'error' | 'unavailable' | 'not_asked';
+  tried: string[];
+  settled: boolean;
+  attempts: number;
+  detail: string;
+  handle?: string;
+  // The lookup's own cautions about the record it used, by their names in its contract.
+  flags?: string[];
+};
+export type XState = { handles: XHandleRecord[]; searches: XSearchRecord[]; profiles?: XProfileLookup[]; discovery?: XDiscovery[]; discovering?: { runId: string; at: string } };
 type Held = Account & { x?: XState };
 type Lookups = Run['lookups'] & { xSearches?: number; xPageCopies?: number };
 export const xState = (account: Account): XState => (account as Held).x ?? { handles: [], searches: [] };
@@ -149,7 +182,7 @@ async function openRun(domain: string) {
 // verified is joined to it the next time it is read.
 function ownerOf(account: Account, record: XHandleRecord): { company?: string; person?: string; key?: string } {
   if (record.owner === 'account') return { company: account.identity.name ?? account.domain };
-  const enriched = record.evidence.kind === 'profile' ? account.people[record.evidence.person] : undefined;
+  const enriched = record.evidence.kind === 'profile' || record.evidence.kind === 'anchor' ? account.people[record.evidence.person] : undefined;
   if (enriched) return { person: enriched.name, key: enriched.key };
   const matches = Object.values(account.people).filter((person) => sameName(person.name, record.person ?? ''));
   return matches.length === 1 ? { person: matches[0].name, key: matches[0].key } : { person: record.person };
@@ -158,6 +191,7 @@ function ownerOf(account: Account, record: XHandleRecord): { company?: string; p
 function proofOf(record: XHandleRecord): string {
   const evidence = record.evidence;
   if (evidence.kind === 'profile') return `A provider’s profile of ${record.person ?? 'this person'} states this handle: ${evidence.provider}${evidence.profileUrl ? `, for ${evidence.profileUrl}` : ''}.`;
+  if (evidence.kind === 'anchor') return `An independent public page ties this handle to ${record.person ?? 'this person'}: ${evidence.url} (${evidence.anchor}). A private profile lookup suggested the handle, which by itself would not have been enough.`;
   const copied = evidence.via ? ` The link is from a second copy of that page (${evidence.via})${record.owner === 'person' ? ', and the name is on the page as this server read it' : ''}.` : '';
   if (evidence.tie === 'name') return `${evidence.url} links to it, and the handle carries the company’s name.${copied}`;
   if (evidence.tie === 'site_link') return `${evidence.url} links to it as the site’s own X account.`;
@@ -202,6 +236,10 @@ const listNote = (verified: number) =>
 // of evidence that disagree settle nothing. Evidence from a provider's profile is not replaced by a page.
 type Candidate = Omit<XHandleRecord, 'verifiedAt' | 'runId'>;
 type Refused = { handle: string; reason: string };
+// What lib/x-discovery.ts builds on: the same record, the same rule for whose a handle is, and the same
+// way of saving a handle with its evidence.
+export type XHandleCandidate = Candidate;
+export { ensure as ensureXState, keep as keepHandles, ownerOf as handleOwner };
 function keep(account: Account, candidates: Candidate[]): { saved: XHandleRecord[]; refused: Refused[] } {
   const state = ensure(account);
   const saved: XHandleRecord[] = [];
@@ -631,7 +669,9 @@ export async function searchAccountPosts(domain: string, input: XSearchQuery, de
   const allowed = xSearchAllowance(env);
   const verified = xState(account).handles;
   const byHandle = new Map(verified.map((record) => [record.handle.toLowerCase(), record]));
-  const profileSaid = new Map((xState(account).profiles ?? []).map((lookup) => [lookup.key, lookup.outcome]));
+  // Why a published person has no handle: what the wider profile lookup ended with when it was made,
+  // and otherwise what the provider's profile of them said.
+  const profileSaid = new Map([...(xState(account).profiles ?? []).map((lookup) => [lookup.key, lookup.outcome] as const), ...(xState(account).discovery ?? []).map((lookup) => [lookup.key, lookup.detail] as const)]);
   // Whose a handle is, and whether that person is published in the buying group.
   const whose = (record: XHandleRecord) => {
     const owner = ownerOf(account, record);

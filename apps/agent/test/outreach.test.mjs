@@ -1,0 +1,555 @@
+// Outreach drafts and feedback, against saved records. Nothing here reaches a provider: accounts are
+// written straight to a temporary store, Cognition's knowledge is the real skill files, and Prose is a
+// replaced request. These tests hold what drafting promises a rep: a draft is to a published person about
+// a published finding, every figure in it is one a cited source states, a proof Cognition's pages have
+// since changed or retired is refused, feedback is kept and reused and supplies no fact, Prose sees saved
+// copy only and can change wording only, and none of it is part of research or sends anything.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const agentDir = fileURLToPath(new URL('../agent/', import.meta.url));
+const libDir = fileURLToPath(new URL('../lib/', import.meta.url));
+for (const name of ['VERCEL', 'ACCOUNT_STORE', 'ACCOUNT_STORE_PREFIX', 'RESEARCH_MODEL', 'PROSE_API_KEY', 'PROSE_API_URL', 'PROSE_MODEL']) delete process.env[name];
+const storeDir = join(mkdtempSync(join(tmpdir(), 'outreach-test-')), 'accounts');
+Object.assign(process.env, { ACCOUNT_STORE_DIR: storeDir });
+
+const store = await import('../lib/store.ts');
+const research = await import('../lib/research.ts');
+const outreach = await import('../lib/outreach.ts');
+const prose = await import('../lib/prose.ts');
+const { BASELINE } = await import('../lib/knowledge.ts');
+const { requestedDomain } = await import('../lib/model.ts');
+const { splitSkill } = await import('../lib/persona-guide.ts');
+const { DRAFTS_AFTER_RESEARCH, OUTREACH_GUIDES, knowledgeFrom, outreachGuide, outreachRequest, outreachTools } = await import('../lib/outreach-tools.ts');
+
+// ---------------------------------------------------------------- Stand-in records
+const skill = (name) => readFileSync(join(agentDir, 'skills', name, 'SKILL.md'), 'utf8');
+const knowledge = knowledgeFrom({ 'cognition-messaging': skill('cognition-messaging'), 'cognition-proof': skill('cognition-proof'), 'cognition-products': skill('cognition-products') });
+const at = '2026-12-01T00:00:00.000Z';
+const person = (key, name, title, over = {}) => ({
+  key,
+  name,
+  firstName: name.split(' ')[0],
+  lastName: name.split(' ').slice(1).join(' '),
+  title,
+  source: 'test',
+  foundBy: [],
+  evidence: { role: [], company: [], identity: [] },
+  observedAt: at,
+  publishedAt: at,
+  email: { status: 'skipped' },
+  phone: { status: 'skipped' },
+  ...over,
+});
+const JAVA = 'platform-is-retiring-its-java-8-services-by-june-30';
+const SOURCE = 'https://example.com/engineering/retiring-java-8';
+const finding = {
+  id: JAVA,
+  title: 'Platform is retiring its Java 8 services by June 30',
+  summary: 'The engineering blog gives every Java 8 service a retirement date, with 214 libraries left to move.',
+  kind: 'Deadline',
+  strength: 'strong',
+  date: '2026-06-30',
+  people: [{ name: 'Grace Hopper', key: 'grace-hopper' }],
+  team: 'Platform',
+  sources: [{ url: SOURCE, canonical: 'example.com/engineering/retiring-java-8', publisher: 'example.com', date: '2026-03-02', passage: 'We are retiring every Java 8 service by June 30. There are 214 libraries left to move.', relation: 'company_engineering', supports: 'The platform team is retiring its Java 8 services.', readAt: at }],
+  recordedAt: at,
+  confirmedAt: at,
+  runId: 'run',
+};
+// A researched account whose run has closed: two published people, one who is not, and its findings.
+async function researched(domain, { findings = [finding], name = 'Example Systems' } = {}) {
+  await research.admitRun(domain, (kind) => store.newRun(kind, 'agent', 'test model'), 900_000);
+  await store.updateAccount(domain, (account) => {
+    account.identity = { status: 'resolved', source: 'test', name, industry: 'Software', headcount: 1200 };
+    account.people = {
+      'ada-lovelace': person('ada-lovelace', 'Ada Lovelace', 'VP Engineering', { email: { status: 'found', value: 'ada@example.com' }, linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' }),
+      'grace-hopper': person('grace-hopper', 'Grace Hopper', 'Head of Platform'),
+      'alan-turing': person('alan-turing', 'Alan Turing', 'Staff Engineer', { publishedAt: undefined }),
+    };
+    account.signals = { status: 'available', runId: account.run.id, startedAt: account.run.startedAt, findings: structuredClone(findings), tools: [], orgs: [] };
+    account.recommendation = { person: 'ada-lovelace', rationale: 'Leads engineering.', basis: 'agent', at };
+    if (findings.length) account.outreach = { person: 'ada-lovelace', message: 'Ada leads engineering. Ask her how the last Java 8 services are staffed.', findings: [findings[0].id], at, runId: account.run.id };
+  });
+  await research.settleRun(domain, 'completed');
+}
+
+const PROOF = 'Itaú: 6x faster .NET→Java (59 services)';
+const BODY = [
+  'Ada, your engineering blog says every Java 8 service retires by June 30, with 214 libraries left to move.',
+  'Itaú used Devin to move 59 .NET services to Java 6x faster. Cognition pairs Devin with forward-deployed engineers who own the rollout.',
+  'Worth 20 minutes to see whether the last libraries fit the same pattern?',
+].join('\n\n');
+const NOTE = 'Ada, your post on retiring every Java 8 service by June 30 stood out. Itaú used Devin to move 59 .NET services to Java 6x faster. Would value connecting.';
+const draft = (over = {}) => ({ person: 'ada-lovelace', email: { subject: 'Java 8 retirement by June 30', body: BODY }, linkedin: NOTE, findings: [JAVA], proof: { quote: PROOF }, ...over });
+const save = (domain, over) => outreach.saveDraft(domain, draft(over), { knowledge });
+const saved = (domain) => JSON.parse(readFileSync(join(storeDir, 'outreach', domain + '.json'), 'utf8'));
+
+test('a brief is read from the saved records, with no run open, and says when there is nothing to write from', async () => {
+  const none = await outreach.outreachBrief('nowhere.example');
+  assert.deepEqual([none.ready, /No research is saved for nowhere\.example/.test(none.note)], [false, true]);
+
+  await researched('example.com');
+  assert.equal((await store.readAccount('example.com')).run.status, 'completed');
+  const brief = await outreach.outreachBrief('example.com');
+  assert.equal(brief.ready, true);
+  // The contact is the person the account recommends, addressed from the record.
+  assert.deepEqual([brief.contact.key, brief.contact.firstName, brief.contact.title, brief.contact.email, brief.contact.linkedinUrl], ['ada-lovelace', 'Ada', 'VP Engineering', 'ada@example.com', 'https://www.linkedin.com/in/ada-lovelace']);
+  assert.deepEqual([brief.company.name, brief.recommended.person, brief.findings.length, brief.findings[0].id, brief.findings[0].strongest], ['Example Systems', 'ada-lovelace', 1, JAVA, true]);
+  assert.deepEqual(brief.findings[0].sources, [{ url: SOURCE, date: '2026-03-02', publisher: 'example.com', author: undefined, passage: finding.sources[0].passage }]);
+  assert.deepEqual([brief.feedback, brief.lastDraft, brief.noEvidence], [[], undefined, undefined]);
+  assert.deepEqual(brief.limits, outreach.LIMITS);
+  // The Cognition knowledge comes with it: the skills' date, and that nothing has been checked since.
+  assert.deepEqual([brief.knowledge.snapshot, brief.knowledge.freshness, brief.knowledge.checkedAt, brief.knowledge.updates], [BASELINE.snapshot, 'never_checked', undefined, []]);
+  // Another published person can be named. Someone who is not published cannot be written to.
+  assert.equal((await outreach.outreachBrief('example.com', 'grace-hopper')).contact.key, 'grace-hopper');
+  const unpublished = await outreach.outreachBrief('example.com', 'alan-turing');
+  assert.deepEqual([unpublished.ready, unpublished.contacts.map((entry) => entry.key)], [false, ['ada-lovelace', 'grace-hopper']]);
+
+  // An account with people and no finding: the brief says not to draft, and a draft is refused.
+  await researched('quiet.example', { findings: [] });
+  const quiet = await outreach.outreachBrief('quiet.example');
+  assert.deepEqual([quiet.ready, quiet.findings.length, /Do not draft/.test(quiet.noEvidence)], [true, 0, true]);
+  await assert.rejects(save('quiet.example', { findings: [] }), /rests on at least one published finding/);
+  await assert.rejects(save('quiet.example'), /Not published findings/);
+});
+
+test('a draft is saved only when it is to a published person, cites a finding, and every figure is one a source states', async () => {
+  const domain = 'example.com';
+  // A lookup returned an address for Grace that is not at the account's domain.
+  await store.updateAccount(domain, (account) => void (account.people['grace-hopper'].email = { status: 'found', value: 'grace.hopper@gmail.com' }));
+  const before = (await store.readAccount(domain)).updatedAt;
+  await assert.rejects(outreach.saveDraft('nowhere.example', draft(), { knowledge }), /No research is saved/);
+  await assert.rejects(save(domain, { person: 'alan-turing' }), /is not a published person/);
+  await assert.rejects(save(domain, { findings: [] }), /rests on at least one published finding/);
+  await assert.rejects(save(domain, { findings: ['invented'] }), /Not published findings: invented/);
+  // The format: a short subject, a short body, a note that fits a connection request, nothing left to fill in.
+  await assert.rejects(save(domain, { email: { subject: 'Your Java 8 retirement by June 30', body: BODY } }), /The subject is 7 words and the limit is 6/);
+  await assert.rejects(save(domain, { email: { subject: 'Java 8 retirement', body: BODY + '\n\n' + 'really '.repeat(120) } }), /The email body is \d+ words and the limit is 120/);
+  await assert.rejects(save(domain, { linkedin: NOTE + ' really'.repeat(40) }), /The LinkedIn note is \d+ characters and the limit is 300/);
+  await assert.rejects(save(domain, { linkedin: NOTE.replace('Ada', '{Name}') }), /still has a placeholder/);
+  // A proof is Cognition's own words or it is not used.
+  await assert.rejects(save(domain, { proof: { quote: 'Itaú moved 59 services nine times faster with Devin last year.' } }), /not in Cognition’s knowledge as quoted/);
+  // A figure nothing cited states is refused, whether it is about Cognition or about the account.
+  await assert.rejects(save(domain, { linkedin: NOTE.replace('Would value connecting.', 'Wayfair merged 40,000+ Devin PRs.') }), /in nothing it cites: 40000/);
+  await assert.rejects(save(domain, { proof: undefined }), /in nothing it cites: 59/);
+  await assert.rejects(save(domain, { linkedin: NOTE.replace('stood out', 'across 900 repositories stood out') }), /in nothing it cites: 900/);
+  await assert.rejects(save(domain, { feedback: ['note-99'] }), /Not feedback that applies to this account: note-99/);
+  assert.equal(existsSync(join(storeDir, 'outreach', domain + '.json')), false);
+
+  const first = await save(domain);
+  assert.deepEqual([first.saved, first.id, first.version, first.note], [true, 'ada-lovelace-v1', 1, 'Saved for the rep to review. Nothing was sent.']);
+  // Addressed from the record, with the source a rep opens for each finding and the proof's own source.
+  assert.deepEqual(first.to, { name: 'Ada Lovelace', title: 'VP Engineering', email: 'ada@example.com', linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' });
+  assert.deepEqual(first.references, [{ finding: JAVA, title: finding.title, url: SOURCE, date: '2026-06-30' }]);
+  assert.deepEqual([first.proof.quote, first.proof.source, /^\d{4}-\d\d-\d\d$/.test(first.proof.snapshot)], [PROOF, 'cognition-proof', true]);
+  assert.deepEqual([first.email.body, first.linkedin, first.findings, first.feedback], [BODY, NOTE, [JAVA], []]);
+  // It records the knowledge it was checked against, and says when Cognition's pages were not compared.
+  assert.deepEqual([first.knowledge, /have not been checked on this server.* Tell the rep\.$/.test(first.knowledgeNote)], [{ snapshot: BASELINE.snapshot, freshness: 'never_checked' }, true]);
+  // An address that is not at the account's own domain may be a personal one, and a draft does not carry it.
+  const personal = await save(domain, { person: 'grace-hopper', linkedin: NOTE.replace('Ada, your', 'Grace, your'), email: { subject: 'Java 8 retirement by June 30', body: BODY.replace('Ada, your', 'Grace, your') } });
+  assert.deepEqual([personal.id, personal.to], ['grace-hopper-v1', { name: 'Grace Hopper', title: 'Head of Platform' }]);
+  assert.equal((await outreach.outreachBrief(domain, 'grace-hopper')).contact.email, undefined);
+  assert.ok(!JSON.stringify(await outreach.outreachReadback(domain)).includes('gmail.com'));
+  // A second save is a second version, and the first is kept.
+  assert.equal((await save(domain)).id, 'ada-lovelace-v2');
+  assert.deepEqual(saved(domain).drafts.map((entry) => entry.id), ['ada-lovelace-v1', 'grace-hopper-v1', 'ada-lovelace-v2']);
+  assert.equal((await outreach.outreachBrief(domain)).lastDraft.id, 'ada-lovelace-v2');
+
+  // Drafts are their own document. The account record is not written, and no new account appears.
+  assert.equal((await store.readAccount(domain)).updatedAt, before);
+  assert.deepEqual((await store.listDomains()).sort(), ['example.com', 'quiet.example']);
+});
+
+test('feedback is kept, reaches later drafts on the accounts it applies to, and supplies no fact', async () => {
+  await researched('other.example', { name: 'Other Corp' });
+  const general = await outreach.recordFeedback('example.com', { text: 'Shorter, and  lead with the deadline.', scope: 'everywhere', person: 'ada-lovelace' });
+  assert.deepEqual(general, { recorded: true, id: 'note-1', appliesTo: 'every account', about: 'ada-lovelace-v2' });
+  // The same words again are the same note.
+  assert.equal((await outreach.recordFeedback('example.com', { text: 'Shorter, and lead with the deadline.', scope: 'everywhere' })).id, 'note-1');
+  const local = await outreach.recordFeedback('example.com', { text: 'Do not name Grace in the note to Ada.', scope: 'account' });
+  assert.deepEqual([local.id, local.appliesTo, local.about], ['note-2', 'this account', undefined]);
+  await assert.rejects(outreach.recordFeedback('example.com', { text: 'ok', scope: 'account' }), /in the rep’s own words/);
+
+  // A general note is in the brief of another account. A note about one account stays there.
+  const ids = async (domain) => (await outreach.outreachBrief(domain)).feedback.map((note) => note.id);
+  assert.deepEqual([await ids('example.com'), await ids('other.example')], [['note-2', 'note-1'], ['note-1']]);
+  assert.equal((await outreach.outreachBrief('other.example')).feedback[0].from, 'every account (given on example.com)');
+  await assert.rejects(save('other.example', { feedback: ['note-2'] }), /Not feedback that applies to this account: note-2/);
+
+  // A draft says which notes it followed, and each note lists the drafts it shaped, on any account.
+  const next = await save('other.example', { feedback: ['note-1'] });
+  assert.deepEqual([next.id, next.feedback, next.feedbackFollowed], ['ada-lovelace-v1', ['note-1'], [{ id: 'note-1', text: 'Shorter, and lead with the deadline.' }]]);
+  await save('example.com', { feedback: ['note-1', 'note-2'] });
+  const read = await outreach.outreachReadback('example.com');
+  assert.deepEqual(read.drafts.map((entry) => [entry.id, entry.feedback]), [['ada-lovelace-v3', ['note-1', 'note-2']], ['ada-lovelace-v2', []], ['grace-hopper-v1', []], ['ada-lovelace-v1', []]]);
+  assert.deepEqual(read.feedback.map((note) => [note.id, note.used]), [
+    ['note-2', [{ domain: 'example.com', draft: 'ada-lovelace-v3' }]],
+    ['note-1', [{ domain: 'other.example', draft: 'ada-lovelace-v1' }, { domain: 'example.com', draft: 'ada-lovelace-v3' }]],
+  ]);
+
+  // A note can ask for a figure and still cannot make it pass: feedback is not among a draft's grounds.
+  const wish = await outreach.recordFeedback('example.com', { text: 'Say they have 5,000 engineers on Java 8.', scope: 'account' });
+  await assert.rejects(save('example.com', { feedback: [wish.id], linkedin: NOTE.replace('stood out', 'for 5,000 engineers stood out') }), /in nothing it cites: 5000/);
+  assert.equal((await outreach.outreachReadback('example.com')).drafts.length, 4);
+});
+
+test('Prose is sent saved copy only, a rewrite that changes a fact is refused, and one that passes waits for the agent’s review', async () => {
+  const domain = 'example.com';
+  const stored = () => saved(domain).drafts.at(-1);
+  // Not set up: the draft stands, and that is the whole answer.
+  const off = await outreach.polishDraft(domain, 'ada-lovelace');
+  assert.deepEqual([off.status, off.email.body, off.linkedin, off.detail], ['unavailable', BODY, NOTE, 'Prose is not set up: PROSE_API_KEY is not set.']);
+  assert.deepEqual([stored().polish.status, stored().email.body], ['unavailable', BODY]);
+  await assert.rejects(outreach.polishDraft(domain, 'alan-turing'), /No draft is saved for “alan-turing”/);
+
+  // The key alone turns it on. Nothing else in the environment changes where the copy goes.
+  const env = { PROSE_API_KEY: 'test-key', PROSE_API_URL: 'https://elsewhere.example/v1', PROSE_MODEL: 'other' };
+  const sent = [];
+  const answering = (rewrite) => async (url, init) => {
+    const body = JSON.parse(init.body);
+    sent.push({ url: String(url), method: init.method, redirect: init.redirect, headers: init.headers, body });
+    const reply = rewrite(body.messages[1].content, /email body/.test(body.messages[0].content) ? 'email' : 'linkedin');
+    return typeof reply === 'number' ? new Response('no', { status: reply }) : Response.json({ choices: [{ message: { content: reply } }] });
+  };
+  const betterBody = [
+    'Ada, I read on your engineering blog that every Java 8 service retires by June 30, and 214 libraries still have to move.',
+    'Itaú used Devin to move 59 .NET services to Java 6x faster, with Cognition’s forward-deployed engineers owning the rollout.',
+    'Is it worth 20 minutes to see whether the last libraries fit the same pattern?',
+  ].join('\n\n');
+  const betterNote = NOTE.replace('stood out', 'caught my eye').replace('Would value', 'I would value');
+  // A rewrite that passes the mechanical check is a candidate. The draft as written is still the copy.
+  const offered = await outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering((_copy, kind) => (kind === 'email' ? `“${betterBody}”` : betterNote)) });
+  assert.deepEqual([offered.status, offered.email.subject, offered.email.body, offered.linkedin, offered.detail], ['candidate', 'Java 8 retirement by June 30', BODY, NOTE, undefined]);
+  assert.deepEqual(offered.candidate, { email: betterBody, linkedin: betterNote });
+  // It comes with the evidence the draft cites, to compare each statement against.
+  assert.deepEqual([offered.evidence.findings.map((entry) => [entry.id, entry.passages]), offered.evidence.proof], [[[JAVA, [finding.sources[0].passage]]], PROOF]);
+  assert.deepEqual([stored().polish.status, stored().polish.candidate, stored().polish.email, stored().polish.linkedin], ['candidate', { email: betterBody, linkedin: betterNote }, undefined, undefined]);
+  // The agent's own review is what makes it the copy. The draft as written stays beside it.
+  const compared = 'Same three statements and the same ask; June 30 still dates the retirement.';
+  const polished = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: compared }, linkedin: { decision: 'accept', reason: compared } });
+  assert.deepEqual([polished.status, polished.email, polished.linkedin], ['accepted', { subject: 'Java 8 retirement by June 30', body: betterBody }, betterNote]);
+  assert.deepEqual([stored().email.body, stored().linkedin, stored().polish.email, stored().polish.linkedin, stored().polish.provider, stored().polish.review.email], [BODY, NOTE, betterBody, betterNote, 'Prose', { decision: 'accept', reason: compared }]);
+
+  // What left the server: two requests as Prose documents them, to its one address, with a redirect
+  // refused, each a fixed line and one piece of saved copy.
+  const request = { url: 'https://api.slashy.com/v1/chat/completions', method: 'POST', redirect: 'manual', headers: { Authorization: 'Bearer test-key', 'Content-Type': 'application/json' } };
+  assert.deepEqual(sent.map(({ body, ...rest }) => rest), [request, request]);
+  assert.deepEqual(sent.map(({ body }) => [Object.keys(body), body.model, body.messages.map((message) => message.role)]), [
+    [['model', 'messages'], 'prose', ['system', 'user']],
+    [['model', 'messages'], 'prose', ['system', 'user']],
+  ]);
+  assert.deepEqual(sent.map((request) => request.body.messages[1].content), [BODY, NOTE]);
+  for (const request of sent) assert.match(request.body.messages[0].content, /^Rewrite this (email body|LinkedIn connection note) .* Return only the rewritten text\.$/);
+  const wire = JSON.stringify(sent.map((request) => request.body));
+  for (const kept of ['ada@example.com', 'linkedin.com/in', 'example.com', 'Example Systems', 'VP Engineering', 'The engineering blog gives', 'lead with the deadline', 'test-key', JAVA, PROOF]) assert.ok(!wire.includes(kept), kept);
+
+  // A rewrite that changes a figure, or brings in a name, even one that opens a sentence, is not kept.
+  const changed = await outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering((copy, kind) => (kind === 'email' ? copy.replace('6x faster', '9x faster') : copy.replace('Would value connecting.', 'Wayfair did the same. Would value connecting.'))) });
+  assert.deepEqual([changed.status, changed.email.body, changed.linkedin], ['kept', BODY, NOTE]);
+  assert.equal(changed.detail, 'The email body is kept as written, because in the rewrite it changed the numbers (dropped 6, added 9). The LinkedIn note is kept as written, because in the rewrite it added Wayfair.');
+  assert.equal(stored().polish.email, undefined);
+  // So is one that drops the contact, a link, or most of what was said, turns a statement around, or runs over length.
+  assert.equal(outreach.keepsFacts(BODY, BODY.replace('Ada, your', 'Your'), ['Ada']), 'it dropped Ada');
+  assert.equal(outreach.keepsFacts('We can help with the Java work.', 'We cannot help with the Java work.'), 'it turned a statement around');
+  assert.equal(outreach.keepsFacts('See https://devin.ai/customers/itau for the Java story.', 'See https://devin.ai/customers for the Java story.'), 'it changed a link');
+  assert.equal(outreach.keepsFacts(BODY, 'Ada, Java and Devin come up a lot in June. We should talk about something completely different sometime, perhaps over coffee: 8, 30, 214, 59, 6, 20.'), 'it says something else');
+  assert.equal(outreach.keepsFacts(BODY, '  '), 'it came back empty');
+  assert.equal(outreach.keepsFacts(BODY, betterBody, ['Ada', 'Example Systems']), null);
+  const long = await outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering((copy, kind) => (kind === 'linkedin' ? copy.replace('stood out', 'stood out' + ' and your post stood out'.repeat(7)) : copy)) });
+  assert.deepEqual([long.status, /The LinkedIn note is kept as written, because in the rewrite the LinkedIn note is \d+ characters and the limit is 300\./.test(long.detail)], ['kept', true]);
+
+  // A provider that fails, redirects, answers without a rewrite or cannot be reached leaves the draft as it was.
+  for (const [http, reason] of [
+    [answering(() => 500), 'Prose answered 500.'],
+    [async () => new Response(null, { status: 307, headers: { location: 'https://elsewhere.example/v1/chat/completions' } }), 'Prose answered with a redirect, and a redirect is not followed.'],
+    [async () => Response.json({ output: 'text' }), 'Prose answered without a rewrite.'],
+    [async () => { throw new Error('socket hang up'); }, 'Prose could not be reached.'],
+  ]) {
+    const down = await outreach.polishDraft(domain, 'ada-lovelace', { env, http });
+    assert.deepEqual([down.status, down.email.body, down.linkedin, down.detail], ['unavailable', BODY, NOTE, reason]);
+  }
+  assert.deepEqual([stored().email.body, stored().linkedin, stored().polish.status], [BODY, NOTE, 'unavailable']);
+});
+
+test('a rewrite that keeps every word and moves the meaning stays a candidate until the agent declines or corrects it', async () => {
+  // Seen live: Prose kept “Atlas”, “12” and “Monday” and moved Monday from the agenda onto the migration.
+  const ASK = 'With regard to the Atlas migration, are the 12 services on the agenda for Monday?';
+  const DRIFT = 'Are the 12 services part of the Atlas migration on Monday?';
+  // The mechanical check cannot see it: the same names, the same figure, the same day, mostly the same words.
+  assert.equal(outreach.keepsFacts(ASK, DRIFT), null);
+
+  const domain = 'atlas.example';
+  const atlas = {
+    ...finding,
+    id: 'atlas-migration-covers-12-services',
+    title: 'Atlas migration covers 12 services',
+    summary: 'The engineering blog says the Atlas migration covers 12 services, and the team reviews progress at Monday planning.',
+    date: '2026-11-20',
+    sources: [{ ...finding.sources[0], url: 'https://example.com/engineering/atlas', canonical: 'example.com/engineering/atlas', date: '2026-11-20', passage: 'The Atlas migration covers 12 services. We review progress at Monday planning.' }],
+  };
+  await researched(domain, { findings: [atlas], name: 'Atlas Example' });
+  const body = 'Ada, your engineering blog says the Atlas migration covers 12 services.\n\n' + ASK;
+  const note = 'Ada, your post on the Atlas migration covering 12 services stood out. Would value connecting.';
+  await save(domain, { email: { subject: 'Atlas migration and Monday planning', body }, linkedin: note, findings: [atlas.id], proof: undefined });
+  const stored = () => saved(domain).drafts.at(-1);
+  const shown = async () => (await outreach.outreachReadback(domain)).drafts[0].copy;
+
+  // The rep asked for polish. Prose rewords the ask, and leaves the note as it was.
+  let asked = 0;
+  const env = { PROSE_API_KEY: 'test-key' };
+  const http = async (_url, init) => {
+    asked++;
+    return Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content.replace(ASK, DRIFT) } }] });
+  };
+  const drifted = body.replace(ASK, DRIFT);
+  const offered = await outreach.polishDraft(domain, 'ada-lovelace', { env, http });
+  // It is offered beside the draft, with the source that says what Monday is. The copy has not changed.
+  assert.deepEqual([offered.status, offered.candidate, offered.email.body, offered.linkedin], ['candidate', { email: drifted }, body, note]);
+  assert.deepEqual(offered.evidence.findings[0].passages, ['The Atlas migration covers 12 services. We review progress at Monday planning.']);
+  assert.match(offered.note, /a candidate, not the copy/);
+  assert.deepEqual([stored().polish.status, stored().polish.email, await shown()], ['candidate', undefined, { subject: 'Atlas migration and Monday planning', body, linkedin: note }]);
+
+  // Nothing settles it by default: every part with a candidate needs a decision and what was compared.
+  await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', {}), /The email body has a rewrite waiting\. Accept it, refine it or decline it\./);
+  await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: 'fine' } }), /Say what you compared, or what the rewrite changed/);
+  const moved = 'Monday moved from the agenda onto the migration, which no source says.';
+  await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'decline', reason: moved }, linkedin: { decision: 'accept', reason: moved } }), /The LinkedIn note has no rewrite waiting/);
+  assert.deepEqual([stored().polish.status, (await shown()).body], ['candidate', body]);
+
+  // Declined: the draft as written is the copy, and the rewrite is kept only as a record of what was refused.
+  const declined = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'decline', reason: moved } });
+  assert.deepEqual([declined.status, declined.email.body, declined.linkedin, declined.note], ['declined', body, note, 'The draft stands as you wrote it.']);
+  assert.deepEqual([stored().polish.status, stored().polish.email, stored().polish.candidate, stored().polish.review.email, (await shown()).body], ['declined', undefined, { email: drifted }, { decision: 'decline', reason: moved }, body]);
+  await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: moved } }), /No rewrite is waiting for “ada-lovelace”/);
+
+  // Or corrected: the agent puts Monday back where the draft had it. A correction is held to the draft too.
+  await outreach.polishDraft(domain, 'ada-lovelace', { env, http });
+  assert.deepEqual([stored().polish.status, (await shown()).body], ['candidate', body]);
+  await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'refine', reason: moved } }), /To refine, give the corrected text/);
+  await assert.rejects(
+    outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'refine', text: body.replace('the 12 services on the agenda', 'the 14 services on the agenda'), reason: moved } }),
+    /The corrected email body is not kept, because it changed the numbers \(added 14\)/,
+  );
+  assert.deepEqual([stored().polish.status, (await shown()).body], ['candidate', body]);
+  const corrected = body.replace(ASK, 'On the Atlas migration: are the 12 services on the agenda for Monday?');
+  const refined = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'refine', text: corrected, reason: 'Kept the shorter opening and put Monday back on the agenda.' } });
+  assert.deepEqual([refined.status, refined.email.body, refined.linkedin], ['accepted', corrected, note]);
+  assert.deepEqual([stored().email.body, stored().polish.email, stored().polish.candidate, stored().polish.review.email.decision, await shown()], [body, corrected, { email: drifted }, 'refine', { subject: 'Atlas migration and Monday planning', body: corrected, linkedin: note }]);
+  // The drifted sentence is in no copy a rep is shown, and Prose was asked once for each part of each request.
+  assert.ok(!JSON.stringify((await outreach.outreachReadback(domain)).drafts.map((entry) => entry.copy)).includes('migration on Monday'));
+  assert.equal(asked, 4);
+});
+
+test('Prose is on with its key alone, at one fixed address and model, and copy that is not a message is never sent', async () => {
+  assert.deepEqual(prose.proseStatus({}), { ready: false, via: 'PROSE_API_KEY is not set' });
+  assert.deepEqual(prose.proseStatus({ PROSE_API_KEY: 'k' }), { ready: true, via: 'PROSE_API_KEY' });
+  assert.deepEqual([prose.PROSE_URL, prose.PROSE_MODEL], ['https://api.slashy.com/v1/chat/completions', 'prose']);
+  // No setting moves the address or the model, and the adapter reads nothing of the account: it imports nothing.
+  const source = readFileSync(join(libDir, 'prose.ts'), 'utf8');
+  assert.doesNotMatch(source, /env\.PROSE_(?!API_KEY\b)/);
+  assert.doesNotMatch(source, /^import /m);
+  assert.match(source, /redirect: 'manual'/);
+  // The request is the model, a fixed line and the copy.
+  assert.deepEqual(prose.proseRequest('Copy.', 'linkedin'), { model: 'prose', messages: [{ role: 'system', content: prose.proseRequest('Other.', 'linkedin').messages[0].content }, { role: 'user', content: 'Copy.' }] });
+  assert.equal(prose.proseText({ choices: [{ message: { content: ' “Hello there.” ' } }] }), 'Hello there.');
+  for (const body of [null, {}, { choices: [] }, { choices: [{ message: { content: '  ' } }] }, { choices: [{ message: { content: 42 } }] }]) assert.equal(prose.proseText(body), undefined);
+
+  // A message to a prospect holds no address, number to call, key or working notes. Copy that does stays here.
+  assert.equal(prose.unsendable(BODY) ?? prose.unsendable(NOTE), null);
+  const held = [
+    ['Write to me at rep.name@cognition.ai if useful.', 'the copy holds an email address'],
+    ['Call me on +1 (415) 555-0100 any time.', 'the copy holds a phone number'],
+    ['Use sk-abcdefghijklmnop1234 to try it.', 'the copy holds what looks like a key'],
+    ['Note: lead with the deadline.\nAda, your post stood out.', 'the copy holds working notes'],
+    ['Ada, {first line here}', 'the copy holds working notes'],
+    ['word '.repeat(500), 'the copy is longer than a message'],
+    ['   ', 'there is no copy'],
+  ];
+  let calls = 0;
+  const http = async () => (calls++, Response.json({ choices: [{ message: { content: 'Anything.' } }] }));
+  for (const [copy, reason] of held) {
+    assert.equal(prose.unsendable(copy), reason, copy.slice(0, 40));
+    assert.deepEqual(await prose.proseRewrite(copy, 'email', { env: { PROSE_API_KEY: 'k' }, http }), { ok: false, reason: `Not sent to Prose: ${reason}.` });
+  }
+  // A date and a count are not a phone number.
+  assert.equal(prose.unsendable('We retire every Java 8 service by 2026-06-30, with 214 libraries left.'), null);
+  assert.equal(calls, 0);
+});
+
+test('a proof Cognition’s own pages have changed or retired is refused, and the update is what a new draft quotes', async () => {
+  const domain = 'example.com';
+  const JULES = 'Google Jules shutdown | 2026-12-31; displacement angle, use gently';
+  // Both are in the skills as written, so until an update says otherwise either can be quoted.
+  assert.equal(outreach.states(knowledge[1].text, PROOF) && outreach.states(knowledge[0].text, JULES), true);
+  assert.equal(outreach.supersededBy(PROOF, []), undefined);
+
+  // The daily check publishes two updates: a customer metric that changed, and an angle that was withdrawn.
+  const today = new Date().toISOString();
+  const page = (url, passage) => ({ url, canonical: url.replace('https://', ''), publisher: 'devin.ai', date: today.slice(0, 10), passage, readAt: today });
+  const update = (id, topic, change, fields) => ({ id, topic, change, publishedAt: today, confirmedAt: today, checkId: 'check-1', ...fields });
+  const NEWER = 'Itaú: 7x faster .NET→Java (64 services)';
+  await store.updateDocument('knowledge/cognition', () => ({
+    schema: 1,
+    updates: [
+      update('itau-7x', 'use_case', 'changed', {
+        title: 'Itaú now reports 7x faster .NET to Java migration',
+        statement: 'Itaú reports a 7x faster .NET to Java migration across 64 services.',
+        supersedes: 'Itaú reported 6x faster .NET to Java across 59 services.',
+        date: today.slice(0, 10),
+        sources: [page('https://devin.ai/customers/itau', NEWER)],
+      }),
+      update('jules-angle', 'positioning', 'retired', {
+        title: 'Google Jules displacement angle withdrawn',
+        statement: 'Cognition no longer positions Devin against the Google Jules shutdown.',
+        sources: [page('https://devin.ai/blog/jules', 'We are no longer offering a migration path from Jules.')],
+      }),
+    ],
+    checks: [{ id: 'check-1', at: today, finishedAt: today, status: 'published', changed: ['customers'], failed: [], published: ['itau-7x', 'jules-angle'] }],
+  }));
+
+  // The brief carries them, so the specialist decides what to say from the current knowledge.
+  const brief = await outreach.outreachBrief(domain);
+  assert.deepEqual([brief.knowledge.freshness, brief.knowledge.checkedAt, brief.knowledge.updates.map((entry) => [entry.id, entry.change, entry.amends])], ['current', today, [['itau-7x', 'changed', 'cognition-proof'], ['jules-angle', 'retired', 'cognition-messaging']]]);
+  assert.deepEqual(brief.knowledge.updates[0].sources, [{ url: 'https://devin.ai/customers/itau', date: today.slice(0, 10), passage: NEWER }]);
+
+  // The draft that was fine yesterday is refused today, and told what replaced its proof.
+  await assert.rejects(save(domain), /Cognition’s own pages have changed this since the skill was written: “Itaú now reports 7x faster \.NET to Java migration”.* across 64 services\. Use the update instead/);
+  await assert.rejects(save(domain, { proof: { quote: JULES } }), /“Google Jules displacement angle withdrawn”.* It is retired, so leave the claim out\.$/);
+  // A retired update offers nothing to quote in its place.
+  await assert.rejects(save(domain, { proof: { quote: 'We are no longer offering a migration path from Jules.' } }), /not in Cognition’s knowledge as quoted/);
+  // Another customer's proof with the same multiple is a different fact and still stands.
+  assert.equal(outreach.supersededBy('DeNA: 6x Perl→Go', brief.knowledge.updates.map((entry) => ({ ...entry, topic: 'use_case' }))), undefined);
+
+  // Quoting the update's own passage is the current fact: saved with the page and the date it came from.
+  const swap = (text) => text.replace('59 .NET services to Java 6x faster', '64 .NET services to Java 7x faster');
+  const fresh = await save(domain, { email: { subject: 'Java 8 retirement by June 30', body: swap(BODY) }, linkedin: swap(NOTE), proof: { quote: NEWER } });
+  assert.deepEqual(fresh.proof, { quote: NEWER, source: 'https://devin.ai/customers/itau', snapshot: today.slice(0, 10) });
+  assert.deepEqual([fresh.knowledge, fresh.knowledgeNote], [{ snapshot: BASELINE.snapshot, freshness: 'current', checkedAt: today }, undefined]);
+  // The old figures are no longer grounds for anything: the update's passage does not state them.
+  await assert.rejects(save(domain, { proof: { quote: NEWER } }), /in nothing it cites: 59/);
+});
+
+test('drafting is its own specialist, asked for by name, and no part of research', () => {
+  const entries = (...path) => readdirSync(join(agentDir, ...path)).filter((name) => !name.startsWith('.')).sort();
+  const text = (...path) => readFileSync(join(agentDir, ...path), 'utf8');
+  // Five tools of its own. No sandbox, no page reads, no search, and nothing that sends.
+  assert.deepEqual(entries('subagents', 'outreach', 'tools'), ['bash.ts', 'edit_file.ts', 'polish_draft.ts', 'read_brief.ts', 'read_file.ts', 'record_feedback.ts', 'review_polish.ts', 'save_draft.ts', 'web_fetch.ts', 'web_search.ts', 'write_file.ts']);
+  for (const off of ['bash.ts', 'edit_file.ts', 'read_file.ts', 'web_fetch.ts', 'web_search.ts', 'write_file.ts']) assert.match(text('subagents', 'outreach', 'tools', off), /export default disableTool\(\);/, off);
+  assert.deepEqual(entries('subagents', 'outreach', 'skills'), ['cognition-messaging.ts', 'cognition-products.ts', 'cognition-proof.ts']);
+  assert.equal(existsSync(join(agentDir, 'subagents', 'outreach', 'subagents')), false);
+  // The account agent and the research specialists have no drafting tool.
+  for (const dir of [['tools'], ['subagents', 'buying_group', 'tools'], ['subagents', 'signals', 'tools']]) for (const name of entries(...dir)) assert.doesNotMatch(name, /draft|feedback|polish|prose/i, dir.join('/') + '/' + name);
+
+  // Only drafting reaches Prose, and only its polish tool asks for a rewrite.
+  const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
+  const files = [...sources(agentDir), ...sources(libDir)];
+  const naming = (pattern) => files.filter((file) => pattern.test(readFileSync(file, 'utf8'))).map((file) => file.slice(file.lastIndexOf('/apps/agent/') + 12)).sort();
+  assert.deepEqual(naming(/from '[./]+(lib\/)?prose\.ts'/), ['agent/channels/outreach.ts', 'lib/outreach.ts']);
+  assert.deepEqual(naming(/\bpolishDraft\(/), ['agent/subagents/outreach/tools/polish_draft.ts', 'lib/outreach.ts']);
+  assert.deepEqual(naming(/\bproseRewrite\(/), ['lib/outreach.ts', 'lib/prose.ts']);
+  // The polish tool takes a person and no text, so what Prose is sent cannot come from a model.
+  assert.deepEqual(Object.keys(outreachTools.polish_draft.inputSchema.shape), ['domain', 'person']);
+  // The library calls nothing but the store, and the adapter makes one request.
+  assert.doesNotMatch(readFileSync(join(libDir, 'outreach.ts'), 'utf8'), /\bfetch\(/);
+  assert.equal([...readFileSync(join(libDir, 'prose.ts'), 'utf8').matchAll(/\(deps\.http \?\? fetch\)\(/g)].length, 1);
+
+  const root = text('instructions.md');
+  assert.match(root, /Research never ends in a draft by itself/);
+  assert.match(root, /Call `outreach` only when the message says the rep asked/);
+  assert.match(root, /It never changes a fact about the account or about Cognition/);
+  assert.match(root, /Nothing is sent\. The rep reviews and sends/);
+  const guide = text('subagents', 'outreach', 'instructions.md');
+  assert.match(guide, /You send nothing and research nothing/);
+  assert.match(guide, /`polish_draft` is optional and comes last/);
+  // A rewrite is a candidate until this specialist has compared its meaning, and the tool says so too.
+  assert.match(guide, /It returns a candidate, never the copy/);
+  assert.match(guide, /The tool checks the words\. You check the meaning, and nothing else does/);
+  assert.match(guide, /\*\*Every qualifier, and what it attaches to\.\*\*/);
+  assert.match(guide, /`decline` when in doubt/);
+  assert.match(outreachTools.polish_draft.description, /What comes back is a candidate and never the copy/);
+  assert.deepEqual(naming(/\breviewPolish\(/), ['agent/subagents/outreach/tools/review_polish.ts', 'lib/outreach.ts']);
+  assert.deepEqual(Object.keys(outreachTools.review_polish.inputSchema.shape), ['domain', 'person', 'email', 'linkedin']);
+  const settle = (email) => outreachTools.review_polish.inputSchema.safeParse({ domain: 'example.com', person: 'ada-lovelace', email }).success;
+  assert.deepEqual([settle({ decision: 'decline', reason: 'Monday moved onto the migration.' }), settle({ decision: 'accept', reason: 'ok' }), settle({ decision: 'maybe', reason: 'Monday moved onto the migration.' }), settle({ decision: 'accept' })], [true, false, false, false]);
+  assert.match(guide, /It never supplies a fact/);
+  assert.match(text('subagents', 'outreach', 'agent.ts'), /Never call it as part of ordinary research/);
+
+  // A research request says nothing of drafts unless the caller asked for both, and a request for drafts
+  // is never read as a request to research.
+  const research = text('channels', 'research.ts');
+  assert.match(research, /body\?\.outreach === true && choice\.mode === 'agent'/);
+  assert.equal(requestedDomain('Research the account at domain example.com. This is the first pass for this account.' + DRAFTS_AFTER_RESEARCH), 'example.com');
+  for (const ask of [{}, { person: 'ada-lovelace', note: 'Keep it short.' }, { feedback: 'Shorter.' }]) assert.equal(requestedDomain(outreachRequest('example.com', ask)), undefined);
+  assert.match(outreachRequest('example.com', { person: 'ada-lovelace' }), /^The rep asks for outreach drafts for the account example\.com, to the person with key ada-lovelace: .* Do not research\./);
+  assert.match(outreachRequest('example.com', { feedback: 'Shorter.' }), /“Shorter\.” Have it kept and the drafts revised\. Do not research\.$/);
+});
+
+test('the specialist writes from the account agent’s own guides, and the lengths it is held to are the guide’s', () => {
+  const messaging = skill('cognition-messaging');
+  assert.match(messaging, new RegExp(`Email: ≤${outreach.LIMITS.emailWords} words, a subject ≤${outreach.LIMITS.subjectWords} words`));
+  assert.match(messaging, new RegExp(`LinkedIn connection note: ≤${outreach.LIMITS.linkedinChars} characters`));
+  for (const which of Object.keys(OUTREACH_GUIDES)) {
+    const source = skill(which);
+    const { body, snapshot } = splitSkill(source);
+    const mounted = outreachGuide(which, source);
+    // The guide follows whole, after a note that it is the only source of a claim about Cognition.
+    assert.ok(mounted.content.endsWith('\n\n---\n\n' + body + '\n'), which);
+    assert.match(mounted.content, /the only source of a claim about Cognition or Devin/);
+    assert.deepEqual(mounted.metadata, { snapshot, source: OUTREACH_GUIDES[which].source });
+    // The skill module imports that very file as text.
+    assert.match(readFileSync(join(agentDir, 'subagents', 'outreach', 'skills', which + '.ts'), 'utf8'), new RegExp(`import guide from '\\.\\./\\.\\./\\.\\./skills/${which}/SKILL\\.md\\?raw';`));
+    assert.match(readFileSync(join(agentDir, 'subagents', 'outreach', 'tools', 'save_draft.ts'), 'utf8'), new RegExp(`from '\\.\\./\\.\\./\\.\\./skills/${which}/SKILL\\.md\\?raw';`));
+  }
+  assert.throws(() => outreachGuide('cognition-proof', '---\ndescription: "x"\n---\n'), /guide is empty/);
+  // A proof is checked against those same files, as written.
+  assert.deepEqual(knowledge.map((entry) => entry.source), ['cognition-messaging', 'cognition-proof', 'cognition-products']);
+  assert.equal(outreach.states(knowledge[1].text, PROOF), true);
+  assert.equal(outreach.states(knowledge[1].text, 'Itaú 6x'), false);
+
+  // What the tools take: a person by key, findings by id, and copy within the lengths.
+  const input = { domain: 'https://www.Example.com/about', ...draft() };
+  assert.equal(outreachTools.save_draft.inputSchema.safeParse(input).data.domain, 'example.com');
+  for (const bad of [{ ...input, findings: [] }, { ...input, linkedin: undefined }, { ...input, email: { subject: 'Java 8' } }, { ...input, person: undefined }]) assert.equal(outreachTools.save_draft.inputSchema.safeParse(bad).success, false);
+  assert.equal(outreachTools.record_feedback.inputSchema.safeParse({ domain: 'example.com', text: 'Shorter, please.', scope: 'team' }).success, false);
+  assert.equal(outreachTools.read_brief.inputSchema.safeParse({ domain: 'example.com' }).success, true);
+});
+
+test('on a deployed server the drafts sit beside the accounts and are never listed as one', async () => {
+  const blobs = new Map();
+  let version = 0;
+  store.setBlobClient({
+    async read(path) {
+      const found = blobs.get(path);
+      return found ? { text: found.text, version: found.version } : null;
+    },
+    async write(path, text, expected) {
+      if ((blobs.get(path)?.version ?? null) !== expected) return false;
+      blobs.set(path, { text, version: 'v' + ++version });
+      return true;
+    },
+    async put() {},
+    async list(prefix) {
+      return [...blobs.keys()].filter((path) => path.startsWith(prefix));
+    },
+  });
+  process.env.ACCOUNT_STORE = 'blob';
+  try {
+    await researched('hosted.example');
+    assert.equal((await save('hosted.example')).id, 'ada-lovelace-v1');
+    const note = await outreach.recordFeedback('hosted.example', { text: 'Open with the deadline.', scope: 'account', person: 'ada-lovelace' });
+    assert.deepEqual([note.id, note.about], ['note-1', 'ada-lovelace-v1']);
+    assert.equal((await save('hosted.example', { feedback: ['note-1'] })).version, 2);
+    assert.deepEqual([...blobs.keys()].sort(), ['accounts/hosted.example.json', 'accounts/outreach/feedback.json', 'accounts/outreach/hosted.example.json']);
+    assert.deepEqual(await store.listDomains(), ['hosted.example']);
+    const read = await outreach.outreachReadback('hosted.example');
+    assert.deepEqual([read.drafts.map((entry) => entry.id), read.feedback[0].used], [['ada-lovelace-v2', 'ada-lovelace-v1'], [{ domain: 'hosted.example', draft: 'ada-lovelace-v2' }]]);
+  } finally {
+    delete process.env.ACCOUNT_STORE;
+    store.setBlobClient(null);
+  }
+});

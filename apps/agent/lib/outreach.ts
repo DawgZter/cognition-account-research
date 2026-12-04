@@ -1,0 +1,546 @@
+// Outreach drafts and the feedback on them. The outreach specialist calls these through its tools, and
+// only when a rep asked for drafts: nothing in a research run reaches this module unless the rep asked.
+//
+// Five rules hold in code, whatever a model writes:
+//
+//   A draft is to a person on the page, about something the page holds.  The contact is a published
+//     person and every draft cites at least one published finding. An account with no finding gets no
+//     draft. The address on a draft is a work address at the account's own domain or none.
+//
+//   A number is one a cited source states.  Every figure in the copy has to be in a finding the draft
+//     cites, in the company's own facts, or in the one proof quoted, and that proof has to be in
+//     Cognition's knowledge word for word.
+//
+//   The knowledge is the current one.  Cognition's knowledge is the skills and what Cognition's own pages
+//     have changed since (lib/knowledge.ts). A proof can be quoted from either. A proof that an update
+//     has changed or retired is refused, and the caller is told what replaced it. Each draft records the
+//     skills' date and how recently those pages were checked.
+//
+//   Feedback shapes the copy and supplies no fact.  A note is the rep's words about wording, length, angle
+//     or what to leave out. It is never read when a draft is checked, so nothing in it can make a claim pass.
+//
+//   Polishing changes wording only.  Prose is sent saved copy and nothing else (lib/prose.ts). What it
+//     returns is a candidate: kept only when every name, number and link is still there and none was
+//     added, and made the copy only when the outreach agent has compared its meaning with the draft and
+//     the cited evidence and accepted it. Until then, and after a decline, the draft as written is the copy.
+//
+// Nothing here sends a message, and nothing here writes to the account record. Drafts and notes are their
+// own documents beside the accounts: outreach/<domain>.json and outreach/feedback.json. The account page
+// does not read them.
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { normalizeDomain } from './domain.ts';
+import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
+import { PROSE, proseRewrite, type CopyKind, type ProseDeps } from './prose.ts';
+import { latestDate, orderedFindings } from './signals.ts';
+import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
+
+// The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
+export const LIMITS = { subjectWords: 6, emailWords: 120, linkedinChars: 300 } as const;
+const DRAFTS_KEPT = 30;
+const NOTES_KEPT = 200;
+const NOTES_SHOWN = 12;
+
+export type Proof = { quote: string; source: string; snapshot?: string };
+// A rewrite from Prose, beside the draft and never instead of it.
+//   candidate    a rewrite passed the mechanical check and waits for the agent's review. Not the copy
+//   accepted     the agent compared it with the draft and its evidence and kept it, as it was or corrected
+//   declined     the agent compared it and kept the draft as written
+//   kept         Prose answered, and the mechanical check refused every rewrite
+//   unavailable  Prose was not set up, did not answer, or was not sent the copy
+// `candidate` is what Prose returned. `email` and `linkedin` are set only by a review, and are the copy.
+export type Polish = {
+  status: 'candidate' | 'accepted' | 'declined' | 'kept' | 'unavailable';
+  provider: string;
+  at: string;
+  detail?: string;
+  candidate?: { email?: string; linkedin?: string };
+  email?: string;
+  linkedin?: string;
+  review?: { at: string; email?: { decision: 'accept' | 'refine' | 'decline'; reason: string }; linkedin?: { decision: 'accept' | 'refine' | 'decline'; reason: string } };
+};
+export type Draft = {
+  id: string;
+  person: string;
+  version: number;
+  at: string;
+  // Who it is to, from the account record and never from a model.
+  to: { name: string; title: string; email?: string; linkedinUrl?: string };
+  email: { subject: string; body: string };
+  linkedin: string;
+  // Ids of the published findings it rests on, and the one Cognition claim it makes.
+  findings: string[];
+  proof?: Proof;
+  // The Cognition knowledge it was checked against: the skills' date, and how recently Cognition's own
+  // pages had been compared with them. A rep reads this to know how far to trust a claim about Cognition.
+  knowledge?: { snapshot: string; freshness: CurrentKnowledge['freshness']; checkedAt?: string };
+  // Ids of the feedback notes it followed.
+  feedback: string[];
+  // A rewrite and its review, beside the copy above. See copyOfDraft for which one a rep is shown.
+  polish?: Polish;
+};
+export type Note = {
+  id: string;
+  at: string;
+  text: string;
+  // Where it applies, and the account it was given on.
+  scope: 'account' | 'everywhere';
+  domain: string;
+  // The draft it was about, and every draft that has followed it since.
+  about?: string;
+  used: { domain: string; draft: string }[];
+};
+type DraftsDoc = { domain: string; drafts: Draft[] };
+type FeedbackDoc = { notes: Note[] };
+// Text a proof may be quoted from: Cognition's knowledge as this server holds it. The mounted skills are
+// handed in by the tool. The passages of the updates published since are added here (quotableUpdates).
+export type Knowledge = { source: string; snapshot?: string; text: string };
+// What drafting reads of the current knowledge: all three topics.
+const TOPICS = ['product', 'positioning', 'use_case'] as const;
+
+// ---------------------------------------------------------------- Documents
+const FEEDBACK = 'feedback';
+const safeName = (name: string) => {
+  if (!/^[a-z0-9.-]+$/.test(name) || name.includes('..')) throw new Error('Not an outreach document: ' + name);
+  return name;
+};
+const fileFor = (name: string) => join(storeDir(), 'outreach', safeName(name) + '.json');
+const blobFor = (name: string) => `${blobPrefix()}/outreach/${safeName(name)}.json`;
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+async function load<T>(name: string): Promise<{ doc: T | null; version: string | null }> {
+  if (storeKind() === 'blob') {
+    const found = await (await blobClient()).read(blobFor(name));
+    return found ? { doc: JSON.parse(found.text) as T, version: found.version } : { doc: null, version: null };
+  }
+  try {
+    return { doc: JSON.parse(await readFile(fileFor(name), 'utf8')) as T, version: null };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { doc: null, version: null };
+    throw error;
+  }
+}
+// One writer at a time in this server. In the hosted store a write names the version it read, and a
+// change is applied again to the newer copy when another server wrote first, so a change is always a
+// function of the document it is handed.
+const chains = new Map<string, Promise<unknown>>();
+function update<T>(name: string, make: () => T, change: (doc: T) => void): Promise<T> {
+  const next = (chains.get(name) ?? Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      for (let attempt = 0; ; attempt++) {
+        const { doc: found, version } = await load<T>(name);
+        const doc = found ?? make();
+        change(doc);
+        const text = JSON.stringify(doc, null, 2);
+        if (storeKind() === 'blob') {
+          if (await (await blobClient()).write(blobFor(name), text, version)) return doc;
+          if (attempt >= 20) throw new Error('The outreach record kept changing and could not be saved.');
+          await sleep(20 + Math.random() * 40 * (attempt + 1));
+          continue;
+        }
+        const file = fileFor(name);
+        await mkdir(dirname(file), { recursive: true });
+        const temporary = file + '.' + randomUUID() + '.tmp';
+        await writeFile(temporary, text);
+        await rename(temporary, file);
+        return doc;
+      }
+    });
+  chains.set(name, next);
+  return next;
+}
+const draftsOf = async (domain: string) => (await load<DraftsDoc>(domain)).doc?.drafts ?? [];
+const notesOf = async () => (await load<FeedbackDoc>(FEEDBACK)).doc?.notes ?? [];
+const applies = (note: Note, domain: string) => note.scope === 'everywhere' || note.domain === domain;
+const latestFor = (drafts: Draft[], person: string) => drafts.filter((draft) => draft.person === person).sort((a, b) => b.version - a.version)[0];
+
+// ---------------------------------------------------------------- Words
+const line = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
+// Copy keeps its paragraphs and loses stray spacing.
+const copyOf = (value: unknown) => (typeof value === 'string' ? value.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : '');
+const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
+const numbers = (text: string) => [...new Set((text.match(/\d+(?:,\d{3})*(?:\.\d+)?/g) ?? []).map((figure) => String(Number(figure.replace(/,/g, '')))))];
+// The figures a piece of copy states. A length of time in minutes is the ask (“a 20-minute look”), not a claim.
+export const numbersIn = (text: string) => numbers(text.replace(/\b\d+[-\s]?min(?:ute)?s?\b/gi, ' '));
+const linksIn = (text: string) => (text.match(/https?:\/\/[^\s)>\]]+/g) ?? []).map((link) => link.replace(/[.,;:!?]+$/, '')).sort();
+// Letters and digits only, in order, so two texts that differ in quotes, dashes or emphasis still match.
+const wordsIn = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// Whether a text states a quotation: the same words in the same order, and enough of them to be one.
+// The knowledge is markdown, so it is compared as written and never read as a web page.
+export const states = (text: string, quote: string) => {
+  const wanted = wordsIn(quote);
+  return wanted.split(' ').length >= 4 && (' ' + wordsIn(text) + ' ').includes(' ' + wanted + ' ');
+};
+// Every capitalised word, and whether it only opens a sentence.
+function capitalised(text: string) {
+  const found: { word: string; opens: boolean }[] = [];
+  for (const match of text.matchAll(/\p{Lu}[\p{L}\p{N}'’&.-]*/gu)) {
+    const word = match[0].replace(/[.'’&-]+$/, '').replace(/['’]s$/, '');
+    if (word.length > 1) found.push({ word, opens: /(?:^|[.!?:]|\n)\s*$/.test(text.slice(0, match.index)) });
+  }
+  return found;
+}
+// Capitalised words that are not simply the first word of a sentence: people, companies, products, months.
+const namesIn = (text: string) => [...new Set(capitalised(text).filter((entry) => !entry.opens).map((entry) => entry.word))];
+// Words a sentence can open with that name nothing. Any other new word that opens a sentence in a rewrite
+// cannot be told from a name, so it is read as one.
+const OPENERS = new Set(
+  'a after all also an and any are as at before but by can could did do does each every for from glad happy has have here how if in is it its just let may more most my no not now of on one open or our perhaps since so still such thanks that the their then there these they this those to was we were what when where whether which while who why will with worth would yes yet you your'.split(' '),
+);
+const longWords = (text: string) => wordsIn(text).split(' ').filter((word) => word.length > 3);
+const negations = (text: string) => (wordsIn(text).match(/\b(?:not|no|never|none|nothing|without|cannot|(?:isn|aren|wasn|weren|don|doesn|didn|won|can|couldn|wouldn|shouldn|hasn|haven) t)\b/g) ?? []).length;
+// Why a rewrite cannot stand in for the copy it was made from, or null when it can. `protect` names what
+// must survive even where it opens a sentence: the contact and the company.
+export function keepsFacts(original: string, rewrite: string, protect: string[] = []): string | null {
+  if (!rewrite.trim()) return 'it came back empty';
+  const [had, has] = [numbers(original), numbers(rewrite)];
+  const figures = [...had.filter((figure) => !has.includes(figure)).map((figure) => 'dropped ' + figure), ...has.filter((figure) => !had.includes(figure)).map((figure) => 'added ' + figure)];
+  if (figures.length) return 'it changed the numbers (' + figures.join(', ') + ')';
+  if (linksIn(original).join(' ') !== linksIn(rewrite).join(' ')) return 'it changed a link';
+  const dropped = [...new Set([...namesIn(original), ...protect.filter((name) => name && original.includes(name))])].filter((name) => !rewrite.includes(name));
+  if (dropped.length) return 'it dropped ' + dropped.join(', ');
+  const before = new Set(wordsIn(original).split(' '));
+  const added = [...new Set(capitalised(rewrite).filter(({ word, opens }) => (opens ? !before.has(wordsIn(word)) && !OPENERS.has(wordsIn(word)) : !original.includes(word))).map((entry) => entry.word))];
+  if (added.length) return 'it added ' + added.join(', ');
+  if (negations(original) !== negations(rewrite)) return 'it turned a statement around';
+  // A rewording keeps most of the words. One that mostly does not is saying something else.
+  const [base, after] = [new Set(longWords(original)), longWords(rewrite)];
+  if (after.length && after.filter((word) => !base.has(word)).length / after.length > 0.4) return 'it says something else';
+  return null;
+}
+const overLimit = (kind: CopyKind, text: string) =>
+  kind === 'email'
+    ? words(text) > LIMITS.emailWords
+      ? `the email body is ${words(text)} words and the limit is ${LIMITS.emailWords}`
+      : null
+    : text.length > LIMITS.linkedinChars
+      ? `the LinkedIn note is ${text.length} characters and the limit is ${LIMITS.linkedinChars}`
+      : null;
+
+// ---------------------------------------------------------------- The account, as a draft may use it
+const published = (account: Account) => Object.values(account.people).filter((person) => person.publishedAt);
+// A work address at the account's own domain. Any other address a lookup returned may be a personal one,
+// and a draft does not carry it.
+const workEmail = (person: Person, domain: string) => {
+  if (person.email.status !== 'found' || !person.email.value) return undefined;
+  const host = normalizeDomain(person.email.value);
+  return host.ok && (host.domain === domain || host.domain.endsWith('.' + domain)) ? person.email.value : undefined;
+};
+const contactOf = (person: Person, domain: string) => {
+  const email = workEmail(person, domain);
+  return { name: person.name, title: person.title, ...(email ? { email } : {}), ...(person.linkedinUrl ? { linkedinUrl: person.linkedinUrl } : {}) };
+};
+
+// ---------------------------------------------------------------- The current Cognition knowledge
+const GENERIC = new Set(['devin', 'cognition', 'with', 'from', 'that', 'this', 'were', 'been', 'have', 'will', 'only', 'than', 'they', 'their', 'your', 'into', 'also', 'each', 'more', 'most', 'over', 'when', 'which', 'what', 'about', 'after', 'before', 'through', 'every']);
+const distinct = (text: string) => [...new Set(longWords(text))].filter((word) => !GENERIC.has(word));
+// The update that has changed or retired what a proof still says, if there is one. Every figure about
+// Cognition reaches the copy through the proof (the grounding rule), so the proof is what is compared.
+//   The proof is about the same thing: it shares words with what the update says came before.
+//   And it is the earlier fact: it states a figure only the earlier fact has (“$80” once the price is
+//     $100). Where the earlier fact has no figure of its own, the shared words decide.
+// A proof quoted from the update's own passage is the current fact and is never refused by that update.
+export function supersededBy(quote: string, updates: PublishedUpdate[]): PublishedUpdate | undefined {
+  if (!quote) return undefined;
+  const [figures, quoted] = [numbers(quote), new Set(longWords(quote))];
+  return updates.find((update) => {
+    if (update.change === 'new' || update.sources.some((source) => states(source.passage, quote))) return false;
+    const retired = update.change === 'retired';
+    const earlier = [update.supersedes, ...(retired ? [update.title, update.statement] : [])].filter(Boolean).join(' ');
+    if (!earlier) return false;
+    const stands = retired ? [] : numbers([update.statement, ...update.sources.map((source) => source.passage)].join(' '));
+    const gone = numbers(earlier).filter((figure) => !stands.includes(figure));
+    const shared = distinct(earlier + ' ' + update.title).filter((word) => quoted.has(word)).length;
+    if (gone.length) return shared >= 2 && gone.some((figure) => figures.includes(figure));
+    return shared >= (retired ? 2 : 3);
+  });
+}
+const UNCHECKED = {
+  stale: 'Cognition’s own pages have not been checked in the last three days, so a recent change to a product, a price or a customer story may be missing from this draft. Tell the rep.',
+  never_checked: 'Cognition’s own pages have not been checked on this server, so the draft rests on the skills as written. Tell the rep.',
+  unavailable: 'The changes published since the skills were written could not be read, so the draft rests on the skills as written. Tell the rep.',
+} as const;
+const replacedBy = (update: PublishedUpdate) =>
+  `Cognition’s own pages have changed this since the skill was written: “${update.title}”${update.date ? ` (${update.date})` : ''}. ${update.statement} ` +
+  (update.change === 'retired' ? 'It is retired, so leave the claim out.' : 'Use the update instead, quoting its passage as the proof, or leave the claim out.');
+const findingDate = (finding: Finding) => finding.date ?? latestDate(finding.sources);
+// Everything a cited finding says, for checking the copy's figures against.
+const findingText = (finding: Finding) => [finding.title, finding.summary, finding.unknown, finding.date, finding.team, ...finding.sources.flatMap((source) => [source.passage, source.date, source.title])].filter(Boolean).join(' ');
+const companyText = (account: Account) => [account.identity.name, account.identity.headcount, account.identity.foundedYear, account.identity.summary, account.identity.description].filter(Boolean).join(' ');
+const researched = (account: Account | null): account is Account => account?.identity.status === 'resolved';
+const NOT_RESEARCHED = (domain: string) => `No research is saved for ${domain}. Drafts are written from a researched account, so research it first.`;
+
+// What a draft is written from, read from the saved records. It asks no provider and needs no open run.
+export async function outreachBrief(domain: string, personKey?: string) {
+  const account = await readAccount(domain);
+  if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
+  const group = published(account);
+  if (!group.length) return { ready: false as const, note: `The account at ${domain} has no published person to write to.` };
+  if (personKey && !account.people[personKey]?.publishedAt) return { ready: false as const, note: `“${personKey}” is not a published person at ${domain}.`, contacts: group.map((person) => ({ key: person.key, name: person.name, title: person.title })) };
+  const chosen = personKey ?? account.outreach?.person ?? account.recommendation?.person;
+  const person = chosen ? account.people[chosen] : undefined;
+  if (!person?.publishedAt) return { ready: false as const, note: 'No contact is recommended for this account. Name the person to write to by key.', contacts: group.map((entry) => ({ key: entry.key, name: entry.name, title: entry.title })) };
+  const findings = orderedFindings(account.signals);
+  const [drafts, notes] = [await draftsOf(domain), await notesOf()];
+  const current = await currentKnowledge({ topics: TOPICS });
+  const last = latestFor(drafts, person.key);
+  return {
+    ready: true as const,
+    company: { name: account.identity.name, industry: account.identity.industry, headcount: account.identity.headcount, does: account.identity.summary ?? account.identity.description },
+    contact: { key: person.key, firstName: person.firstName, ...contactOf(person, domain), role: person.buyingRole?.label, roleBasis: person.buyingRole?.basis, context: person.relevance, team: person.team },
+    // The account agent's note to the rep on who to write to and what to raise.
+    recommended: account.outreach ? { person: account.outreach.person, message: account.outreach.message, whyNow: account.outreach.whyNow, findings: account.outreach.findings } : undefined,
+    findings: findings.map((finding, index) => ({
+      id: finding.id,
+      title: finding.title,
+      summary: finding.summary,
+      unknown: finding.unknown,
+      kind: finding.kind,
+      strength: finding.strength,
+      date: findingDate(finding),
+      team: finding.team,
+      people: finding.people.map((entry) => entry.name),
+      strongest: index === 0 || undefined,
+      sources: finding.sources.map((source) => ({ url: source.url, date: source.date, publisher: source.publisher, author: source.author?.name, passage: source.passage })),
+    })),
+    tools: (account.signals?.tools ?? []).map((tool) => ({ name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use })),
+    ...(findings.length ? {} : { noEvidence: 'The account holds no published finding, so there is nothing to open a message with. Do not draft. Tell the rep that no evidence supports outreach yet.' }),
+    // What Cognition's own pages have changed since the skills were written. Each update replaces what
+    // the skill in `amends` says on the same point, and `retired` means the claim is no longer made.
+    knowledge: {
+      snapshot: current.baseline.snapshot,
+      freshness: current.freshness,
+      checkedAt: current.checked?.at,
+      note: current.note,
+      updates: current.updates.map((update) => ({ id: update.id, change: update.change, amends: update.amends, title: update.title, statement: update.statement, supersedes: update.supersedes, date: update.date, sources: update.sources.map((source) => ({ url: source.url, date: source.date, passage: source.passage })) })),
+    },
+    // The rep's notes that apply here, the latest first. Each shapes the copy and supplies no fact.
+    feedback: notes.filter((note) => applies(note, domain)).slice(-NOTES_SHOWN).reverse().map((note) => ({ id: note.id, text: note.text, from: note.scope === 'everywhere' ? `every account (given on ${note.domain})` : 'this account', about: note.about })),
+    lastDraft: last ? { id: last.id, email: last.email, linkedin: last.linkedin, findings: last.findings, proof: last.proof?.quote, feedback: last.feedback } : undefined,
+    limits: LIMITS,
+  };
+}
+
+// ---------------------------------------------------------------- Saving a draft
+export type DraftInput = { person: string; email: { subject: string; body: string }; linkedin: string; findings: string[]; proof?: { quote: string }; feedback?: string[] };
+const PLACEHOLDER = /\{[^{}\n]{1,40}\}|\[[A-Z][^\]\n]{0,40}\]|<[a-z][a-z _-]{1,30}>/;
+
+// Checks a draft against the records and saves it as the next version for that person. It sends nothing.
+export async function saveDraft(domain: string, input: DraftInput, deps: { knowledge: Knowledge[]; current?: CurrentKnowledge }) {
+  const account = await readAccount(domain);
+  if (!researched(account)) throw new Error(NOT_RESEARCHED(domain));
+  const person = account.people[input.person];
+  if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Write to someone read_brief lists, by their key.`);
+
+  const email = { subject: line(input.email?.subject), body: copyOf(input.email?.body) };
+  const linkedin = copyOf(input.linkedin);
+  if (!email.subject || !email.body || !linkedin) throw new Error('A draft is an email, with a subject and a body, and a LinkedIn note. Give all three.');
+  const copy = [email.subject, email.body, linkedin].join('\n');
+  if (PLACEHOLDER.test(copy)) throw new Error('The copy still has a placeholder in it. Fill it from the brief or take the sentence out.');
+  if (words(email.subject) > LIMITS.subjectWords) throw new Error(`The subject is ${words(email.subject)} words and the limit is ${LIMITS.subjectWords}.`);
+  const long = overLimit('email', email.body) ?? overLimit('linkedin', linkedin);
+  if (long) throw new Error(long[0].toUpperCase() + long.slice(1) + '.');
+
+  const held = account.signals?.findings ?? [];
+  const cited = [...new Set(input.findings ?? [])];
+  if (!cited.length) throw new Error('A draft rests on at least one published finding. Cite the finding the message opens with, by the id read_brief gives. If the account holds none, do not draft.');
+  const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
+  if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id read_brief gives.`);
+
+  // The knowledge as it stands now. It is read from a saved record and never fails: when the updates
+  // cannot be read the skills stand alone, and the draft says so.
+  const current = deps.current ?? (await currentKnowledge({ topics: TOPICS }));
+  let proof: Proof | undefined;
+  const quote = line(input.proof?.quote);
+  if (quote) {
+    // An update's own passage first, so a proof it states is saved with the page and date it came from.
+    const source = [...quotableUpdates(current), ...deps.knowledge].find((entry) => states(entry.text, quote));
+    if (!source) throw new Error('That proof is not in Cognition’s knowledge as quoted. Copy the words exactly, from the skill or from an update’s passage in the brief, or leave the proof out.');
+    proof = { quote, source: source.source, ...(source.snapshot ? { snapshot: source.snapshot } : {}) };
+  }
+  const replaced = supersededBy(quote, current.updates);
+  if (replaced) throw new Error(replacedBy(replaced));
+  // Feedback is not among the grounds: a note can ask for a number and still cannot supply one.
+  const grounds = numbers([companyText(account), person.title, ...held.filter((finding) => cited.includes(finding.id)).map(findingText), proof?.quote ?? ''].join(' '));
+  const loose = numbersIn(copy).filter((figure) => !grounds.includes(figure));
+  if (loose.length) throw new Error(`These figures are in the copy and in nothing it cites: ${loose.join(', ')}. Cite the finding or quote the proof that states each one, or leave it out.`);
+
+  const notes = (await notesOf()).filter((note) => applies(note, domain));
+  const followed = [...new Set(input.feedback ?? [])];
+  const stray = followed.filter((id) => !notes.some((note) => note.id === id));
+  if (stray.length) throw new Error(`Not feedback that applies to this account: ${stray.join(', ')}. Cite notes by the id read_brief gives.`);
+
+  const out: { saved?: Draft } = {};
+  await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
+    const version = Math.max(0, ...doc.drafts.filter((draft) => draft.person === person.key).map((draft) => draft.version)) + 1;
+    const basis = { snapshot: current.baseline.snapshot, freshness: current.freshness, ...(current.checked ? { checkedAt: current.checked.at } : {}) };
+    out.saved = { id: `${person.key}-v${version}`, person: person.key, version, at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed };
+    doc.drafts = [...doc.drafts, out.saved].slice(-DRAFTS_KEPT);
+  });
+  const saved = out.saved!;
+  // Each note keeps the drafts that followed it, on any account, so its reuse can be read in one place.
+  if (followed.length)
+    await update<FeedbackDoc>(FEEDBACK, () => ({ notes: [] }), (doc) => {
+      for (const note of doc.notes) if (followed.includes(note.id) && !note.used.some((use) => use.draft === saved.id && use.domain === domain)) note.used = [...note.used, { domain, draft: saved.id }].slice(-50);
+    });
+  return {
+    saved: true,
+    ...saved,
+    // What a rep opens to check the message before using it.
+    references: held.filter((finding) => cited.includes(finding.id)).map((finding) => ({ finding: finding.id, title: finding.title, url: finding.sources[0]?.url, date: findingDate(finding) })),
+    feedbackFollowed: notes.filter((note) => followed.includes(note.id)).map((note) => ({ id: note.id, text: note.text })),
+    // Said to the rep with the draft when the claims about Cognition could not be checked against its pages.
+    ...(current.freshness === 'current' ? {} : { knowledgeNote: UNCHECKED[current.freshness] }),
+    note: 'Saved for the rep to review. Nothing was sent.',
+  };
+}
+
+// ---------------------------------------------------------------- Feedback
+export type FeedbackInput = { text: string; scope: 'account' | 'everywhere'; person?: string };
+// Keeps the rep's words about a draft, for this account or for every account. It records and changes
+// nothing else: no draft, no finding and no fact. The same words given twice are one note.
+export async function recordFeedback(domain: string, input: FeedbackInput) {
+  const text = line(input.text).slice(0, 400);
+  if (text.length < 8) throw new Error('Give the feedback in the rep’s own words.');
+  const about = input.person ? latestFor(await draftsOf(domain), input.person)?.id : undefined;
+  const out: { note?: Note } = {};
+  await update<FeedbackDoc>(FEEDBACK, () => ({ notes: [] }), (doc) => {
+    const same = doc.notes.find((note) => note.text === text && note.scope === input.scope && note.domain === domain);
+    if (same) return void (out.note = same);
+    const number = Math.max(0, ...doc.notes.map((note) => Number(note.id.replace(/^note-/, '')) || 0)) + 1;
+    out.note = { id: 'note-' + number, at: now(), text, scope: input.scope, domain, ...(about ? { about } : {}), used: [] };
+    doc.notes = [...doc.notes, out.note].slice(-NOTES_KEPT);
+  });
+  const note = out.note!;
+  return { recorded: true, id: note.id, appliesTo: note.scope === 'everywhere' ? 'every account' : 'this account', about: note.about };
+}
+
+// ---------------------------------------------------------------- Polishing
+// A rewrite goes through two gates and replaces nothing until it has passed both.
+//
+//   The first is mechanical (keepsFacts): every name, figure and link still there, none added. It catches
+//     a changed number. It cannot catch a changed meaning: “With regard to the Atlas migration, are the 12
+//     services on the agenda for Monday?” and “Are the 12 services part of the Atlas migration on Monday?”
+//     hold the same names, figure and day, and the second moves Monday from the agenda onto the migration.
+//
+//   The second is the outreach agent's own reading (reviewPolish). What survives the first gate is saved
+//     as a candidate and nothing more. The agent compares it with the draft and the cited evidence,
+//     statement by statement and qualifier by qualifier, and accepts it, corrects it or declines it.
+//
+// Until that review the copy is the draft as written, and it is again after a decline. No path through
+// here makes a rewrite the copy without the review, and none of it asks Prose twice or waits on a person.
+const PART = { email: 'The email body', linkedin: 'The LinkedIn note' } as const;
+const KINDS = ['email', 'linkedin'] as const;
+const written = (draft: Draft, kind: CopyKind) => (kind === 'email' ? draft.email.body : draft.linkedin);
+// The copy a rep is shown: the draft as written, with a reviewed rewrite in place of a part it was accepted for.
+export const copyOfDraft = (draft: Draft) => ({ subject: draft.email.subject, body: draft.polish?.email ?? draft.email.body, linkedin: draft.polish?.linkedin ?? draft.linkedin });
+const protectedIn = async (domain: string, draft: Draft) => [draft.to.name.split(' ')[0], (await readAccount(domain))?.identity.name ?? ''];
+const savePolish = (domain: string, id: string, polish: Polish) =>
+  update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
+    const target = doc.drafts.find((entry) => entry.id === id);
+    if (target) target.polish = polish;
+  });
+
+// Asks Prose to reword the latest saved draft for a person, one piece of copy at a time, and keeps what
+// passes the mechanical gate as a candidate. The draft stays the copy. It returns the two side by side
+// with the evidence the draft cites, for the review that decides.
+export async function polishDraft(domain: string, personKey: string, deps: ProseDeps = {}) {
+  const draft = latestFor(await draftsOf(domain), personKey);
+  if (!draft) throw new Error(`No draft is saved for “${personKey}” at ${domain}. Save one with save_draft first.`);
+  const protect = await protectedIn(domain, draft);
+  const candidate: Partial<Record<CopyKind, string>> = {};
+  const kept: string[] = [];
+  let answered = false;
+  for (const kind of KINDS) {
+    const copy = written(draft, kind);
+    const result = await proseRewrite(copy, kind, deps);
+    if (!result.ok) {
+      kept.push(result.reason);
+      continue;
+    }
+    answered = true;
+    const text = copyOf(result.text);
+    const problem = keepsFacts(copy, text, protect) ?? overLimit(kind, text);
+    if (problem) kept.push(`${PART[kind]} is kept as written, because in the rewrite ${problem}.`);
+    else if (text !== copy) candidate[kind] = text;
+  }
+  const waiting = Object.keys(candidate).length > 0;
+  const polish: Polish = {
+    status: waiting ? 'candidate' : answered ? 'kept' : 'unavailable',
+    provider: PROSE,
+    at: now(),
+    ...(kept.length ? { detail: [...new Set(kept)].join(' ') } : {}),
+    ...(waiting ? { candidate } : {}),
+  };
+  await savePolish(domain, draft.id, polish);
+  const base = { status: polish.status, id: draft.id, email: draft.email, linkedin: draft.linkedin, ...(polish.detail ? { detail: polish.detail } : {}) };
+  if (!waiting) return { ...base, note: 'The draft stands as you wrote it.' };
+  const findings = (await readAccount(domain))?.signals?.findings ?? [];
+  return {
+    ...base,
+    candidate,
+    // What the draft rests on, to check each statement of the rewrite against.
+    evidence: {
+      findings: findings.filter((finding) => draft.findings.includes(finding.id)).map((finding) => ({ id: finding.id, title: finding.title, summary: finding.summary, date: findingDate(finding), passages: finding.sources.map((source) => source.passage) })),
+      proof: draft.proof?.quote,
+    },
+    note: 'The rewrite is a candidate, not the copy. `email` and `linkedin` above are the draft as written and stay the copy until you call review_polish. Compare first: the same names and figures can still say something else.',
+  };
+}
+
+export type PartReview = { decision: 'accept' | 'refine' | 'decline'; text?: string; reason: string };
+export type PolishReview = Partial<Record<CopyKind, PartReview>>;
+// Settles the candidate from polish_draft, a part at a time: accept it as it is, keep a corrected version
+// of it, or decline it. A corrected version passes the same mechanical gate against the draft. Every part
+// with a candidate needs a decision and what was compared, so nothing becomes the copy by default.
+export async function reviewPolish(domain: string, personKey: string, review: PolishReview) {
+  const draft = latestFor(await draftsOf(domain), personKey);
+  const pending = draft?.polish?.status === 'candidate' ? draft.polish : undefined;
+  if (!draft || !pending?.candidate) throw new Error(`No rewrite is waiting for “${personKey}” at ${domain}. The draft stands as written.`);
+  const protect = await protectedIn(domain, draft);
+  const settled: Partial<Record<CopyKind, string>> = {};
+  const decisions: Partial<Record<CopyKind, { decision: PartReview['decision']; reason: string }>> = {};
+  for (const kind of KINDS) {
+    const [offered, part] = [pending.candidate[kind], review[kind]];
+    if (!offered) {
+      if (part) throw new Error(`${PART[kind]} has no rewrite waiting. Decide only on the parts polish_draft returned a candidate for.`);
+      continue;
+    }
+    if (!part) throw new Error(`${PART[kind]} has a rewrite waiting. Accept it, refine it or decline it.`);
+    const reason = line(part.reason);
+    if (reason.length < 12) throw new Error('Say what you compared, or what the rewrite changed, in one plain sentence.');
+    if (part.decision === 'refine') {
+      const text = copyOf(part.text);
+      if (!text) throw new Error('To refine, give the corrected text.');
+      const problem = keepsFacts(written(draft, kind), text, protect) ?? overLimit(kind, text);
+      if (problem) throw new Error(`The corrected ${kind === 'email' ? 'email body' : 'LinkedIn note'} is not kept, because ${problem}. Correct it against the draft as written, or decline.`);
+      settled[kind] = text;
+    } else if (part.decision === 'accept') settled[kind] = offered;
+    decisions[kind] = { decision: part.decision, reason: reason.slice(0, 300) };
+  }
+  const polish: Polish = { ...pending, status: Object.keys(settled).length ? 'accepted' : 'declined', ...settled, review: { at: now(), ...decisions } };
+  await savePolish(domain, draft.id, polish);
+  const copy = copyOfDraft({ ...draft, polish });
+  return {
+    status: polish.status,
+    id: draft.id,
+    email: { subject: copy.subject, body: copy.body },
+    linkedin: copy.linkedin,
+    note: polish.status === 'accepted' ? 'This is the copy to show the rep. The draft as you wrote it is kept beside it.' : 'The draft stands as you wrote it.',
+  };
+}
+
+// ---------------------------------------------------------------- Readback
+// The drafts saved for an account, the latest first, and the notes that apply to it with the drafts each
+// has shaped. Read from the records, for a caller that has no account page to look at.
+export async function outreachReadback(domain: string) {
+  const [drafts, notes] = [await draftsOf(domain), await notesOf()];
+  return {
+    domain,
+    // `copy` is what a rep uses: the draft as written, or a rewrite the agent reviewed and kept.
+    drafts: [...drafts].reverse().map((draft) => ({ ...draft, copy: copyOfDraft(draft) })),
+    feedback: notes.filter((note) => applies(note, domain)).reverse(),
+  };
+}

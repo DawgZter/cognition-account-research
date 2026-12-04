@@ -60,7 +60,7 @@ There is no HTTP route for the photo pass. `POST /eve/v1/research/photos` was re
 
 ## Signals, agentic tools and the recommended outreach
 
-The account agent starts two specialists in the same step, so they work at the same time: `buying_group` finds people, and `signals` researches what public sources show about the company’s engineering work and which agentic tools its teams use. Each call to a specialist is an Eve task, which is what makes the two run together. The account agent waits for both, reads the record back, and writes the recommended outreach itself.
+The account agent starts two specialists in the same step, so they work at the same time: `buying_group` finds people, and `signals` researches what public sources show about the company’s engineering work and which agentic tools its teams use. Each call to a specialist is an Eve task, which is what makes the two run together. The account agent waits for both, reads the record back, and writes the recommended outreach itself. A third specialist, `outreach`, is no part of this and is described further down.
 
 The signals specialist chooses how to search. For a small company it searches directly. When two or three lanes are independent (repositories, engineering writing, what people said in public) it hands each to a `scout`, a nested agent, in one step. Scouts started in one step run at once, each as its own task, and return the sources they read. A scout has no tool that writes to the page. The specialist puts what they bring back beside its own results, interprets it, and publishes.
 
@@ -78,7 +78,42 @@ Search runs through the model’s provider (`web_search`, AI Gateway’s Paralle
 
 Cognition’s own guides are mounted for the specialist as skills, from the one copy under `agent/skills` (`lib/signal-guides.ts`): use cases and proof, the ICP fit signals, and the names of competing tools. They are ideas for what to search for. Nothing in them is evidence about an account, and nothing from them is published.
 
-The overview’s Recommended outreach is the account agent’s own reading of both results: one published person and one or two sentences on what to raise with them, with the findings it rests on linked. A reason to write now is recorded only when a dated finding supports it. The person need not be the author of any source. It is a note for the rep. No agent drafts a message.
+The overview’s Recommended outreach is the account agent’s own reading of both results: one published person and one or two sentences on what to raise with them, with the findings it rests on linked. A reason to write now is recorded only when a dated finding supports it. The person need not be the author of any source. It is a note for the rep. Research drafts no message. Drafts are a separate request (below).
+
+## Outreach drafts and feedback, on request
+
+A third specialist, `outreach`, drafts one email and one LinkedIn connection note to one published person. It runs only when a rep asks for drafts or gives feedback on one. A research or refresh request never reaches it, and the account page calls none of it. It reads the saved records, researches nothing and sends nothing.
+
+| Request | How | What happens |
+| --- | --- | --- |
+| Drafts for a researched account | `POST /eve/v1/outreach` with `{ "domain", "person"?, "note"? }` | The agent delegates to `outreach`. No research run is opened and no provider is asked. |
+| Feedback on a draft | `POST /eve/v1/outreach` with `{ "domain", "feedback" }` | The feedback is kept and a new version is drafted. |
+| Research and drafts together | `POST /eve/v1/research` with `{ "domain", "outreach": true }` | The usual run, then drafts to the recommended person. The account page never sends the flag. |
+| Read the result | `GET /eve/v1/outreach?domain=` | Every saved version, and each feedback note with the drafts it shaped. |
+
+```zsh
+curl -s -X POST localhost:4317/eve/v1/research -H 'content-type: application/json' -d '{"domain":"example.com","outreach":true}'
+curl -s -X POST localhost:4317/eve/v1/outreach -H 'content-type: application/json' -d '{"domain":"example.com","feedback":"Shorter, and lead with the deadline."}'
+curl -s 'localhost:4317/eve/v1/outreach?domain=example.com'
+```
+
+Five rules hold in code (`apps/agent/lib/outreach.ts`), whatever a model writes:
+
+| Rule | How it is held |
+| --- | --- |
+| A draft is to a person on the page, about something the page holds | The contact is a published person, addressed from the record. Every draft cites at least one published finding. An account with none gets no draft. The address on a draft is one at the account’s own domain. Any other address a lookup returned may be personal and is left off. |
+| A figure is one a cited source states | Each number in the copy has to be in a cited finding, the company’s facts, or the one proof quoted, and that proof has to be in Cognition’s knowledge word for word. Lengths follow the messaging guide. |
+| The knowledge is the current one | The brief carries `currentKnowledge()` (`lib/knowledge.ts`): what Cognition’s own pages have changed since the skills were written, and how recently they were checked. A proof can be quoted from a skill or from an update’s passage. A proof that an update has changed or retired is refused, with what replaced it. Each draft records the skills’ date and the freshness it was checked at, and says so to the rep when the pages were not checked recently. |
+| Feedback shapes the copy and supplies no fact | A note is the rep’s words, for one account or for every account. The brief lists the notes that apply, a draft lists the ones it followed, and each note lists the drafts that followed it. Notes are never read when a draft’s claims are checked. |
+| Prose changes wording only | `polish_draft` is optional and comes after a draft is saved. It takes a person’s key and no text, so Prose is sent the saved email body and note, which is what the rep reads, and nothing else. A rewrite passes two gates. The first is mechanical: every name, figure and link still there, none added, nothing negated, most of the words the same. What passes is saved as a candidate and is not the copy. The second is the outreach agent’s own comparison of each statement and qualifier with the draft and the cited evidence, settled through `review_polish` as accept, refine or decline. Until then, after a decline, and whenever Prose is not set up or fails, the draft as written is the copy. Prose is asked once and no person is asked. |
+
+Drafts and notes are their own documents beside the accounts (`outreach/<domain>.json`, `outreach/feedback.json`). The account record and the account page are untouched.
+
+Prose is on when `PROSE_API_KEY` is set, and that is its only setting. `lib/prose.ts` posts to `https://api.slashy.com/v1/chat/completions` with the model `prose`, as its [API reference](https://labs.slashy.com/docs/api-reference/create-a-chat-completion) gives them. The address and model are fixed in code and a redirect is not followed. Copy that holds an email address, a phone number, something shaped like a key, or working notes is not sent.
+
+The mechanical gate alone is not enough. Prose turned “With regard to the Atlas migration, are the 12 services on the agenda for Monday?” into “Are the 12 services part of the Atlas migration on Monday?”: the same names, figure and day, with Monday moved from the agenda onto the migration. That case is the regression test in `test/outreach.test.mjs`. In the readback, each draft’s `copy` is what a rep uses, and `polish.candidate` is only what Prose returned.
+
+The change check compares the proof, since every figure about Cognition reaches the copy through it. A retired claim the copy makes in its own words, with no proof quoted, is not caught in code: the brief and the specialist’s instructions carry that.
 
 On the account pages, Intent and Posts are one tab, Signals. Addresses under `/intent` and `/posts` redirect to it.
 

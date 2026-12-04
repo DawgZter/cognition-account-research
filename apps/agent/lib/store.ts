@@ -491,7 +491,8 @@ export function blobClientFor(blob: BlobSdk, token: string): BlobClient {
 }
 let real: Promise<BlobClient> | null = null;
 // The SDK is loaded on first use, so a local run that never touches the hosted store never loads it.
-function blobClient(): Promise<BlobClient> {
+// Exported for the outreach documents (lib/outreach.ts), which sit beside the accounts in the same store.
+export function blobClient(): Promise<BlobClient> {
   if (injected) return Promise.resolve(injected);
   return (real ??= (async () => {
     const token = process.env.BLOB_READ_WRITE_TOKEN;
@@ -677,6 +678,66 @@ async function commit(path: string, domain: string, batch: Waiting[]) {
     if (attempt >= 20) throw new Error('The account record for ' + domain + ' kept changing and could not be saved.');
     await sleep(20 + Math.random() * 40 * (attempt + 1));
   }
+}
+
+// ---------------------------------------------------------------- Shared documents
+// A document that belongs to no account, such as what the daily knowledge check has published
+// (lib/knowledge.ts). It sits one level below the accounts: <store>/<folder>/<name>.json as a file, and
+// <prefix>/<folder>/<name>.json in the hosted store, so a preview deployment with its own prefix keeps its
+// own copy. Listing the accounts reads the top level only, here and in the web app, so a shared document
+// is never taken for an account.
+const SHARED_NAME = /^[a-z0-9-]+\/[a-z0-9-]+$/;
+const sharedPath = (name: string) => {
+  if (!SHARED_NAME.test(name)) throw new Error('Not a shared document name: ' + name);
+  return name + '.json';
+};
+export async function readDocument<T>(name: string): Promise<T | null> {
+  const path = sharedPath(name);
+  if (storeKind() === 'blob') {
+    const found = await (await blobClient()).read(`${blobPrefix()}/${path}`);
+    return found ? (JSON.parse(found.text) as T) : null;
+  }
+  try {
+    return JSON.parse(await readFile(join(storeDir(), path), 'utf8')) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+// Reads the document, applies the change and writes it, as one step. The change is handed the document
+// as it stands, or null when there is none, and returns the document to save. Returning false writes
+// nothing. As with an account, the hosted store may apply it more than once, to a newer copy each time,
+// so it has to be a function of what it is handed and nothing else.
+export async function updateDocument<T>(name: string, change: (current: T | null) => T | false): Promise<T | null> {
+  const path = sharedPath(name);
+  if (storeKind() === 'blob') {
+    const client = await blobClient();
+    const key = `${blobPrefix()}/${path}`;
+    for (let attempt = 0; ; attempt++) {
+      const found = await client.read(key);
+      const current = found ? (JSON.parse(found.text) as T) : null;
+      const next = change(current);
+      if (next === false) return current;
+      if (await client.write(key, JSON.stringify(next), found?.version ?? null)) return next;
+      if (attempt >= 20) throw new Error('The shared document ' + name + ' kept changing and could not be saved.');
+      await sleep(20 + Math.random() * 40 * (attempt + 1));
+    }
+  }
+  const file = join(storeDir(), path);
+  const step = (chains.get(file) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    await mkdir(dirname(file), { recursive: true });
+    return withLock(file, async () => {
+      const current = await readDocument<T>(name);
+      const next = change(current);
+      if (next === false) return current;
+      const temporary = file + '.' + randomUUID() + '.tmp';
+      await writeFile(temporary, JSON.stringify(next, null, 2));
+      await rename(temporary, file);
+      return next;
+    });
+  });
+  chains.set(file, step);
+  return step;
 }
 
 // ---------------------------------------------------------------- Run activity

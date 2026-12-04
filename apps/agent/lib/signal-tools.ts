@@ -61,7 +61,7 @@ export const signalTools = {
       summary: z.string().min(30).max(420).describe('What the sources add up to, in one or two plain sentences: the fact, then what it means for the engineering work. State only what the sources say.'),
       unknown: z.string().max(240).optional().describe('The one thing the sources leave open that matters most.'),
       kind: z.enum(['Migration', 'Deadline', 'Hiring', 'Workload', 'Incident', 'Leadership', 'Public ask', 'Engineering work', 'Tooling', 'Funding']).describe('The kind of signal. “Tooling” is a change in how engineering works that is not one team’s use of an agentic tool, which belongs in publish_tool.'),
-      strength: z.enum(['strong', 'moderate', 'weak']).describe('strong: a dated first-party source states it plainly and it is still current. moderate: first-party but indirect, or older. weak: one indirect source, or a third party only.'),
+      strength: z.enum(['strong', 'moderate', 'weak']).describe('How far a rep can lean on it. strong: present work that could be handed off, stated plainly by a dated first-party source, still current, and a source says it presses or names who carries it. moderate: real and current, but the source is indirect, or nothing says it presses and nobody is named. weak: one indirect source, a third party only, or sources that disagree or have aged. Good sourcing alone does not make a finding strong.'),
       date: z.string().optional().describe('When it happened or falls due, when a source states it: YYYY-MM-DD, YYYY-MM or YYYY. Leave out otherwise, and the latest dated source stands for it.'),
       people: z.array(personInput).max(6).optional().describe('The people the finding is about, by name. It may be about nobody in particular.'),
       team: z.string().max(80).optional().describe('The team it concerns, in the company’s own words, when a source names one.'),
@@ -89,7 +89,7 @@ export const signalTools = {
       'Record how the signals research ended: which published finding is the strongest current one, and why you stopped. It records and looks nothing up. Call it once, after your last publish, on a first pass and on a refresh, also when nothing was found.',
     inputSchema: z.object({
       domain: domainInput,
-      top: z.string().max(64).optional().describe('The id of the strongest current finding: the best supported one that is still true now. Leave out when nothing was published.'),
+      top: z.string().max(64).optional().describe('The id of the strongest current finding: the one a rep should raise first. Present work that fits, the most firmly sourced, with a named owner when there is one, and among equals the most recent. Leave out when nothing was published.'),
       stopReason: z.string().min(12).max(400).describe('What you searched and why another search was unlikely to change the picture.'),
     }),
   },

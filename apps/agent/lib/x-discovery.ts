@@ -1,0 +1,602 @@
+// The separate lookup every published buying-group person passes through once: a search for a personal
+// address to look up by, then a lookup of their professional X profile. The signals specialist asks for
+// it through its discover_x_profiles tool, for everybody at once, and gets back how it stands for each
+// person. It covers the people who already have a verified handle as well as those who have none.
+//
+// It works in three steps, and neither of the first two establishes anything:
+//
+//   1. A personal address to look up by.  Deepline is asked by the LinkedIn address the account already
+//      holds for the person: ContactOut first, then Wiza, then Lima, each only when nothing came before.
+//      What comes back is a candidate. An address a provider returns is not known to be the person's.
+//   2. A profile to consider.  One remote tool, find_professional_x_profile, is asked with the person's
+//      name, their LinkedIn address, the company's domain and that address when there is one. What it
+//      returns is again a candidate, drawn from indexed data about people.
+//   3. Something independent.  For a person who already has a verified handle, that handle is the check:
+//      a candidate that is the same handle confirms it, and any other candidate is dropped. For a person
+//      with none, the candidate becomes a verified handle only when an independent public page ties it to
+//      them: a check made by the corroboration module handed in as `corroborate`. With no such check, or
+//      one that does not confirm, the candidate is used for nothing.
+//
+// What is private stays in this file's memory and nowhere else. The address is never written to the
+// account record, a step, an error, a log or a tool's answer, and neither is a candidate handle that was
+// not confirmed, nor anything a provider or the lookup said in its own words. The record keeps how each
+// person's lookup ended, in fixed sentences. The address is also kept apart from the contact card: one
+// that is the person's known work address, or on the company's own domain, is not a personal address and
+// is not used, and nothing here ever writes to a card.
+//
+// One person's answers are only ever that person's. Each is asked about by their own LinkedIn address, an
+// answer that is about another profile is dropped, a profile suggested for two people is nobody's, and a
+// handle already verified as somebody else's stays theirs.
+//
+// The lookup is asked at one fixed address and for one tool. PROFILE_LOOKUP_MCP_URL has to be exactly
+// that address, and PROFILE_LOOKUP_MCP_TOKEN is sent to it in a header and to nothing else. No redirect
+// is followed. The server's other tools are never called.
+//
+// Asking costs money, so nobody is paid for twice. A provider that has answered for a person, with an
+// address or with none, is never asked about them again, in this run or a later one. A lookup that
+// settled stands for a month. One that did not finish is tried again by itself in the next run, and
+// within a run only when the caller names the person, three times at most.
+import { deeplineStatus, ProviderError, runPlay } from './deepline.ts';
+import { publicUrl, type SignalDeps } from './signals.ts';
+import { now, readAccount, startStep, updateAccount, type Account, type Person, type Run } from './store.ts';
+import { companyLike, profileHandle } from './x-handles.ts';
+import { xHandle } from './x-search.ts';
+import { ensureXState, handleOwner, keepHandles, xState, type XDiscovery, type XHandleCandidate } from './x-signals.ts';
+
+// ---------------------------------------------------------------- Settings
+export const PROFILE_MCP = { url: 'https://niamonx-profile-mcp.vercel.app/api/mcp', tool: 'find_professional_x_profile', protocol: '2025-06-18', timeoutMs: 45_000, attempts: 2 };
+export const DISCOVERY_SOURCE = 'Profile lookup';
+// Who is asked for a personal address, in order, and with what. These are the calls and the fields the
+// personal-email play uses for the same three providers.
+export const EMAIL_STAGES = [
+  { provider: 'contactout', action: 'contactout_linkedin_contact_info', input: (linkedin: string) => ({ profile: linkedin, email_type: 'personal', include_phone: false }) },
+  { provider: 'wiza', action: 'wiza_reveal_person', input: (linkedin: string) => ({ linkedin_url: linkedin, enrichment_level: 'partial', email_options: 'personal' }) },
+  { provider: 'limadata', action: 'limadata_find_personal_email', input: (linkedin: string) => ({ linkedin_url: linkedin }) },
+] as const;
+// How many people at once, how many tries a person gets in one run, how long an outcome stands, how long
+// private values are held in memory, and how long a round under way holds its place.
+export const discoveryLimits = { together: 3, attempts: 3, staleMs: 30 * 86_400_000, heldMs: 30 * 60_000, claimMs: 5 * 60_000, emailTimeoutSeconds: 60 };
+const setting = (name: string, fallback: number, env: NodeJS.ProcessEnv = process.env) => {
+  const value = Number(env[name]);
+  return env[name] !== undefined && env[name] !== '' && Number.isInteger(value) && value >= 0 ? value : fallback;
+};
+// How many people one run may ask about.
+export const discoveryAllowance = (env: NodeJS.ProcessEnv = process.env) => setting('RESEARCH_MAX_PROFILE_LOOKUPS', 12, env);
+
+// Whether this server can look a profile up at all, without making a call. Names only, never the token.
+export function profileLookupStatus(env: NodeJS.ProcessEnv = process.env) {
+  const [url, token] = [env.PROFILE_LOOKUP_MCP_URL?.trim(), env.PROFILE_LOOKUP_MCP_TOKEN?.trim()];
+  if (!url || !token) return { ready: false, via: `${!url ? 'PROFILE_LOOKUP_MCP_URL' : 'PROFILE_LOOKUP_MCP_TOKEN'} is not set` };
+  let given: URL;
+  try {
+    given = new URL(url);
+  } catch {
+    return { ready: false, via: 'PROFILE_LOOKUP_MCP_URL is not an address' };
+  }
+  // The one address this server trusts with a person's details. Anything else is refused, whatever it is.
+  if (given.origin + given.pathname.replace(/\/+$/, '') !== PROFILE_MCP.url || given.search || given.hash || given.username || given.password)
+    return { ready: false, via: 'PROFILE_LOOKUP_MCP_URL is not the profile lookup this server trusts' };
+  const deepline = deeplineStatus(env);
+  return deepline.ready ? { ready: true, via: 'the profile lookup, with personal addresses through ' + deepline.via } : { ready: true, via: 'the profile lookup. ' + deepline.via + ', so no personal address is looked up first' };
+}
+
+type Lookups = Run['lookups'] & { xProfileLookups?: number };
+const open = (account: Account) => account.run.status === 'running' || account.run.status === 'queued';
+const noRun = (domain: string) => new Error(`No research run is open for ${domain}. A run starts from the account page’s Research or Refresh button, and this one has already finished.`);
+const plural = (count: number, one: string, many = one + 's') => `${count} ${count === 1 ? one : many}`;
+const clean = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
+const stopped = (deps: { signal?: AbortSignal }, error: unknown) => Boolean(deps.signal?.aborted) || (error as Error)?.name === 'AbortError';
+// The part of a LinkedIn profile address that names the profile.
+const linkedinOf = (value: unknown) => {
+  const named = clean(value).match(/linkedin\.com\/in\/([^/?#"\\\s]+)/i)?.[1];
+  if (!named) return undefined;
+  try {
+    return decodeURIComponent(named).toLowerCase();
+  } catch {
+    return named.toLowerCase();
+  }
+};
+
+// ---------------------------------------------------------------- A personal address to look up by
+// How one provider is asked: the action's answer, as it came. Tests hand in a stand-in.
+export type EmailRunner = (action: string, input: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+// A tool call writes the provider's answer as its result, whatever its shape. These are the fields the
+// three answers carry at the top, so the answer is handed back whole and read below.
+const ANSWER_FIELDS = ['profile', 'data', 'result', 'output', 'person', 'contact', 'email', 'emails', 'personal_email', 'personal_emails', 'extractedValues', 'extracted', 'status', 'status_code', 'success', 'message'];
+// An atomic action has one price and the CLI refuses a credit cap on it, so none is passed.
+const viaDeepline: EmailRunner = async (action, input, signal) => (await runPlay(action, input, ANSWER_FIELDS, { signal, timeoutSeconds: discoveryLimits.emailTimeoutSeconds })).output;
+const CANNOT = ['cli_missing', 'not_configured', 'not_permitted', 'credits', 'play_missing'];
+
+const likelyEmail = (value: unknown): string | undefined => {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!/^[^\s@]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email) || email.length > 254) return undefined;
+  const [local, host] = email.split('@');
+  return local.startsWith('.') || local.endsWith('.') || local.includes('..') || host.startsWith('.') || host.includes('..') ? undefined : email;
+};
+// The addresses an answer marks as personal, wherever they sit in it: under a field named for personal
+// addresses, or in an entry whose own type says personal. An address with no such mark may be a work
+// address, and is not taken.
+export function personalEmailsIn(answer: unknown): string[] {
+  const found = new Set<string>();
+  const take = (value: unknown) => {
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      const record = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : undefined;
+      const email = likelyEmail(record ? (record.email ?? record.value ?? record.address) : entry);
+      if (email) found.add(email);
+      else if (record && Array.isArray(record.values)) take(record.values);
+    }
+  };
+  let seen = 0;
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 8 || ++seen > 3000) return;
+    if (Array.isArray(node)) return void node.forEach((entry) => walk(entry, depth + 1));
+    const record = node as Record<string, unknown>;
+    if (/^personal$/i.test(clean(record.type ?? record.email_type))) take(record);
+    for (const [name, value] of Object.entries(record)) {
+      if (/^personal_?emails?$/i.test(name)) take(value);
+      else walk(value, depth + 1);
+    }
+  };
+  walk(answer, 0);
+  return [...found];
+}
+// An address that is the person's known work address, or on the company's own domain, belongs on the
+// contact card and is no personal address.
+const isWorkAddress = (email: string, person: Person, domain: string) => {
+  const host = email.split('@')[1] ?? '';
+  return email === clean(person.email?.value).toLowerCase() || host === domain || host.endsWith('.' + domain);
+};
+// Whether an answer names LinkedIn profiles and the one that was asked about is not among them. Such an
+// answer is about somebody else, and nothing in it is this person's.
+export function aboutSomeoneElse(answer: unknown, linkedin: string | undefined): boolean {
+  let text = '';
+  try {
+    text = JSON.stringify(answer) ?? '';
+  } catch {
+    return true;
+  }
+  const named = [...text.matchAll(/linkedin\.com\/in\/[^/?#"\\\s]+/gi)].map((match) => linkedinOf(match[0]));
+  return named.length > 0 && !named.includes(linkedin);
+}
+
+type Tried = { provider: string; outcome: 'candidate' | 'none' | 'error' | 'unavailable' };
+type EmailStage = { state: 'candidate' | 'none' | 'error' | 'unavailable'; email?: string; tried: Tried[] };
+// Asks the providers in turn, stopping at the first that returns a personal address. A provider that
+// answers with none is a miss, one this server cannot use is unavailable, and one that failed is an
+// error: with no address in hand, the stage ends as the worst of what happened, so a failure is never
+// read as "this person has no personal address".
+//
+// `before` is what each provider ended with the last time this person was asked about. One that answered
+// then, with an address or with none, is not asked and not paid again: its answer stands. One that
+// failed or could not be used is asked afresh. An address a provider returned earlier is in hand only
+// while this server still holds it in memory. When it does not, the stage still ends as a candidate, and
+// the lookup goes on without the address instead of buying it a second time.
+async function candidateEmail(person: Person, domain: string, deps: DiscoveryDeps, before: Map<string, Tried['outcome']>): Promise<EmailStage> {
+  const tried: Tried[] = [];
+  const run = deps.emails ?? (deeplineStatus(deps.env).ready ? viaDeepline : undefined);
+  for (const stage of EMAIL_STAGES) {
+    const earlier = before.get(stage.provider);
+    if (earlier === 'candidate' || earlier === 'none') {
+      tried.push({ provider: stage.provider, outcome: earlier });
+      if (earlier === 'candidate') break;
+      continue;
+    }
+    if (!run) {
+      tried.push({ provider: stage.provider, outcome: 'unavailable' });
+      continue;
+    }
+    try {
+      const answer = await run(stage.action, stage.input(person.linkedinUrl!), deps.signal);
+      const email = aboutSomeoneElse(answer, linkedinOf(person.linkedinUrl)) ? undefined : personalEmailsIn(answer).find((candidate) => !isWorkAddress(candidate, person, domain));
+      tried.push({ provider: stage.provider, outcome: email ? 'candidate' : 'none' });
+      if (email) return { state: 'candidate', email, tried };
+    } catch (error) {
+      if (stopped(deps, error)) throw error;
+      // What the provider or the CLI said is not repeated: it is not ours to show, and it may quote the request.
+      tried.push({ provider: stage.provider, outcome: error instanceof ProviderError && CANNOT.includes(error.code) ? 'unavailable' : 'error' });
+    }
+  }
+  const has = (outcome: Tried['outcome']) => tried.some((one) => one.outcome === outcome);
+  return { state: has('candidate') ? 'candidate' : has('error') ? 'error' : has('unavailable') ? 'unavailable' : 'none', tried };
+}
+
+// ---------------------------------------------------------------- The lookup
+// One exchange with the lookup server, in the Model Context Protocol's HTTP form: a JSON-RPC request
+// posted to the one address, answered as JSON or as a short event stream. What went wrong is kept as a
+// word of our own. The server's text is never passed on, since it can repeat what it was sent.
+type Session = { url: string; token: string; id?: string; version?: string; http: typeof fetch; signal?: AbortSignal };
+type Rpc = { ok: true; result: any } | { ok: false; transient: boolean; why: 'refused' | 'redirected' | 'not_offered' | 'http' | 'unreachable' | 'timeout' | 'unreadable' | 'rpc' };
+async function post(session: Session, body: Record<string, unknown>): Promise<Rpc> {
+  try {
+    const limit = AbortSignal.timeout(PROFILE_MCP.timeoutMs);
+    const response = await session.http(session.url, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer ' + session.token,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(session.id ? { 'mcp-session-id': session.id } : {}),
+        ...(session.version ? { 'mcp-protocol-version': session.version } : {}),
+      },
+      body: JSON.stringify(body),
+      // A redirect is not followed: the token and the person's details would go wherever it pointed.
+      redirect: 'manual',
+      signal: session.signal ? AbortSignal.any([session.signal, limit]) : limit,
+    });
+    const { status } = response;
+    if (status === 401 || status === 403) return { ok: false, transient: false, why: 'refused' };
+    if (status >= 300 && status < 400) return { ok: false, transient: false, why: 'redirected' };
+    if (!response.ok) return { ok: false, transient: status === 408 || status === 429 || status >= 500, why: 'http' };
+    session.id = response.headers.get('mcp-session-id') ?? session.id;
+    // A notification is acknowledged with no body.
+    if (!('id' in body)) return { ok: true, result: undefined };
+    const text = await response.text();
+    const messages: any[] = [];
+    for (const piece of (response.headers.get('content-type') ?? '').includes('text/event-stream') ? text.split(/\r?\n/).flatMap((line) => (line.startsWith('data:') ? [line.slice(5)] : [])) : [text]) {
+      try {
+        messages.push(JSON.parse(piece));
+      } catch {
+        // Not a message. Another line may be.
+      }
+    }
+    const answer = messages.findLast((message) => message && message.id === body.id) ?? messages.at(-1);
+    if (!answer || typeof answer !== 'object') return { ok: false, transient: false, why: 'unreadable' };
+    if (answer.error) return { ok: false, transient: false, why: answer.error.code === -32601 || answer.error.code === -32602 ? 'not_offered' : 'rpc' };
+    return { ok: true, result: answer.result };
+  } catch (error) {
+    if (session.signal?.aborted) throw error;
+    return { ok: false, transient: true, why: (error as Error)?.name === 'TimeoutError' ? 'timeout' : 'unreachable' };
+  }
+}
+// Opens the exchange the protocol asks for before a tool is called.
+async function openSession(session: Session): Promise<Rpc> {
+  const hello = await post(session, { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: PROFILE_MCP.protocol, capabilities: {}, clientInfo: { name: 'account-research', version: '1' } } });
+  if (!hello.ok) return hello;
+  session.version = clean(hello.result?.protocolVersion) || PROFILE_MCP.protocol;
+  await post(session, { jsonrpc: '2.0', method: 'notifications/initialized' });
+  return hello;
+}
+
+// What the lookup said about one person, reduced to what this server acts on. Nothing else of its answer
+// is kept. `flags` are the lookup's own cautions about the record it used, and `reason` why it found
+// nobody. Each outcome is a member of its own, so a check for one leaves the others.
+export const LOOKUP_FLAGS = ['employer_conflict', 'name_partial', 'email_not_matched', 'email_set_aside'] as const;
+export type LookupFlag = (typeof LOOKUP_FLAGS)[number];
+const NO_MATCH_REASONS = ['no_index_record', 'identity_not_corroborated', 'no_x_profile_in_record'] as const;
+type NoMatchReason = (typeof NO_MATCH_REASONS)[number];
+type Looked =
+  | { outcome: 'candidate'; handle: string; hints: string[]; flags: LookupFlag[] }
+  | { outcome: 'no_match'; reason?: NoMatchReason; flags: LookupFlag[] }
+  | { outcome: 'ambiguous'; flags: LookupFlag[] }
+  // `refused` is a request the lookup will not take as it stands, which asking again does not change.
+  // `down` is the lookup saying it cannot answer anybody for now.
+  | { outcome: 'error'; transient: boolean; refused?: true; down?: true };
+// The lookup's answer to one call. The tool returns two pieces of text: a summary in plain words, and
+// then its result as JSON. Only the JSON is read, and the summary never is: it is prose, and it can name
+// a handle. The result is taken from `structuredContent` when a server sends one, and otherwise from the
+// one piece of text that is a JSON object with a status. None, or more than one, is no answer.
+function lookupResult(result: any): Record<string, any> | undefined {
+  const answer = (value: unknown): value is Record<string, any> => Boolean(value) && typeof value === 'object' && !Array.isArray(value) && typeof (value as { status?: unknown }).status === 'string';
+  if (answer(result.structuredContent)) return result.structuredContent;
+  const found: Record<string, any>[] = [];
+  for (const part of Array.isArray(result.content) ? result.content : []) {
+    if (part?.type !== 'text' || typeof part.text !== 'string' || part.text.length > 200_000) continue;
+    try {
+      const parsed: unknown = JSON.parse(part.text);
+      if (answer(parsed)) found.push(parsed);
+    } catch {
+      // Prose, such as the summary. Not the result.
+    }
+  }
+  return found.length === 1 ? found[0] : undefined;
+}
+// Reads the result by its own contract: `status` is found, no_match, ambiguous, unavailable or
+// invalid_request, `candidates` are the X accounts as `{ handle, url }`, `retryable` says whether asking
+// again could help, and `flags` are cautions. Whatever the lookup makes of its own match, one account is
+// a candidate and no more. Anything that does not fit the contract is an answer this server cannot read:
+// a status it does not know, "found" with no account, an entry that is not an X handle, or an address
+// that is not that handle's own. Nothing is guessed from an answer that does not fit.
+export function readLookup(result: any): Looked {
+  if (!result || typeof result !== 'object') return { outcome: 'error', transient: false };
+  const payload = lookupResult(result);
+  // A failed call with nothing readable in it may be a passing fault. One that says so is taken at its word.
+  if (result.isError) return { outcome: 'error', transient: payload ? payload.retryable === true : true };
+  if (!payload) return { outcome: 'error', transient: false };
+  const flags = LOOKUP_FLAGS.filter((flag) => Array.isArray(payload.flags) && payload.flags.includes(flag));
+  if (payload.status === 'unavailable') return { outcome: 'error', transient: payload.retryable === true, down: true };
+  if (payload.status === 'invalid_request') return { outcome: 'error', transient: false, refused: true };
+  if (payload.status === 'no_match') return { outcome: 'no_match', ...(NO_MATCH_REASONS.includes(payload.reason) ? { reason: payload.reason as NoMatchReason } : {}), flags };
+  if (payload.status !== 'found' && payload.status !== 'ambiguous') return { outcome: 'error', transient: false };
+  const listed: unknown[] = Array.isArray(payload.candidates) ? payload.candidates : [];
+  const handles = new Map<string, string>();
+  for (const entry of listed) {
+    const record = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+    const handle = xHandle(record.handle);
+    const url: unknown = record.url;
+    const theirs = url === undefined || (typeof url === 'string' && profileHandle(url)?.toLowerCase() === handle?.toLowerCase());
+    if (!handle || !theirs) return { outcome: 'error', transient: false };
+    handles.set(handle.toLowerCase(), handle);
+  }
+  if (payload.status === 'ambiguous' || handles.size > 1) return { outcome: 'ambiguous', flags };
+  // "Found" with nobody in it is not a contract answer.
+  return handles.size === 1 ? { outcome: 'candidate', handle: [...handles.values()][0], hints: [], flags } : { outcome: 'error', transient: false };
+}
+async function lookUp(session: Session, id: number, args: Record<string, string>, sleep: (ms: number) => Promise<unknown>): Promise<Looked> {
+  for (let attempt = 1; ; attempt++) {
+    const answer = await post(session, { jsonrpc: '2.0', id, method: 'tools/call', params: { name: PROFILE_MCP.tool, arguments: args } });
+    const looked: Looked = answer.ok ? readLookup(answer.result) : { outcome: 'error', transient: answer.transient };
+    if (looked.outcome !== 'error' || !looked.transient || attempt >= PROFILE_MCP.attempts) return looked;
+    await sleep(1000 * attempt);
+  }
+}
+
+// ---------------------------------------------------------------- The anchor
+// What the corroboration module is handed, in private: one person the account holds, the company, and
+// the profile the lookup suggested for them. It answers whether an independent public page ties that
+// handle to that person, and which page. It is given no address and no provider's answer. It is asked
+// only about people who have no verified handle: for the others, the handle they have is the check.
+export type XCandidate = { person: { key: string; name: string; title?: string; linkedinUrl: string }; company: { domain: string; name?: string }; handle: string; profileUrl: string; hints: string[] };
+// `kind` names the sort of page in a word or two, `url` is the page, and `shown` the words on it that
+// make the tie. `transient` on a refusal means the check did not finish and may be asked again.
+export type Corroboration = { verified: true; anchor: { kind: string; url: string; shown: string } } | { verified: false; reason?: string; transient?: boolean };
+export type Corroborator = (candidate: XCandidate, deps: SignalDeps) => Promise<Corroboration>;
+export type DiscoveryDeps = SignalDeps & { env?: NodeJS.ProcessEnv; emails?: EmailRunner; corroborate?: Corroborator; sleep?: (ms: number) => Promise<unknown> };
+
+// ---------------------------------------------------------------- One person
+// Addresses, held on the server that looked them up for as long as a pass lasts, so that a second try at
+// a later step has the address the first one found. Nothing here is ever written anywhere.
+const held = new Map<string, { at: number; email: string }>();
+const SENTENCES: Record<XDiscovery['outcome'], string> = {
+  verified: 'A profile lookup suggested an X handle, and an independent public page confirms it is theirs.',
+  confirmed_existing: 'They already had a verified X handle, and a separate profile lookup suggested the same one.',
+  kept_existing: 'They already had a verified X handle, which stands.',
+  candidate_unconfirmed: 'A profile lookup suggested an X profile, and nothing independent and public ties it to them, so it is not used.',
+  awaiting_corroboration: 'A profile lookup suggested an X profile, and the check that could confirm it did not finish.',
+  no_match: 'A profile lookup found no professional X profile for them.',
+  ambiguous: 'A profile lookup found more than one X profile that could be theirs, and nothing tells them apart.',
+  no_linkedin: 'The account holds no LinkedIn address for them, so no lookup could be made.',
+  lookup_error: 'The profile lookup did not finish.',
+};
+const UNFINISHED = ' The search for an address to look up by did not finish, so this is tried again.';
+// What the lookup added about the record it used, in words of this server's own.
+const NO_MATCH: Record<NoMatchReason, string> = {
+  no_index_record: ' The index it asks holds no record for them.',
+  identity_not_corroborated: ' The record it found could not be tied to them.',
+  no_x_profile_in_record: ' Their record states no X account.',
+};
+const CAUTIONS: Record<LookupFlag, string> = {
+  employer_conflict: ' The record names a different employer.',
+  name_partial: ' The record carries only part of their name.',
+  email_not_matched: ' The address found for them is not one the record carries.',
+  email_set_aside: ' The address found for them did not lead to their record, and the lookup went on without it.',
+};
+type Settled = Omit<XDiscovery, 'runId' | 'at' | 'attempts'> & { candidate?: XHandleCandidate };
+// `own` are the handles already verified as this person's. `prior` is how their last lookup ended, when
+// it is still to be built on: what each provider answered then is not asked for again.
+async function discoverOne(account: Account, person: Person, own: string[], prior: XDiscovery | undefined, session: Session, id: number, deps: DiscoveryDeps): Promise<Settled> {
+  const end = (outcome: XDiscovery['outcome'], email: EmailStage | undefined, settled: boolean, more = ''): Settled => ({
+    key: person.key,
+    outcome,
+    email: email?.state ?? 'not_asked',
+    tried: (email?.tried ?? []).map((one) => `${one.provider}: ${one.outcome}`),
+    settled,
+    detail: SENTENCES[outcome] + more,
+  });
+  const linkedin = clean(person.linkedinUrl);
+  if (!linkedinOf(linkedin)) return end('no_linkedin', undefined, true);
+  const { domain } = account;
+  const key = domain + ' ' + person.key;
+  const before = new Map((prior?.tried ?? []).map((entry) => entry.split(': ') as [string, Tried['outcome']]));
+  const email = await candidateEmail(person, domain, deps, before);
+  for (const [name, entry] of held) if (Date.now() - entry.at > discoveryLimits.heldMs || held.size > 200) held.delete(name);
+  if (email.email) held.set(key, { at: Date.now(), email: email.email });
+  const address = email.email ?? (email.state === 'candidate' ? held.get(key)?.email : undefined);
+  // A stage that did not finish leaves the lookup open, so it is taken up again and never read as an answer.
+  const unfinished = email.state === 'error' || email.state === 'unavailable';
+
+  const looked = await lookUp(session, id, { expected_name: person.name, linkedin_url: linkedin, company_domain: domain, ...(address ? { email: address } : {}) }, deps.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms))));
+  // The lookup's cautions about the record it used are kept with the outcome, as words of our own.
+  const flags = looked.outcome === 'error' ? [] : looked.flags;
+  const noted = (settled: Settled): Settled => (flags.length ? { ...settled, flags, detail: settled.detail + flags.map((flag) => CAUTIONS[flag]).join('') } : settled);
+  const rest = unfinished ? UNFINISHED : '';
+  // A person who already has a verified handle keeps it whatever the lookup says. The handle they have
+  // is the independent check on what the lookup suggests: the same handle confirms it, and anything else
+  // the lookup returns is dropped.
+  if (own.length) {
+    const same = looked.outcome === 'candidate' ? own.find((handle) => handle.toLowerCase() === looked.handle.toLowerCase()) : undefined;
+    if (same) return noted({ ...end('confirmed_existing', email, !unfinished, rest), handle: same });
+    const said =
+      looked.outcome === 'error'
+        ? ' The separate profile lookup did not finish.'
+        : looked.outcome === 'candidate'
+          ? ' A separate profile lookup suggested a different profile, which is not used.'
+          : looked.outcome === 'ambiguous'
+            ? ' A separate profile lookup found more than one profile, and none is used.'
+            : ' A separate profile lookup found no other profile.';
+    // A request the lookup will not take is not worth making again. Any other failure is.
+    const failed = looked.outcome === 'error' && !looked.refused;
+    return noted(end('kept_existing', email, !unfinished && !failed, said + rest));
+  }
+  if (looked.outcome === 'error')
+    return looked.refused
+      ? end('lookup_error', email, true, ' The lookup would not take the request as it stands for them, so it is not made again.')
+      : end('lookup_error', email, false, looked.transient ? ' It can be asked again.' : looked.down ? ' The lookup says it cannot answer until it is put right on its side.' : ' It answered in a way this server could not read.');
+  if (looked.outcome === 'ambiguous') return noted(end('ambiguous', email, !unfinished, rest));
+  if (looked.outcome === 'no_match') return noted(end('no_match', email, !unfinished, (looked.reason ? NO_MATCH[looked.reason] : '') + rest));
+  if (companyLike(looked.handle, { domain, name: account.identity.name })) return noted(end('candidate_unconfirmed', email, true, ' The profile it suggested is the company’s own account.'));
+
+  // The candidate is handed to the one check that can make it more than a candidate.
+  if (!deps.corroborate) return noted(end('awaiting_corroboration', email, false, ' This server has no check that could confirm it yet.'));
+  let said: Corroboration;
+  try {
+    said = await deps.corroborate({ person: { key: person.key, name: person.name, ...(person.title ? { title: person.title } : {}), linkedinUrl: linkedin }, company: { domain, ...(account.identity.name ? { name: account.identity.name } : {}) }, handle: looked.handle, profileUrl: 'https://x.com/' + looked.handle, hints: looked.hints }, deps);
+  } catch (error) {
+    if (stopped(deps, error)) throw error;
+    return noted(end('awaiting_corroboration', email, false));
+  }
+  if (!said?.verified) return noted(said?.transient ? end('awaiting_corroboration', email, false) : end('candidate_unconfirmed', email, !unfinished, rest));
+  const page = publicUrl(said.anchor?.url);
+  const [kind, shown] = [clean(said.anchor?.kind).slice(0, 40), clean(said.anchor?.shown).slice(0, 240)];
+  // An anchor is a public page of its own. The lookup's own address is not one.
+  if (!page.ok || !kind || !shown || page.url.origin === new URL(PROFILE_MCP.url).origin) return noted(end('candidate_unconfirmed', email, true, ' The check named no public page that ties it to them.'));
+  return noted({ ...end('verified', email, true), handle: looked.handle, candidate: { handle: looked.handle, owner: 'person', person: person.name, evidence: { kind: 'anchor', url: page.url.href, anchor: kind, shown, person: person.key } } });
+}
+
+// ---------------------------------------------------------------- Everybody
+export type DiscoveryQuery = { retry?: string[] };
+// How one person's lookup stands, for the caller. `handle` is their verified handle, when they have one.
+// `email` is how the search for an address to look up by ended. `next` says what a further call would do:
+// nothing for an outcome that stands, a lookup that this or the next call makes by itself, or a retry
+// that is made only when the person is named in `retry`.
+type Standing = { key: string; name: string; outcome: XDiscovery['outcome'] | 'not_looked_up'; email: XDiscovery['email']; detail: string; handle?: string; next: 'none' | 'retry_by_name' | 'lookup' };
+// Looks every published person up once: those with a verified handle and those without. It asks about
+// whoever has not been asked, whoever an earlier run left unfinished, and anyone named in `retry` whose
+// lookup in this run did not finish, and returns how it stands for everybody. A handle appears in the
+// answer only when it is verified.
+export async function discoverGroupProfiles(domain: string, input: DiscoveryQuery, deps: DiscoveryDeps) {
+  const account = await readAccount(domain);
+  if (!account || !open(account)) throw noRun(domain);
+  const env = deps.env ?? process.env;
+  const allowed = discoveryAllowance(env);
+  const used = (record: Account) => (record.run.lookups as Lookups).xProfileLookups ?? 0;
+  const retry = new Set((Array.isArray(input.retry) ? input.retry : []).map((key) => String(key).trim()));
+  const everyone = (record: Account) => Object.values(record.people).filter((person) => person.publishedAt);
+  // The handles already verified as each person's own.
+  const holdings = (record: Account) => {
+    const own = new Map<string, string[]>();
+    for (const entry of xState(record).handles) {
+      const key = entry.owner === 'person' ? handleOwner(record, entry).key : undefined;
+      if (key) own.set(key, [...(own.get(key) ?? []), entry.handle]);
+    }
+    return own;
+  };
+  const latest = (record: Account) => new Map((xState(record).discovery ?? []).map((entry) => [entry.key, entry]));
+  const stale = (prior: XDiscovery) => prior.settled && Date.now() - Date.parse(prior.at) > discoveryLimits.staleMs;
+  // Who a call asks about. Nobody whose lookup settled within the month. Anybody an earlier run left
+  // unfinished, so a provider that failed once does not leave a person unasked for good. And within a
+  // run, a person whose lookup did not finish only when they are named, and only so many times.
+  const due = (record: Account, person: Person, prior: XDiscovery | undefined) => {
+    if (!prior) return true;
+    if (prior.settled) return stale(prior);
+    if (prior.runId !== record.run.id) return true;
+    return retry.has(person.key) && prior.attempts < discoveryLimits.attempts;
+  };
+  const standing = (record: Account, person: Person, prior: XDiscovery | undefined, own: string[]): Standing => {
+    const handle = own[0] ? { handle: own[0] } : {};
+    if (!prior) return { key: person.key, name: person.name, outcome: 'not_looked_up', email: 'not_asked', detail: own.length ? 'They have a verified X handle. The separate lookup has not been made for them yet.' : 'No profile lookup has been made for them.', ...handle, next: 'lookup' };
+    const sameRun = prior.runId === record.run.id;
+    const spent = !prior.settled && sameRun && prior.attempts >= discoveryLimits.attempts;
+    return {
+      key: person.key,
+      name: person.name,
+      outcome: prior.outcome,
+      email: prior.email,
+      detail: prior.detail + (spent ? ' It has been tried as often as it will be in this run.' : ''),
+      ...handle,
+      next: prior.settled ? (stale(prior) ? 'lookup' : 'none') : !sameRun ? 'lookup' : spent ? 'none' : 'retry_by_name',
+    };
+  };
+  const report = (record: Account, status: 'done' | 'nothing_to_do' | 'unavailable' | 'in_progress', note: string, more: Record<string, unknown> = {}) => ({
+    status,
+    people: everyone(record).map((person) => standing(record, person, latest(record).get(person.key), holdings(record).get(person.key) ?? [])),
+    allowance: { allowed, used: used(record) },
+    note,
+    ...more,
+  });
+  const wanted = everyone(account).filter((person) => due(account, person, latest(account).get(person.key)));
+  if (!wanted.length) return report(account, 'nothing_to_do', 'Everybody published has been looked up, and nothing was asked or paid for by this call. A person marked `retry_by_name` is tried again only when their key is given in `retry`.');
+  const status = profileLookupStatus(env);
+  if (!status.ready) return report(account, 'unavailable', `The profile lookup is not set up on this server: ${status.via}. Nobody was looked up, which says nothing about whether they are on X.`);
+
+  // One round at a time for an account, and only as many people as the run allows.
+  const out: { claim: 'taken' | 'running' | 'spent'; room: number } = { claim: 'taken', room: 0 };
+  await updateAccount(domain, (a) => {
+    if (!open(a) || a.run.id !== account.run.id) throw noRun(domain);
+    const state = ensureXState(a);
+    const lookups = a.run.lookups as Lookups;
+    out.room = Math.min(wanted.length, allowed - (lookups.xProfileLookups ?? 0));
+    out.claim = state.discovering && Date.now() - Date.parse(state.discovering.at) < discoveryLimits.claimMs ? 'running' : out.room <= 0 ? 'spent' : 'taken';
+    if (out.claim !== 'taken') return false;
+    lookups.xProfileLookups = (lookups.xProfileLookups ?? 0) + out.room;
+    state.discovering = { runId: a.run.id, at: now() };
+  });
+  if (out.claim === 'running') return report(account, 'in_progress', 'A round of lookups is already under way for this account. Call again in a few minutes for how it ended.');
+  if (out.claim === 'spent') return report(account, 'nothing_to_do', `This run allows lookups for ${plural(allowed, 'person', 'people')} and has made them. The rest wait for the next run.`);
+  const asked = wanted.slice(0, out.room);
+  const release = () =>
+    updateAccount(domain, (a) => {
+      const state = ensureXState(a);
+      if (!state.discovering) return false;
+      state.discovering = undefined;
+    });
+  const done = await startStep(domain, `Look up ${plural(asked.length, 'buying-group person', 'buying-group people')} for a professional X profile`, DISCOVERY_SOURCE);
+  try {
+    const session: Session = { url: PROFILE_MCP.url, token: env.PROFILE_LOOKUP_MCP_TOKEN!.trim(), http: deps.http ?? fetch, signal: deps.signal };
+    const hello = await openSession(session);
+    const own = holdings(account);
+    // What a person's last lookup left to build on. One that settled and went stale starts afresh.
+    const earlier = (person: Person) => {
+      const prior = latest(account).get(person.key);
+      return prior && !stale(prior) ? prior : undefined;
+    };
+    const results: Settled[] = [];
+    if (!hello.ok) {
+      // Nothing is bought for a lookup that cannot be asked, and what was already learned is kept.
+      const why = hello.why === 'refused' ? ' The lookup refused this server’s token. Check PROFILE_LOOKUP_MCP_TOKEN.' : hello.why === 'redirected' ? ' The lookup answered with a redirect, which this server does not follow.' : ' The lookup could not be reached.';
+      for (const person of asked) {
+        const [prior, holds] = [earlier(person), own.has(person.key)];
+        results.push({ key: person.key, outcome: holds ? 'kept_existing' : 'lookup_error', email: prior?.email ?? 'not_asked', tried: prior?.tried ?? [], settled: false, detail: (holds ? SENTENCES.kept_existing + ' The separate profile lookup did not finish.' : SENTENCES.lookup_error) + why });
+      }
+    } else {
+      for (let start = 0; start < asked.length; start += discoveryLimits.together)
+        results.push(...(await Promise.all(asked.slice(start, start + discoveryLimits.together).map((person, index) => discoverOne(account, person, own.get(person.key) ?? [], earlier(person), session, start + index + 1, deps)))));
+    }
+    // A profile suggested for more than one person is nobody's: a result can only ever be its own member's.
+    const suggested = results.flatMap((result) => (result.candidate ? [result.candidate.handle.toLowerCase()] : []));
+    for (const result of results)
+      if (result.candidate && suggested.filter((handle) => handle === result.candidate!.handle.toLowerCase()).length > 1)
+        Object.assign(result, { candidate: undefined, handle: undefined, outcome: 'candidate_unconfirmed', settled: true, detail: SENTENCES.candidate_unconfirmed + ' The same profile was suggested for more than one person.' });
+    // Set afresh each time the change is applied, as any change that reports to its caller must be.
+    const kept: { refused: { handle: string; reason: string }[] } = { refused: [] };
+    const after = await updateAccount(domain, (a) => {
+      const state = ensureXState(a);
+      kept.refused = keepHandles(a, results.flatMap((result) => (result.candidate ? [result.candidate] : []))).refused;
+      const at = now();
+      const before = new Map((state.discovery ?? []).map((entry) => [entry.key, entry]));
+      const fresh: XDiscovery[] = results.map(({ candidate, ...result }) => {
+        // A handle already verified as somebody else's stays theirs.
+        const refused = candidate && kept.refused.some((one) => one.handle === candidate.handle);
+        const last = before.get(result.key);
+        const attempts = last && last.runId === a.run.id ? last.attempts + 1 : 1;
+        return refused
+          ? { ...result, handle: undefined, outcome: 'candidate_unconfirmed', detail: SENTENCES.candidate_unconfirmed + ' The handle is already verified as somebody else’s.', settled: true, runId: a.run.id, at, attempts }
+          : { ...result, runId: a.run.id, at, attempts };
+      });
+      state.discovery = [...(state.discovery ?? []).filter((entry) => !fresh.some((one) => one.key === entry.key)), ...fresh].slice(-200);
+      state.discovering = undefined;
+    });
+    const ended = (xState(after).discovery ?? []).filter((entry) => asked.some((person) => person.key === entry.key));
+    const withHandle = asked.filter((person) => holdings(after).has(person.key)).length;
+    await done(hello.ok ? 'done' : 'failed', `${withHandle} with a verified handle, ${asked.length - withHandle} without, ${ended.filter((entry) => !entry.settled).length} left open`);
+    return report(
+      after,
+      'done',
+      'Each person’s `handle` is verified and can be searched with search_x_posts. A person with no `handle` is a gap to say in your reply, never a sign that they do not post. Nothing a lookup suggested is shown before it is confirmed.',
+      { asked: asked.map((person) => person.key) },
+    );
+  } catch (error) {
+    await release().catch(() => {});
+    await done('failed', 'The round of lookups was stopped.').catch(() => {});
+    throw error;
+  }
+}
+
+// Activity text for a finished round. It reads the value as it comes.
+export function discoveryLabel(value: unknown) {
+  const result = (value ?? {}) as { status?: unknown; people?: unknown; asked?: unknown };
+  const people: { handle?: unknown }[] = Array.isArray(result.people) ? result.people : [];
+  if (result.status === 'done') return `${plural(Array.isArray(result.asked) ? result.asked.length : 0, 'person', 'people')} looked up, ${people.filter((person) => !person?.handle).length} of the buying group without a handle`;
+  if (result.status === 'unavailable') return 'Profile lookup is unavailable';
+  if (result.status === 'in_progress') return 'Lookups already under way';
+  return 'Nobody left to look up';
+}

@@ -1,0 +1,465 @@
+// The separate lookup every published person passes through, against stand-ins. Nothing here reaches
+// Deepline's providers, the profile lookup or the web: the providers are a function answering by action
+// and LinkedIn address, the lookup is a replaced request that speaks the protocol, the check that confirms
+// a profile is a function, and the Deepline CLI is the stub script. Every person, address and handle is
+// invented. These tests hold what the lookup promises: everybody published is looked up once, with or
+// without a handle already; a returned address or profile is only a candidate; nothing private is written
+// or shown; nobody is paid for twice; and a failure does not leave a person unasked for good.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
+for (const name of ['VERCEL', 'ACCOUNT_STORE', 'RESEARCH_MODEL', 'DEEPLINE_STUB_FAIL', 'THE_ORG_API_KEY', 'PROFILE_LOOKUP_MCP_URL', 'PROFILE_LOOKUP_MCP_TOKEN', 'RESEARCH_MAX_PROFILE_LOOKUPS']) delete process.env[name];
+Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 'x-discovery-test-')), 'accounts'), DEEPLINE_BIN: join(fixtures, 'deepline-stub.mjs'), ORG_CHART_SOURCE: 'off' });
+
+const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
+const research = await import('../lib/research.ts');
+const { ProviderError } = await import('../lib/deepline.ts');
+const { attachProfileHandle, xState } = await import('../lib/x-signals.ts');
+const { xTools } = await import('../lib/x-tools.ts');
+const { aboutSomeoneElse, discoverGroupProfiles, discoveryLabel, EMAIL_STAGES, personalEmailsIn, PROFILE_MCP, profileLookupStatus, readLookup } = await import('../lib/x-discovery.ts');
+
+// A made-up token, built so it is not a literal anywhere.
+const TOKEN = ['lookup', 'value', 'for', 'this', 'test'].join('-');
+const ENV = { PROFILE_LOOKUP_MCP_URL: PROFILE_MCP.url, PROFILE_LOOKUP_MCP_TOKEN: TOKEN };
+const domain = 'lookup.example.com';
+const linkedin = (slug) => 'https://www.linkedin.com/in/' + slug;
+const admit = async (account) => (await research.admitRun(account, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).run.kind;
+const publish = (account, key) => research.publishPerson(account, { key, relevance: 'Returned by a role search for engineering.' });
+// Everything that must never be written or shown: each address a provider returns, each profile the
+// lookup suggests that is not confirmed, and the token.
+const PRIVATE = ['mailbox.example', 'grace_other', 'kat_one', 'kat_two', 'ada.private', TOKEN];
+
+// The providers. `later` is a second try, when one of them has more to say, and `recovered` a later run,
+// when providers this server could not use are back.
+let later = false;
+let recovered = false;
+const bought = [];
+const emails = async (action, input) => {
+  const person = String(input.profile ?? input.linkedin_url).split('/').at(-1);
+  bought.push(`${person} ${action}`);
+  const provider = EMAIL_STAGES.find((stage) => stage.action === action).provider;
+  if (person === 'ada-lovelace') return { status_code: 200, profile: { url: linkedin(person), email: ['ada@example.com'], work_email: ['ada@example.com'], personal_email: ['ada@example.com', 'ada.private@mailbox.example'] } };
+  if (person === 'grace-hopper')
+    return provider === 'contactout' ? { status_code: 200, profile: { personal_email: [] } } : { data: { email: 'grace.h@mailbox.example', email_type: 'personal', emails: [{ email: 'grace.h@mailbox.example', email_type: 'personal' }, { email: 'grace@lookup.example.com', email_type: 'work' }] } };
+  if (person === 'barbara-liskov') {
+    // An address on the company's own domain is a work address, whatever the provider files it under.
+    if (provider === 'contactout') return { profile: { personal_email: ['barbara@lookup.example.com'] } };
+    if (provider === 'wiza' && !later) throw new Error('upstream refused barbara.secret@mailbox.example');
+    return provider === 'wiza' ? { extractedValues: { personal_email: { values: ['b.liskov@mailbox.example'] } } } : { personal_email: null };
+  }
+  if (person === 'katherine-johnson') {
+    // The first provider answers about another profile altogether. Nothing in that answer is hers.
+    if (provider === 'contactout') return { profile: { url: linkedin('katherine-johnson-99'), personal_email: ['kj.other@mailbox.example'] } };
+    return provider === 'wiza' ? { data: { emails: [] } } : { personal_email: 'kat.j@mailbox.example' };
+  }
+  if (recovered && provider === 'contactout') return { profile: { personal_email: ['e.dijkstra@mailbox.example'] } };
+  throw new ProviderError('Deepline has no credits left for this action.', 'credits');
+};
+
+// The lookup server. It answers the handshake, and one tool, by the name it is asked about.
+const lookups = [];
+const requests = [];
+// What the hosted lookup really answers with: two pieces of text and no structured content. The first is
+// a summary in plain words, which can name a handle. The second is the result as JSON. `outcome` builds
+// that result with every field the server sends, and `xAccount` one of its candidates.
+const outcome = (status, reason, more = {}) => ({
+  status,
+  reason,
+  candidates: [],
+  identity: null,
+  identifiersUsed: ['expected_name', 'linkedin_url', 'company_domain'],
+  flags: [],
+  lookups: 1,
+  source: { index: 'People Data Labs', via: 'Deepline', action: 'peopledatalabs_enrich_contact', likelihood: null, datasetVersion: null },
+  retryable: false,
+  notice: 'Candidates come from one professional index record. They are not checked against X and are not proof that the person controls the account. Corroborate independently before relying on one.',
+  ...more,
+});
+const xAccount = (handle) => ({ handle, url: 'https://x.com/' + handle, sourceFields: ['twitter_username'] });
+const envelope = (summary, result) => ({ content: [{ type: 'text', text: summary }, { type: 'text', text: JSON.stringify(result, null, 2) }] });
+const found = (handle, more = {}) => envelope(`Found one professional X candidate: @${handle}. The index record was matched to the expected person by LinkedIn profile.`, outcome('found', 'x_profile_in_record', { candidates: [xAccount(handle)], ...more }));
+const answers = {
+  // The handle Ada already has, spelled its own way, and for Grace a profile that is not the one she
+  // has, from a record that does not carry the address found for her.
+  'Ada Lovelace': () => found('Ada_Builds'),
+  'Grace Hopper': () => found('grace_other', { flags: ['email_not_matched'] }),
+  'Barbara Liskov': () => (later ? found('barbaraliskov') : envelope('No match: the professional index record for this person states no X account.', outcome('no_match', 'no_x_profile_in_record'))),
+  'Edsger Dijkstra': () => found('edsger_d', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'current', email: 'not_provided' } }),
+  'Katherine Johnson': () => envelope('Ambiguous: the index record states 2 different X accounts (@kat_one, @kat_two). Do not pick one without independent corroboration.', outcome('ambiguous', 'multiple_x_handles', { candidates: [xAccount('kat_one'), xAccount('kat_two')] })),
+};
+const server = (answer) => async (address, init) => {
+  assert.equal(address, PROFILE_MCP.url, 'the lookup is asked at its one address');
+  const body = JSON.parse(init.body);
+  requests.push({ method: body.method, authorization: init.headers.authorization, session: init.headers['mcp-session-id'], redirect: init.redirect });
+  if (body.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'profile lookup', version: '1' } } }, { headers: { 'mcp-session-id': 'session-1' } });
+  if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+  lookups.push(body.params);
+  const message = { jsonrpc: '2.0', id: body.id, result: answer(body.params.arguments.expected_name) };
+  // One answer comes as an event stream, as the protocol allows.
+  return body.params.arguments.expected_name === 'Grace Hopper' ? new Response(`event: message\ndata: ${JSON.stringify(message)}\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json(message);
+};
+const http = server((name) => answers[name]());
+
+// The check that confirms a suggested profile. It is handed the candidate and no address.
+const checked = [];
+let corroborateBarbara = () => {
+  throw new Error('fetch failed');
+};
+let edsgerConfirmed = false;
+const corroborate = async (candidate) => {
+  checked.push(candidate);
+  if (candidate.handle === 'barbaraliskov') return corroborateBarbara();
+  if (candidate.handle === 'edsger_d' && edsgerConfirmed) return { verified: true, anchor: { kind: 'GitHub profile', url: 'https://github.com/edsger', shown: 'Edsger Dijkstra gives x.com/edsger_d as their X account.' } };
+  return { verified: false, reason: 'No public page ties this profile to them.' };
+};
+const read = async () => {
+  throw new Error('no page is read here');
+};
+const deps = { read, http, emails, corroborate, env: ENV, sleep: async () => {} };
+const discover = (input = {}, more = {}) => discoverGroupProfiles(domain, input, { ...deps, ...more });
+const saved = async (account = domain) => JSON.stringify(await readAccount(account));
+const boughtFor = (person) => bought.filter((entry) => entry.startsWith(person + ' ')).map((entry) => entry.split(' ')[1]);
+const EVERYBODY = ['ada-lovelace', 'grace-hopper', 'barbara-liskov', 'edsger-dijkstra', 'katherine-johnson'];
+const ALL = ['contactout_linkedin_contact_info', 'wiza_reveal_person', 'limadata_find_personal_email'];
+
+test('a personal address is read only where an answer marks it personal, and the lookup’s answer is read as a candidate at most', () => {
+  assert.deepEqual(EMAIL_STAGES.map((stage) => [stage.provider, stage.action, stage.input('L')]), [
+    ['contactout', 'contactout_linkedin_contact_info', { profile: 'L', email_type: 'personal', include_phone: false }],
+    ['wiza', 'wiza_reveal_person', { linkedin_url: 'L', enrichment_level: 'partial', email_options: 'personal' }],
+    ['limadata', 'limadata_find_personal_email', { linkedin_url: 'L' }],
+  ]);
+  assert.deepEqual(personalEmailsIn({ profile: { email: ['work@acme.example'], work_email: ['work@acme.example'], personal_email: ['One@Mailbox.example', 'not an address'] } }), ['one@mailbox.example']);
+  assert.deepEqual(personalEmailsIn({ data: [{ emails: [{ type: 'work', email: 'w@acme.example' }, { type: 'Personal', address: 'two@mailbox.example' }] }] }), ['two@mailbox.example']);
+  assert.deepEqual(personalEmailsIn({ output: { extractedValues: { personal_email: { value: 'three@mailbox.example' } } } }), ['three@mailbox.example']);
+  // An address with nothing to say it is personal may be a work address, and is not taken.
+  for (const answer of [{ email: 'someone@acme.example' }, { emails: ['a@mailbox.example'] }, { profile: { personal_email: [] } }, 'four@mailbox.example', null]) assert.deepEqual(personalEmailsIn(answer), []);
+  // An answer that names another LinkedIn profile, and not the one asked about, is somebody else's.
+  assert.deepEqual([aboutSomeoneElse({ profile: { url: linkedin('jane-doe-2') } }, 'jane-doe'), aboutSomeoneElse({ profile: { url: linkedin('Jane-Doe') + '/?trk=x' } }, 'jane-doe'), aboutSomeoneElse({ data: { email: 'x@mailbox.example' } }, 'jane-doe')], [true, false, false]);
+  assert.equal(aboutSomeoneElse({ results: [{ linkedin: linkedin('someone') }, { linkedin: linkedin('jane-doe') }] }, 'jane-doe'), false);
+
+});
+
+test('the lookup’s real answer is read from its JSON, never from its summary, and anything that does not fit is no answer', () => {
+  // What the hosted lookup returned for somebody it holds no record of: a summary, then the result.
+  const missing = envelope('No match: the professional index has no record for these identifiers.', outcome('no_match', 'no_index_record'));
+  assert.deepEqual([missing.content.length, missing.structuredContent, JSON.parse(missing.content[1].text).status], [2, undefined, 'no_match']);
+  assert.deepEqual(readLookup(missing), { outcome: 'no_match', reason: 'no_index_record', flags: [] });
+  for (const reason of ['identity_not_corroborated', 'no_x_profile_in_record']) assert.deepEqual(readLookup(envelope('No match.', outcome('no_match', reason))), { outcome: 'no_match', reason, flags: [] });
+  assert.deepEqual(readLookup(envelope('No match.', outcome('no_match', 'a_reason_this_server_does_not_know'))), { outcome: 'no_match', flags: [] });
+
+  // One account is a candidate and no more, with the lookup's cautions kept by the names this server knows.
+  assert.deepEqual(readLookup(found('jane_doe', { flags: ['name_partial', 'a_flag_this_server_does_not_know', 'email_set_aside'] })), { outcome: 'candidate', handle: 'jane_doe', hints: [], flags: ['name_partial', 'email_set_aside'] });
+  // The same result as structured content is read the same way, whatever the text beside it says.
+  assert.deepEqual(readLookup({ structuredContent: outcome('found', 'x_profile_in_record', { candidates: [xAccount('Jane_Doe')] }), content: [{ type: 'text', text: 'Found one professional X candidate: @somebody_else.' }] }), { outcome: 'candidate', handle: 'Jane_Doe', hints: [], flags: [] });
+  // Several accounts are an ambiguity, whether the lookup calls it that or calls it found.
+  const two = { candidates: [xAccount('a_one'), xAccount('a_two')] };
+  assert.deepEqual([readLookup(envelope('Ambiguous: the index record states 2 different X accounts (@a_one, @a_two).', outcome('ambiguous', 'multiple_x_handles', two))), readLookup(envelope('Found.', outcome('found', 'x_profile_in_record', two)))], [{ outcome: 'ambiguous', flags: [] }, { outcome: 'ambiguous', flags: [] }]);
+
+  // The lookup says when it cannot answer, and whether asking again could help. A request it will not
+  // take is not one to make again.
+  assert.deepEqual(
+    [
+      readLookup(envelope('Unavailable. The professional index is rate limiting requests. Try again later.', outcome('unavailable', 'rate_limited', { retryable: true, source: null, lookups: 1 }))),
+      readLookup(envelope('Unavailable. The professional index rejected the server credential. Retrying will not help until this is fixed.', outcome('unavailable', 'provider_auth', { source: null }))),
+      readLookup(envelope('Invalid request. expected_name must be a first and last name.', outcome('invalid_request', 'expected_name_incomplete', { identifiersUsed: [], lookups: 0, source: null }))),
+    ],
+    [{ outcome: 'error', transient: true, down: true }, { outcome: 'error', transient: false, down: true }, { outcome: 'error', transient: false, refused: true }],
+  );
+  // A failed call is an error. It may pass unless the result in it says it will not.
+  assert.deepEqual([readLookup({ isError: true, content: [{ type: 'text', text: 'it broke' }] }), readLookup({ isError: true, ...envelope('Unavailable.', outcome('unavailable', 'not_configured')) })], [{ outcome: 'error', transient: true }, { outcome: 'error', transient: false }]);
+
+  // Everything else is no answer, and nothing is taken from it: a summary alone, even one that names a
+  // handle, a result cut short, two results, a status this server does not know, "found" with nobody in
+  // it, a candidate that is not an X handle, or an address that is another account's.
+  const summary = { type: 'text', text: 'Found one professional X candidate: @jane_doe. The index record was matched to the expected person by LinkedIn profile.' };
+  const json = (value) => ({ type: 'text', text: JSON.stringify(value) });
+  for (const result of [
+    null,
+    {},
+    { content: [summary] },
+    { content: [summary, { type: 'text', text: JSON.stringify(outcome('found', 'x_profile_in_record', { candidates: [xAccount('jane_doe')] })).slice(0, 80) }] },
+    { content: [summary, json(outcome('found', 'x_profile_in_record', { candidates: [xAccount('jane_doe')] })), json(outcome('no_match', 'no_index_record'))] },
+    { content: [summary, json([outcome('found', 'x_profile_in_record', { candidates: [xAccount('jane_doe')] })])] },
+    { content: [summary, json({ candidates: [xAccount('jane_doe')] })] },
+    { content: [summary, json(outcome('verified', 'x_profile_in_record', { candidates: [xAccount('jane_doe')] }))] },
+    { content: [summary, json(outcome('found', 'x_profile_in_record'))] },
+    { content: [summary, json(outcome('found', 'x_profile_in_record', { candidates: [{ handle: 'not a handle!', url: 'https://x.com/jane_doe' }] }))] },
+    { content: [summary, json(outcome('found', 'x_profile_in_record', { candidates: [{ handle: 'jane_doe', url: 'https://x.com/someone_else' }] }))] },
+    { content: [summary, json(outcome('found', 'x_profile_in_record', { candidates: [{ handle: 'jane_doe', url: 'https://example.com/jane_doe' }] }))] },
+    { content: [summary, json(outcome('found', 'x_profile_in_record', { candidates: ['jane_doe'] }))] },
+  ])
+    assert.deepEqual(readLookup(result), { outcome: 'error', transient: false }, JSON.stringify(result)?.slice(0, 160));
+});
+
+test('the lookup is one fixed address and one tool, and a server set up any other way asks nothing', async () => {
+  assert.equal(profileLookupStatus(ENV).ready, true);
+  assert.ok(!JSON.stringify(profileLookupStatus(ENV)).includes(TOKEN));
+  assert.equal(profileLookupStatus({ ...ENV, PROFILE_LOOKUP_MCP_URL: PROFILE_MCP.url + '/' }).ready, true);
+  assert.deepEqual([profileLookupStatus({}).via, profileLookupStatus({ PROFILE_LOOKUP_MCP_URL: PROFILE_MCP.url }).via], ['PROFILE_LOOKUP_MCP_URL is not set', 'PROFILE_LOOKUP_MCP_TOKEN is not set']);
+  for (const url of ['https://elsewhere.example/api/mcp', 'http://niamonx-profile-mcp.vercel.app/api/mcp', PROFILE_MCP.url + '?next=1', PROFILE_MCP.url.replace('/api/mcp', '/api/other'), 'https://user:pass@niamonx-profile-mcp.vercel.app/api/mcp', 'niamonx'])
+    assert.equal(profileLookupStatus({ ...ENV, PROFILE_LOOKUP_MCP_URL: url }).ready, false, url);
+
+  // Five published people. Two of them already have a verified handle from an earlier step.
+  assert.equal(await admit(domain), 'first');
+  await research.resolveAccount(domain);
+  await research.findPeople(domain, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  await research.findPeople(domain, { question: 'Who are the engineers?', roles: ['Staff Software Engineer'] });
+  await research.findPeople(domain, { question: 'Who runs developer productivity?', roles: ['Head of Developer Productivity'] });
+  await updateAccount(domain, (account) => {
+    account.people['katherine-johnson'] = { ...structuredClone(account.people['grace-hopper']), key: 'katherine-johnson', name: 'Katherine Johnson', firstName: 'Katherine', lastName: 'Johnson', title: 'Staff Software Engineer', linkedinUrl: linkedin('katherine-johnson') };
+  });
+  for (const key of EVERYBODY) await publish(domain, key);
+  for (const [person, handle] of [['ada-lovelace', 'ada_builds'], ['grace-hopper', 'gracehopper']]) assert.equal((await attachProfileHandle(domain, { person, handle, provider: 'Crustdata, through Deepline' })).attached, true);
+
+  // No lookup address, or one that is not the trusted address: nobody is looked up, nothing is bought,
+  // and everybody is listed as still to be looked up, the two with a handle among them.
+  for (const [more, said] of [
+    [{ env: {} }, /PROFILE_LOOKUP_MCP_URL is not set/],
+    [{ env: { ...ENV, PROFILE_LOOKUP_MCP_URL: 'https://elsewhere.example/api/mcp' } }, /is not the profile lookup this server trusts/],
+  ]) {
+    const result = await discover({}, more);
+    assert.deepEqual(
+      [result.status, result.people.map((person) => [person.key, person.outcome, person.email, person.next, person.handle])],
+      ['unavailable', [['ada-lovelace', 'not_looked_up', 'not_asked', 'lookup', 'ada_builds'], ['grace-hopper', 'not_looked_up', 'not_asked', 'lookup', 'gracehopper'], ['barbara-liskov', 'not_looked_up', 'not_asked', 'lookup', undefined], ['edsger-dijkstra', 'not_looked_up', 'not_asked', 'lookup', undefined], ['katherine-johnson', 'not_looked_up', 'not_asked', 'lookup', undefined]]],
+    );
+    assert.match(result.note, said);
+  }
+  assert.deepEqual([bought, requests, checked, discoveryLabel({ status: 'unavailable' })], [[], [], [], 'Profile lookup is unavailable']);
+});
+
+test('all five published people are looked up once, the two with a handle included, and each ends with an outcome of their own', async () => {
+  const result = await discover();
+  assert.deepEqual([result.status, result.asked, result.allowance], ['done', EVERYBODY, { allowed: 12, used: 5 }]);
+
+  // Each provider is asked only while nobody before it returned a personal address for that person.
+  assert.deepEqual(EVERYBODY.map(boughtFor), [ALL.slice(0, 1), ALL.slice(0, 2), ALL, ALL, ALL]);
+  // One handshake, then one call per person, each to the one tool, with the token in a header, the
+  // session the server gave, and no redirect followed.
+  assert.deepEqual(requests.map((request) => request.method), ['initialize', 'notifications/initialized', ...Array(5).fill('tools/call')]);
+  assert.ok(requests.every((request) => request.authorization === 'Bearer ' + TOKEN && request.redirect === 'manual'));
+  assert.deepEqual(requests.slice(1).map((request) => request.session), Array(6).fill('session-1'));
+  assert.deepEqual([...new Set(lookups.map((call) => call.name))], ['find_professional_x_profile']);
+  // Everybody is asked about by their own name and LinkedIn address, and with their own address only.
+  // Ada's known work address is not her personal one, so the next the provider gave is sent. Barbara's
+  // only address is on the company's domain, and the address in the answer about another Katherine is
+  // not hers: neither is sent.
+  assert.deepEqual(Object.fromEntries(lookups.map((call) => [call.arguments.expected_name, call.arguments])), {
+    'Ada Lovelace': { expected_name: 'Ada Lovelace', linkedin_url: linkedin('ada-lovelace'), company_domain: domain, email: 'ada.private@mailbox.example' },
+    'Grace Hopper': { expected_name: 'Grace Hopper', linkedin_url: linkedin('grace-hopper'), company_domain: domain, email: 'grace.h@mailbox.example' },
+    'Barbara Liskov': { expected_name: 'Barbara Liskov', linkedin_url: linkedin('barbara-liskov'), company_domain: domain },
+    'Edsger Dijkstra': { expected_name: 'Edsger Dijkstra', linkedin_url: linkedin('edsger-dijkstra'), company_domain: domain },
+    'Katherine Johnson': { expected_name: 'Katherine Johnson', linkedin_url: linkedin('katherine-johnson'), company_domain: domain, email: 'kat.j@mailbox.example' },
+  });
+
+  // The two who already had a handle keep it. For Ada the lookup suggested the same handle, which
+  // confirms it. For Grace it suggested another profile, which is dropped. Neither goes to the check:
+  // the handle they have is the check. Of the three without one, a single suggested profile goes to it,
+  // with no address, and what the lookup thinks of its own match counts for nothing.
+  assert.deepEqual(checked.map((candidate) => [candidate.person.key, candidate.handle, candidate.profileUrl, candidate.hints, candidate.company]), [['edsger-dijkstra', 'edsger_d', 'https://x.com/edsger_d', [], { domain, name: 'Example Systems' }]]);
+  assert.ok(!JSON.stringify(checked).includes('mailbox.example'));
+  assert.deepEqual(result.people.map((person) => [person.key, person.outcome, person.email, person.next, person.handle]), [
+    ['ada-lovelace', 'confirmed_existing', 'candidate', 'none', 'ada_builds'],
+    ['grace-hopper', 'kept_existing', 'candidate', 'none', 'gracehopper'],
+    ['barbara-liskov', 'no_match', 'error', 'retry_by_name', undefined],
+    ['edsger-dijkstra', 'candidate_unconfirmed', 'unavailable', 'retry_by_name', undefined],
+    ['katherine-johnson', 'ambiguous', 'candidate', 'none', undefined],
+  ]);
+  assert.deepEqual(result.people.slice(0, 3).map((person) => person.detail), [
+    'They already had a verified X handle, and a separate profile lookup suggested the same one.',
+    'They already had a verified X handle, which stands. A separate profile lookup suggested a different profile, which is not used. The address found for them is not one the record carries.',
+    'A profile lookup found no professional X profile for them. Their record states no X account. The search for an address to look up by did not finish, so this is tried again.',
+  ]);
+  const account = await readAccount(domain);
+  assert.deepEqual(xState(account).handles.map((entry) => [entry.handle, entry.evidence.kind]), [['ada_builds', 'profile'], ['gracehopper', 'profile']]);
+  assert.deepEqual(xState(account).discovery.map((entry) => [entry.key, entry.outcome, entry.email, entry.tried, entry.settled, entry.attempts, entry.handle]), [
+    ['ada-lovelace', 'confirmed_existing', 'candidate', ['contactout: candidate'], true, 1, 'ada_builds'],
+    ['grace-hopper', 'kept_existing', 'candidate', ['contactout: none', 'wiza: candidate'], true, 1, undefined],
+    ['barbara-liskov', 'no_match', 'error', ['contactout: none', 'wiza: error', 'limadata: none'], false, 1, undefined],
+    ['edsger-dijkstra', 'candidate_unconfirmed', 'unavailable', ['contactout: unavailable', 'wiza: unavailable', 'limadata: unavailable'], false, 1, undefined],
+    ['katherine-johnson', 'ambiguous', 'candidate', ['contactout: none', 'wiza: none', 'limadata: candidate'], true, 1, undefined],
+  ]);
+  // The lookup's caution about Grace's record is kept by its name, and nobody else has one.
+  assert.deepEqual(xState(account).discovery.map((entry) => entry.flags), [undefined, ['email_not_matched'], undefined, undefined, undefined]);
+  // Nothing private is in the tool's answer or anywhere on the record: no address, no profile that was
+  // not confirmed, no token, and none of what a provider said when it failed. The contact card is untouched.
+  for (const secret of [...PRIVATE, 'edsger_d']) assert.ok(!JSON.stringify(result).includes(secret) && !(await saved()).includes(secret), secret);
+  assert.deepEqual([account.people['ada-lovelace'].email.value, account.people['grace-hopper'].email.value, account.run.lookups.xProfileLookups, xState(account).discovering], ['ada@example.com', undefined, 5, undefined]);
+  assert.deepEqual(account.run.steps.filter((step) => step.source === 'Profile lookup').map((step) => [step.label, step.status, step.detail]), [['Look up 5 buying-group people for a professional X profile', 'done', '2 with a verified handle, 3 without, 2 left open']]);
+  assert.equal(discoveryLabel(result), '5 people looked up, 3 of the buying group without a handle');
+});
+
+test('a repeat asks nothing, a lookup left open is resumed by name without paying twice, and a refresh takes up what a failure left', async () => {
+  const [paid, asked] = [bought.length, lookups.length];
+  // Called again, with everybody looked up: nothing is asked and nothing is bought, and everybody is listed.
+  const again = await discover();
+  assert.deepEqual([again.status, again.people.map((person) => person.key), bought.length, lookups.length, again.allowance.used], ['nothing_to_do', EVERYBODY, paid, asked, 5]);
+  // Naming somebody whose lookup settled changes nothing.
+  assert.equal((await discover({ retry: ['ada-lovelace', 'katherine-johnson', 'nobody'] })).status, 'nothing_to_do');
+  assert.deepEqual([bought.length, lookups.length], [paid, asked]);
+
+  // Named, Barbara is resumed. The two providers that answered for her are not asked again. Only the one
+  // that failed is, and this time it has an address. The lookup has a profile, and the check that would
+  // confirm it fails: still not hers, and still open.
+  later = true;
+  const second = await discover({ retry: ['barbara-liskov'] });
+  assert.deepEqual([second.status, second.asked, second.allowance.used], ['done', ['barbara-liskov'], 6]);
+  assert.deepEqual(boughtFor('barbara-liskov').slice(3), ['wiza_reveal_person']);
+  assert.deepEqual(lookups.at(-1).arguments, { expected_name: 'Barbara Liskov', linkedin_url: linkedin('barbara-liskov'), company_domain: domain, email: 'b.liskov@mailbox.example' });
+  assert.deepEqual(second.people.find((person) => person.key === 'barbara-liskov'), { key: 'barbara-liskov', name: 'Barbara Liskov', outcome: 'awaiting_corroboration', email: 'candidate', detail: 'A profile lookup suggested an X profile, and the check that could confirm it did not finish.', next: 'retry_by_name' });
+  assert.ok(!JSON.stringify(second).includes('barbaraliskov') && !(await saved()).includes('barbaraliskov'));
+
+  // Resumed once more, the check confirms it. No provider is asked at all, and the address found a
+  // moment ago is the one the lookup is given.
+  corroborateBarbara = () => ({ verified: true, anchor: { kind: 'conference page', url: 'https://conf.example.org/speakers/barbara-liskov', shown: 'Barbara Liskov (@barbaraliskov), Staff Software Engineer at Example Systems' } });
+  const third = await discover({ retry: ['barbara-liskov'] });
+  assert.deepEqual([boughtFor('barbara-liskov').length, lookups.at(-1).arguments.email], [4, 'b.liskov@mailbox.example']);
+  assert.deepEqual(third.people.find((person) => person.key === 'barbara-liskov'), { key: 'barbara-liskov', name: 'Barbara Liskov', outcome: 'verified', email: 'candidate', detail: 'A profile lookup suggested an X handle, and an independent public page confirms it is theirs.', handle: 'barbaraliskov', next: 'none' });
+  let account = await readAccount(domain);
+  const hers = xState(account).handles.at(-1);
+  assert.deepEqual([hers.handle, hers.owner, hers.person, hers.evidence], ['barbaraliskov', 'person', 'Barbara Liskov', { kind: 'anchor', url: 'https://conf.example.org/speakers/barbara-liskov', anchor: 'conference page', shown: 'Barbara Liskov (@barbaraliskov), Staff Software Engineer at Example Systems', person: 'barbara-liskov' }]);
+  const lookedUp = (key) => xState(account).discovery.find((entry) => entry.key === key);
+  assert.deepEqual([lookedUp('barbara-liskov').tried, lookedUp('barbara-liskov').attempts, lookedUp('barbara-liskov').settled], [['contactout: none', 'wiza: candidate'], 3, true]);
+  for (const secret of [...PRIVATE, 'edsger_d']) assert.ok(!JSON.stringify(third).includes(secret) && !(await saved()).includes(secret), secret);
+
+  // A refresh is a new run. Whoever settled is left alone. Edsger, whose providers could not be used
+  // last time, is taken up again without being named, so a failure does not leave him unasked for good.
+  // The providers are back, and the first of them has an address: the other two are not asked.
+  await research.settleRun(domain, 'completed');
+  assert.equal(await admit(domain), 'refresh');
+  recovered = edsgerConfirmed = true;
+  const [before, calls] = [bought.length, lookups.length];
+  const refreshed = await discover();
+  assert.deepEqual([refreshed.status, refreshed.asked, refreshed.allowance.used, bought.slice(before), lookups.length - calls], ['done', ['edsger-dijkstra'], 1, ['edsger-dijkstra contactout_linkedin_contact_info'], 1]);
+  assert.deepEqual(refreshed.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [
+    ['ada-lovelace', 'confirmed_existing', 'none', 'ada_builds'],
+    ['grace-hopper', 'kept_existing', 'none', 'gracehopper'],
+    ['barbara-liskov', 'verified', 'none', 'barbaraliskov'],
+    ['edsger-dijkstra', 'verified', 'none', 'edsger_d'],
+    ['katherine-johnson', 'ambiguous', 'none', undefined],
+  ]);
+  account = await readAccount(domain);
+  assert.deepEqual([lookedUp('edsger-dijkstra').tried, lookedUp('edsger-dijkstra').attempts, lookedUp('edsger-dijkstra').email], [['contactout: candidate'], 1, 'candidate']);
+  // Called once more at the end of the pass, with nobody new: a no-op.
+  assert.deepEqual([(await discover()).status, bought.length, lookups.length], ['nothing_to_do', before + 1, calls + 1]);
+  for (const secret of PRIVATE) assert.ok(!JSON.stringify(refreshed).includes(secret) && !(await saved()).includes(secret), secret);
+  await research.settleRun(domain, 'cancelled');
+  await assert.rejects(discover(), /No research run is open/);
+});
+
+test('a lookup that cannot be asked buys nothing, keeps what was learned, and says so without repeating what it was told', async () => {
+  const other = 'refused.example.com';
+  assert.equal(await admit(other), 'first');
+  await research.findPeople(other, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  await publish(other, 'ada-lovelace');
+  const paid = bought.length;
+  const refusing = async () => new Response(`no such token ${TOKEN} for ada.private@mailbox.example`, { status: 401 });
+  const result = await discoverGroupProfiles(other, {}, { ...deps, http: refusing });
+  assert.deepEqual(result.people, [{ key: 'ada-lovelace', name: 'Ada Lovelace', outcome: 'lookup_error', email: 'not_asked', detail: 'The profile lookup did not finish. The lookup refused this server’s token. Check PROFILE_LOOKUP_MCP_TOKEN.', next: 'retry_by_name' }]);
+  let record = await readAccount(other);
+  assert.deepEqual([bought.length, record.run.steps.at(-1).status, xState(record).discovery[0].email], [paid, 'failed', 'not_asked']);
+  for (const secret of PRIVATE) assert.ok(!JSON.stringify(result).includes(secret) && !JSON.stringify(record).includes(secret), secret);
+
+  // A server that fails is tried again before it is given up on. The address is bought once, here.
+  const tries = [];
+  const failing = async (address, init) => {
+    const body = JSON.parse(init.body);
+    tries.push(body.method);
+    if (body.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18' } });
+    return body.method === 'tools/call' ? new Response('down', { status: 503 }) : new Response(null, { status: 202 });
+  };
+  const down = await discoverGroupProfiles(other, { retry: ['ada-lovelace'] }, { ...deps, http: failing });
+  assert.deepEqual([tries, down.people[0].outcome, down.people[0].email, down.people[0].detail, bought.length], [['initialize', 'notifications/initialized', 'tools/call', 'tools/call'], 'lookup_error', 'candidate', 'The profile lookup did not finish. It can be asked again.', paid + 1]);
+  // A redirect is not followed. What the providers already answered is kept through the failure, and
+  // after three tries in a run a name no longer resumes it.
+  const moved = await discoverGroupProfiles(other, { retry: ['ada-lovelace'] }, { ...deps, http: async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/api/mcp' } }) });
+  assert.match(moved.people[0].detail, /answered with a redirect, which this server does not follow\. It has been tried as often as it will be in this run\.$/);
+  record = await readAccount(other);
+  assert.deepEqual([moved.people[0].next, xState(record).discovery[0].email, xState(record).discovery[0].tried, xState(record).discovery[0].attempts], ['none', 'candidate', ['contactout: candidate'], 3]);
+  assert.equal((await discoverGroupProfiles(other, { retry: ['ada-lovelace'] }, deps)).status, 'nothing_to_do');
+
+  // The next run takes her up again by itself, with a lookup that answers. The provider that already
+  // answered is not paid a second time, and its address is still the one the lookup is given.
+  await research.settleRun(other, 'completed');
+  assert.equal(await admit(other), 'refresh');
+  const next = await discoverGroupProfiles(other, {}, deps);
+  assert.deepEqual([next.status, next.asked, bought.length, lookups.at(-1).arguments.email], ['done', ['ada-lovelace'], paid + 1, 'ada.private@mailbox.example']);
+  // The profile it suggests is confirmed by nothing, so it is not hers and is not shown.
+  assert.deepEqual(next.people, [{ key: 'ada-lovelace', name: 'Ada Lovelace', outcome: 'candidate_unconfirmed', email: 'candidate', detail: 'A profile lookup suggested an X profile, and nothing independent and public ties it to them, so it is not used.', next: 'none' }]);
+  assert.ok(!JSON.stringify(next).includes('Ada_Builds') && !(await saved(other)).includes('Ada_Builds'));
+});
+
+test('a lookup that says it cannot answer is taken at its word: asked again when that could help, and not when it could not', async () => {
+  const down = 'down.example.com';
+  assert.equal(await admit(down), 'first');
+  await research.findPeople(down, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  await publish(down, 'ada-lovelace');
+  const [paid, calls] = [bought.length, lookups.length];
+  const answering = (result, summary) => server(() => envelope(summary, result));
+  const ask = (http, input = {}) => discoverGroupProfiles(down, input, { ...deps, http });
+
+  // It cannot answer and says asking again will not help: it is asked once, and the person stays open.
+  const broken = await ask(answering(outcome('unavailable', 'provider_auth', { source: null }), 'Unavailable. The professional index rejected the server credential. Retrying will not help until this is fixed.'));
+  assert.deepEqual([broken.people[0].outcome, broken.people[0].email, broken.people[0].next, broken.people[0].detail, lookups.length - calls], ['lookup_error', 'candidate', 'retry_by_name', 'The profile lookup did not finish. The lookup says it cannot answer until it is put right on its side.', 1]);
+  // It cannot answer for now and says asking again may help: it is asked twice before it is left.
+  const busy = await ask(answering(outcome('unavailable', 'rate_limited', { retryable: true, source: null }), 'Unavailable. The professional index is rate limiting requests. Try again later.'), { retry: ['ada-lovelace'] });
+  assert.deepEqual([busy.people[0].outcome, busy.people[0].next, busy.people[0].detail, lookups.length - calls], ['lookup_error', 'retry_by_name', 'The profile lookup did not finish. It can be asked again.', 3]);
+  // It will not take the request as it stands: that is not asked again, by name or in a later run.
+  const refused = await ask(answering(outcome('invalid_request', 'linkedin_url_invalid', { identifiersUsed: [], lookups: 0, source: null }), 'Invalid request. linkedin_url must be a linkedin.com/in/ profile URL.'), { retry: ['ada-lovelace'] });
+  assert.deepEqual([refused.people[0].outcome, refused.people[0].next, refused.people[0].detail], ['lookup_error', 'none', 'The profile lookup did not finish. The lookup would not take the request as it stands for them, so it is not made again.']);
+  assert.equal((await ask(http, { retry: ['ada-lovelace'] })).status, 'nothing_to_do');
+  // Through all of it the address was bought once, and nothing the lookup said is on the record.
+  assert.equal(bought.length, paid + 1);
+  for (const secret of [...PRIVATE, 'provider_auth', 'rate_limited', 'linkedin_url_invalid', 'People Data Labs']) assert.ok(!(await saved(down)).includes(secret), secret);
+});
+
+test('one person’s result is only ever theirs: a profile suggested for two people is nobody’s, and with no check it waits', async () => {
+  const shared = 'shared.example.com';
+  assert.equal(await admit(shared), 'first');
+  await research.findPeople(shared, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(shared, key);
+  const same = server(() => found('shared_handle'));
+  const sure = async () => ({ verified: true, anchor: { kind: 'personal site', url: 'https://someone.example.dev/', shown: 'On X as @shared_handle.' } });
+
+  // With no check to confirm a profile, everybody is still looked up once, and what the lookup suggested
+  // waits: it is nobody's handle, and it is not shown.
+  const paid = bought.length;
+  const waiting = await discoverGroupProfiles(shared, {}, { ...deps, http: same, corroborate: undefined });
+  assert.deepEqual(waiting.people.map((person) => [person.key, person.outcome, person.email, person.next, person.detail]), [
+    ['ada-lovelace', 'awaiting_corroboration', 'candidate', 'retry_by_name', 'A profile lookup suggested an X profile, and the check that could confirm it did not finish. This server has no check that could confirm it yet.'],
+    ['grace-hopper', 'awaiting_corroboration', 'candidate', 'retry_by_name', 'A profile lookup suggested an X profile, and the check that could confirm it did not finish. This server has no check that could confirm it yet.'],
+  ]);
+  assert.equal(bought.length, paid + 3);
+
+  // Resumed with a check that would confirm anything: the same profile for two people is neither's.
+  // Nobody is paid a second time for what they already answered.
+  const resumed = await discoverGroupProfiles(shared, { retry: ['ada-lovelace', 'grace-hopper'] }, { ...deps, http: same, corroborate: sure });
+  assert.deepEqual(resumed.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [['ada-lovelace', 'candidate_unconfirmed', 'none', undefined], ['grace-hopper', 'candidate_unconfirmed', 'none', undefined]]);
+  assert.match(resumed.people[0].detail, /The same profile was suggested for more than one person\.$/);
+  assert.deepEqual([bought.length, xState(await readAccount(shared)).handles], [paid + 3, []]);
+  for (const result of [waiting, resumed]) assert.ok(!JSON.stringify(result).includes('shared_handle'));
+  assert.ok(!(await saved(shared)).includes('shared_handle'));
+});
+
+test('the specialist has one tool for this, which takes no name, address or handle from a model', () => {
+  const library = readFileSync(fileURLToPath(new URL('../lib/x-discovery.ts', import.meta.url)), 'utf8');
+  // One lookup address, one tool, and neither of the server's wider tools anywhere.
+  assert.deepEqual([PROFILE_MCP.url, PROFILE_MCP.tool], ['https://niamonx-profile-mcp.vercel.app/api/mcp', 'find_professional_x_profile']);
+  assert.deepEqual([...new Set([...library.matchAll(/'https:\/\/([a-z0-9.-]+)[/']/g)].map((match) => match[1]))], ['niamonx-profile-mcp.vercel.app', 'x.com']);
+  assert.doesNotMatch(library, /email_to_profile|get_profile_lookup|tools\/list|console\.|maxCredits/);
+  const tool = readFileSync(fileURLToPath(new URL('../agent/subagents/signals/tools/discover_x_profiles.ts', import.meta.url)), 'utf8');
+  assert.ok(tool.includes('execute: ({ domain, retry }, ctx) => discoverGroupProfiles(domain, { retry }, {'));
+  assert.deepEqual(Object.keys(xTools.discover_x_profiles.inputSchema.shape), ['domain', 'retry']);
+  assert.match(xTools.discover_x_profiles.description, /You never see an address, a profile that was not confirmed, or what a provider said/);
+  assert.match(xTools.discover_x_profiles.description, /people who already have a verified handle as well as people who have none/);
+  const guide = readFileSync(fileURLToPath(new URL('../agent/subagents/signals/instructions.md', import.meta.url)), 'utf8');
+  assert.ok(guide.includes('**`discover_x_profiles`**'));
+  assert.match(guide, /It takes no names and covers everyone who has not been looked up/);
+  // The specialist is told to call it once the group is published, and once more at the end for whoever is new.
+  assert.match(guide, /as soon as `review_account` lists published people/);
+  assert.match(guide, /Call it once more at the end of the pass, before `finish_signals`/);
+});

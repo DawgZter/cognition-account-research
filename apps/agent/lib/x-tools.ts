@@ -1,4 +1,5 @@
-// What the two X tools of the signals specialist say and take. The operations are in lib/x-signals.ts.
+// What the X tools of the signals specialist say and take. The operations are in lib/x-signals.ts and
+// lib/x-discovery.ts.
 // The wording here is the specialist's working instruction for X: when to use each tool, what comes
 // back, and what it may and may not conclude from it.
 import { z } from 'zod';
@@ -15,6 +16,14 @@ export const xTools = {
         .min(12)
         .optional()
         .describe('The https address of a page on the account’s own site that lists the team or links the company’s X account: /team, /about, /company, /leadership, or the home page. Leave it out to look up the buying group’s profiles and list what is verified.'),
+    }),
+  },
+  discover_x_profiles: {
+    description:
+      'Put every published buying-group person through one separate lookup for their professional X profile, so that what they posted can be searched. It covers everybody published: people who already have a verified handle as well as people who have none. Call it on every pass, a first run or a refresh, as soon as the buying group has published people and after `find_x_handles`, and once more at the end of the pass for anyone published since. It takes no names: it looks up everyone who has not been looked up, and a call with nobody left asks nothing and costs nothing. The looking up is done by the server, in private. It asks data providers by the LinkedIn address the account holds for the person, then a profile lookup, and what those return is only ever a candidate. For a person who already has a verified handle, that handle is the check on what the lookup suggests, and it stands whatever the lookup says. For a person with none, a handle is verified, and shown to you, only when something independent and public ties it to them. You never see an address, a profile that was not confirmed, or what a provider said. Do not ask for them, and do not look for anybody’s personal accounts or addresses yourself: nothing personal belongs in a finding, a gap or your reply. Returns everybody, each with `handle` when they have a verified one, `email` (how the search for an address to look up by ended: `candidate`, `none`, `error`, `unavailable` or `not_asked`) and `outcome`: `verified` (a new handle, confirmed), `confirmed_existing` (the lookup suggested the handle they already had), `kept_existing` (their handle stands, and the lookup added nothing), `no_match`, `ambiguous`, `candidate_unconfirmed`, `awaiting_corroboration`, `lookup_error`, `no_linkedin` or `not_looked_up`. A person with a `handle` can be searched with `search_x_posts`. A person without one is a gap to state by name, never a sign that they do not post. A lookup costs money, so nobody is paid for twice: a provider that has answered for a person is not asked about them again, and a lookup that settled stands for a month, across refreshes too. `next` says what happens to each person: `none`, `lookup` (this call or the next one makes it, by itself: a lookup an earlier run left unfinished is taken up again), or `retry_by_name` (it did not finish in this run). Give that person’s key in `retry` to resume it, when their posts matter to this account. `status` is `done`, `nothing_to_do`, `unavailable` (this server cannot make the lookup, and nobody was looked up) or `in_progress`.',
+    inputSchema: z.object({
+      domain: domainInput,
+      retry: z.array(z.string().min(1).max(120)).max(8).optional().describe('Keys of published people whose lookup did not finish in this run (`next: "retry_by_name"`), to resume them. Leave out to look up only people who have not been looked up.'),
     }),
   },
   search_x_posts: {

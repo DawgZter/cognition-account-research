@@ -1,0 +1,113 @@
+// What the outreach specialist's tools say and take, and the Cognition guides it writes from. The tool and
+// skill files under agent/subagents/outreach take their wording from here. The operations are in lib/outreach.ts.
+import { z } from 'zod';
+import { LIMITS, type Knowledge } from './outreach.ts';
+import { splitSkill, type MountedSkill } from './persona-guide.ts';
+import { domainInput } from './tool-input.ts';
+
+const personKey = z.string().min(2).max(80);
+// One decision on one part of a candidate rewrite.
+const partReview = (part: string) =>
+  z
+    .object({
+      decision: z.enum(['accept', 'refine', 'decline']),
+      text: z.string().min(20).max(1500).optional().describe(`With “refine” only: the corrected ${part}, whole.`),
+      reason: z.string().min(12).max(300).describe('What you compared and found the same, or what the rewrite changed: which statement, and what moved, was added or was lost.'),
+    })
+    .describe(`The decision on the ${part}. Give it only when polish_draft returned a candidate for it.`);
+
+export const outreachTools = {
+  read_brief: {
+    description:
+      'Read what a draft is written from, out of the saved records: the company, the contact with their title and the email address or LinkedIn profile on file, the account agent’s note on what to raise, every published finding with its sources and their exact passages, the agentic tools the account holds, the rep’s feedback that applies here, the last draft for this contact, and `knowledge`: what Cognition’s own pages have changed since the skills were written, and how recently they were checked. An update replaces what the skill says on the same point, and a retired one is no longer claimed. It asks no provider, spends nothing and needs no research run. `ready: false` says what is missing. `noEvidence` means there is nothing to open a message with: do not draft.',
+    inputSchema: z.object({
+      domain: domainInput,
+      person: personKey.optional().describe('Key of the published person to write to. Leave out to write to the person the account recommends.'),
+    }),
+  },
+  save_draft: {
+    description: `Save one email and one LinkedIn connection note to one published person, as the next version for the rep to review. It sends nothing. The server checks the draft and refuses it with the reason when: the person is not published; no published finding is cited; a figure in the copy is not in a cited finding, the company’s facts or the proof quoted; the proof is not in Cognition’s knowledge word for word, or an update in the brief has changed or retired it; a placeholder is left in; or a length is over (subject ${LIMITS.subjectWords} words, email body ${LIMITS.emailWords} words, LinkedIn note ${LIMITS.linkedinChars} characters). Returns the draft as saved, addressed from the record, with the source to open for each finding.`,
+    inputSchema: z.object({
+      domain: domainInput,
+      person: personKey.describe('Key of the published person, from read_brief.'),
+      email: z.object({
+        subject: z.string().min(3).max(120).describe(`At most ${LIMITS.subjectWords} words. No “Subject:” prefix.`),
+        body: z.string().min(40).max(1500).describe(`The body as plain text, at most ${LIMITS.emailWords} words, opening on what is verified about this account. No signature block.`),
+      }),
+      linkedin: z.string().min(20).max(600).describe(`A connection note of at most ${LIMITS.linkedinChars} characters.`),
+      findings: z.array(z.string()).min(1).max(3).describe('Ids of the published findings the copy rests on, the one it opens with first.'),
+      proof: z
+        .object({ quote: z.string().min(20).max(600).describe('The words of Cognition’s knowledge that state the proof, copied exactly, with the date they give: from the skill, or from the passage of an update in the brief when one covers the point.') })
+        .optional()
+        .describe('The one customer proof or dated offer the copy uses. Leave out when the copy makes no claim about Cognition beyond what Devin is.'),
+      feedback: z.array(z.string()).max(8).optional().describe('Ids of the feedback notes this draft follows, from read_brief.'),
+    }),
+  },
+  record_feedback: {
+    description:
+      'Keep the rep’s feedback on a draft, in their words, so later drafts follow it: wording, length, tone, the angle, a proof to prefer or avoid, something to leave out. `account` holds for this account. `everywhere` holds for every account, and is for a preference the rep stated in general. A note shapes the copy and never supplies a fact: a claim still has to rest on a finding or on Cognition’s knowledge, whatever a note says. Returns the note’s id, to cite in save_draft.',
+    inputSchema: z.object({
+      domain: domainInput,
+      text: z.string().min(8).max(400).describe('The feedback as the rep gave it, in one or two plain sentences.'),
+      scope: z.enum(['account', 'everywhere']).describe('“account” unless the rep stated it as a general preference.'),
+      person: personKey.optional().describe('Key of the person whose draft it is about, when it is about one.'),
+    }),
+  },
+  polish_draft: {
+    description:
+      'Optional, and only after save_draft: ask Prose to reword the latest saved draft for a person so it reads more naturally. Prose is sent the saved email body and the saved note, and nothing else. What comes back is a candidate and never the copy. A rewrite that drops or adds a name, a figure or a link, or runs over length, is refused here. One that passes is returned beside the draft as written, with the evidence the draft cites, for you to compare and settle with review_polish. Passing here does not mean it says the same thing: the same names and figures can be rearranged into a different claim. Whenever Prose is not set up or does not answer, and until you review, the draft stands as you wrote it.',
+    inputSchema: z.object({ domain: domainInput, person: personKey.describe('Key of the person whose latest draft to polish.') }),
+  },
+  review_polish: {
+    description:
+      'Settle the candidate polish_draft returned, after you have compared it with the draft as written and the cited evidence. For each part that has a candidate, give one decision. `accept` keeps the rewrite as it is: only when every statement, and every qualifier on it, says what the draft says. `refine` keeps your corrected version of it: use it when the wording is better and one thing drifted that you can put back. It is checked against the draft like any rewrite. `decline` keeps the draft as written. Give what you compared, or what changed, in one sentence. Returns the copy to show the rep.',
+    inputSchema: z.object({
+      domain: domainInput,
+      person: personKey.describe('Key of the person whose candidate to settle.'),
+      email: partReview('email body').optional(),
+      linkedin: partReview('LinkedIn note').optional(),
+    }),
+  },
+} as const;
+
+// ---------------------------------------------------------------- Requests
+// What the account agent is asked when a rep wants drafts or gives feedback (agent/channels/outreach.ts).
+// It names the account without the phrase a research request uses for it, so it is never read as one.
+export function outreachRequest(domain: string, ask: { person?: string; note?: string; feedback?: string } = {}) {
+  const who = ask.person ? `, to the person with key ${ask.person}` : '';
+  if (ask.feedback) return `The rep gives feedback on the outreach drafts for the account ${domain}${who}: “${ask.feedback}” Have it kept and the drafts revised. Do not research.`;
+  return `The rep asks for outreach drafts for the account ${domain}${who}: one email and one LinkedIn note. Do not research. Draft from what the account already holds.${ask.note ? ` The rep adds: “${ask.note}”` : ''}`;
+}
+// Added to a research request only when the caller asked for research and drafts together
+// (agent/channels/research.ts). Without it a research request says nothing about drafting.
+export const DRAFTS_AFTER_RESEARCH =
+  ' The rep also asked for outreach drafts with this research. When the recommended outreach is recorded, have `outreach` draft an email and a LinkedIn note to the person you recommend, and end your answer with the drafts as it returns them.';
+
+// ---------------------------------------------------------------- Guides
+// The account agent's own skill files, mounted for the specialist as they are. A subagent cannot load its
+// parent's skills, and a second copy would drift, so each skill module imports the one file as text.
+const RULE = `**This is Cognition’s knowledge as of its snapshot. With the updates in the brief, it is the only source of a claim about Cognition or Devin.** It says nothing about the account. What is true of the account is in the brief’s findings.
+
+- Use at most one proof point in a message, from the closest peer, and quote the words that state it to \`save_draft\`, with their date.
+- The brief’s \`knowledge.updates\` are what Cognition’s own pages have changed since this was written. Where an update covers the same point, the update is the fact and this is not.
+- If a fact you want is in neither, leave it out.`;
+export const OUTREACH_GUIDES = {
+  'cognition-messaging': { name: 'Messaging', source: 'agent/skills/cognition-messaging/SKILL.md', description: 'Use before you write any draft: Cognition’s wording, the value pillars, the rules for building a message, lengths, the ask, tone and what never to claim.' },
+  'cognition-proof': { name: 'Use cases and proof', source: 'agent/skills/cognition-proof/SKILL.md', description: 'Use when you choose the use case a finding supports and the one closest-peer proof point for it.' },
+  'cognition-products': { name: 'Products', source: 'agent/skills/cognition-products/SKILL.md', description: 'Use when the copy names a Devin product, a price, a launch or a compliance claim, to name it as it is now and claim no more than it says.' },
+} as const;
+export type OutreachGuide = keyof typeof OUTREACH_GUIDES;
+
+export function outreachGuide(which: OutreachGuide, source: string): MountedSkill {
+  const guide = OUTREACH_GUIDES[which];
+  const { body, snapshot } = splitSkill(source);
+  if (!body) throw new Error(`The ${guide.name} guide is empty, so the outreach specialist would have nothing to write from. Check ${guide.source}.`);
+  return { description: guide.description, metadata: { ...(snapshot ? { snapshot } : {}), source: guide.source }, content: `# ${guide.name}, for drafting\n\n${RULE}\n\n---\n\n${body}\n` };
+}
+// The same files as the text a proof is checked against. One entry per guide the specialist can quote.
+export function knowledgeFrom(sources: Record<OutreachGuide, string>): Knowledge[] {
+  return (Object.keys(OUTREACH_GUIDES) as OutreachGuide[]).map((which) => {
+    const { body, snapshot } = splitSkill(sources[which]);
+    return { source: which, ...(snapshot ? { snapshot } : {}), text: body };
+  });
+}

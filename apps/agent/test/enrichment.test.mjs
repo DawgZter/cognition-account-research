@@ -237,11 +237,15 @@ test('both agents have the enrichment tools, each paid field is named by the cal
   const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
   const callers = sources(agentDir).filter((file) => readFileSync(file, 'utf8').includes('startDurablePhotoPass')).map((file) => file.slice(agentDir.length)).sort();
   assert.deepEqual(callers, ['subagents/buying_group/tools/enrich_roster_photos.ts', 'tools/enrich_roster_photos.ts', 'tools/scripted_account_pass.ts']);
-  // No hook and no schedule exists to start one either, for the account agent or the specialist.
-  for (const path of ['hooks', 'schedules', 'subagents/buying_group/hooks', 'subagents/buying_group/schedules']) assert.equal(existsSync(join(agentDir, path)), false, path);
+  // No hook exists to start one either, for the account agent or the specialist. The one schedule is the
+  // daily knowledge check, which reads Cognition's own pages and names no account (test/knowledge.test.mjs
+  // holds what it can reach). Nothing it starts can call the code that launches a pass: the callers above
+  // are the whole list.
+  for (const path of ['hooks', 'subagents/buying_group/hooks', 'subagents/buying_group/schedules']) assert.equal(existsSync(join(agentDir, path)), false, path);
+  assert.deepEqual(readdirSync(join(agentDir, 'schedules')).filter((name) => !name.startsWith('.')), ['cognition-knowledge.md']);
 });
 
-test('the Cognition knowledge is in place for both agents, and nothing that would refresh it is switched on', () => {
+test('the Cognition knowledge is in place for both agents, as the baseline the daily check adds to and never edits', () => {
   const skills = readdirSync(join(agentDir, 'skills')).filter((name) => name.startsWith('cognition-')).sort();
   assert.deepEqual(skills, ['cognition-company', 'cognition-competition', 'cognition-icp-personas', 'cognition-knowledge-maintenance', 'cognition-messaging', 'cognition-products', 'cognition-proof', 'cognition-sources']);
   for (const name of skills) {
@@ -261,7 +265,12 @@ test('the Cognition knowledge is in place for both agents, and nothing that woul
   assert.deepEqual(groupSkills, ['cognition-buying-center', 'cognition-icp-personas.ts']);
   assert.match(context, /`cognition-icp-personas`, the same file, mounted for it unchanged/);
 
-  // Keeping the knowledge current is a procedure for people. No script, schedule or store was installed for it.
-  assert.match(readFileSync(join(agentDir, 'skills', 'cognition-knowledge-maintenance', 'SKILL.md'), 'utf8'), /proposed and not installed/);
-  for (const path of ['../scripts/refresh-cognition-knowledge.mjs', '../agent/schedules', '../agent/lib/claims.json', '../lib/claims.json']) assert.equal(existsSync(fileURLToPath(new URL(path, import.meta.url))), false, path);
+  // Keeping the knowledge current is installed as a daily check that publishes updates beside these files
+  // (test/knowledge.test.mjs). The skill describes that, and none of what was once only proposed: no
+  // script, no claims registry, and nothing that rewrites a skill.
+  const maintenance = readFileSync(join(agentDir, 'skills', 'cognition-knowledge-maintenance', 'SKILL.md'), 'utf8');
+  assert.doesNotMatch(maintenance, /proposed and not installed|refresh-cognition-knowledge|claims\.json|eve-dropin/);
+  assert.match(maintenance, /\*\*`cognition_knowledge` is the one way to read the current state\.\*\*/);
+  assert.match(maintenance, /No agent can edit them/);
+  for (const path of ['../scripts/refresh-cognition-knowledge.mjs', '../agent/lib/claims.json', '../lib/claims.json']) assert.equal(existsSync(fileURLToPath(new URL(path, import.meta.url))), false, path);
 });

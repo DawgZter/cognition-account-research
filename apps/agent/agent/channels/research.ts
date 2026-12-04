@@ -12,6 +12,7 @@ import { failure, reply } from 'eve/events';
 import { deeplineStatus, deployed, playStatus } from '../../lib/deepline.ts';
 import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
+import { DRAFTS_AFTER_RESEARCH } from '../../lib/outreach-tools.ts';
 import { peopleLimit } from '../../lib/people.ts';
 import { admitRun, contactAllowance, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
 import { githubAllowance, githubStatus, sourceAllowance } from '../../lib/signals.ts';
@@ -114,7 +115,7 @@ export default defineChannel<SessionState, { state: SessionState }>({
     POST('/eve/v1/research', async (request, { from }) => {
       const caller = await authenticate(request);
       if (caller instanceof Response) return caller;
-      const body = (await request.json().catch(() => null)) as { domain?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { domain?: unknown; outreach?: unknown } | null;
       const result = normalizeDomain(body?.domain);
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
       const domain = result.domain;
@@ -130,7 +131,10 @@ export default defineChannel<SessionState, { state: SessionState }>({
       const choice = modelChoice();
       const { admitted, run } = await admitRun(domain, (kind) => newRun(kind, choice.mode, choice.label), STALE_MS);
       if (!admitted) return json({ ok: true, domain, started: false, sessionId: run.sessionId });
-      const message = requestFor(domain, run.kind);
+      // Drafts are no part of research. They follow it only when this request says the rep asked for both,
+      // which the account page never does. The scripted pass has no model to draft with.
+      const drafts = body?.outreach === true && choice.mode === 'agent';
+      const message = requestFor(domain, run.kind) + (drafts ? DRAFTS_AFTER_RESEARCH : '');
       try {
         // The run's id makes a retried request the same message, never a second turn.
         // The address is the account on this release, so the run happens on the code and settings that admitted it.
@@ -139,7 +143,7 @@ export default defineChannel<SessionState, { state: SessionState }>({
           if (account.run.id !== run.id) return false;
           account.run.sessionId = delivery.sessionId;
         });
-        return json({ ok: true, domain, started: true, sessionId: delivery.sessionId, mode: choice.mode, model: choice.label }, 202);
+        return json({ ok: true, domain, started: true, sessionId: delivery.sessionId, mode: choice.mode, model: choice.label, ...(body?.outreach === true ? { outreach: drafts } : {}) }, 202);
       } catch (error) {
         const detail = 'The agent session could not start: ' + String((error as Error)?.message ?? error).slice(0, 300);
         await settleRun(domain, 'failed', { error: detail, runId: run.id });

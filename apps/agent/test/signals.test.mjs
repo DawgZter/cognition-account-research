@@ -491,8 +491,10 @@ test('Cognition’s guides are mounted for the specialist from the one copy, as 
 test('the signals specialist runs beside the buying group, its scouts only read, and nobody drafts', () => {
   const entries = (...path) => readdirSync(join(agentDir, ...path)).filter((name) => !name.startsWith('.')).sort();
   const text = (...path) => readFileSync(join(agentDir, ...path), 'utf8');
-  // Two specialists under the account agent, and one kind of scout under signals. No drafting agent.
-  assert.deepEqual(entries('subagents'), ['buying_group', 'signals']);
+  // Two research specialists under the account agent, and one kind of scout under signals. The third,
+  // outreach, drafts only when a rep asks and is no part of research (test/outreach.test.mjs). The fourth,
+  // knowledge, runs the daily check of Cognition's own pages and touches no account (test/knowledge.test.mjs).
+  assert.deepEqual(entries('subagents'), ['buying_group', 'knowledge', 'outreach', 'signals']);
   assert.deepEqual(entries('subagents', 'signals', 'subagents'), ['scout']);
   for (const name of entries('tools')) assert.doesNotMatch(name, /draft|email|linkedin|message/i, name);
 

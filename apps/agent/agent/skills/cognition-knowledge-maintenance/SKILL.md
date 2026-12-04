@@ -1,51 +1,58 @@
 ---
-description: "Use when refreshing or correcting Cognition knowledge, judging which sources count, handling a user correction about Cognition, or revisiting drafts after a positioning change."
+description: "Use when asked how the Cognition knowledge is kept current or how fresh it is, when judging which sources count, when handling a user correction about Cognition, or when a positioning change touches earlier drafts."
 deferred: true
 metadata:
-  snapshot: "2026-12-08"
-  source-file: "keeping-current.md"
+  snapshot: "2026-12-09"
 ---
-<!-- Snapshot 2026-12-08. Source of truth: cognition-knowledge/keeping-current.md. See sources.md for every URL. -->
 
 # Keeping the Cognition knowledge current
 
-## 0. Status in this agent: a procedure for people, with nothing switched on
+## 1. What is installed
 
-Read this before the rest. Sections 3 to 7 describe a refresh process that is **proposed and not installed**. In this agent:
+The knowledge has two layers.
 
-- **No schedule, script, CI job, claims registry or feedback store exists.** `scripts/refresh-cognition-knowledge.mjs`, `claims.json`, the `eve-dropin/` files and `reports/` are named below as a design. None of them is in this repository. Do not try to run, create or schedule any of them.
-- **The knowledge is the files in `agent/skills/cognition-*` and `agent/instructions/cognition.md`.** They change only when a person edits them and deploys. You cannot edit them, and you do not write to any memory or store. The `cognition-knowledge/*.md` paths in the comments at the top of each skill are the archive the skills were made from. It is not in this repository.
-- **No second copy exists.** The buying-group specialist reads `cognition-icp-personas` from the same file: `agent/subagents/buying_group/skills/cognition-icp-personas.ts` imports its text at build time. Edit the personas skill once and both agents have the change. The specialist's `cognition-buying-center` skill is its search method and holds no persona details.
-- **A correction lasts for the session.** When a user corrects a Cognition fact, restate it and follow it for the rest of the conversation, and tell the user that it will not be remembered afterwards unless someone updates the knowledge files. Nothing is logged.
-- **When you are asked to refresh or check the knowledge,** use this skill to say which sources count and what would need to change, and report that to the user. If you have a tool that can read a public page, you may check a Tier 1 source and report what differs, with its URL and date. You do not apply the change.
+- **The baseline** is the `cognition-*` skills and `instructions/cognition.md`. Each skill carries a `snapshot` date. They change only when a person edits them and deploys. No agent can edit them.
+- **The updates** are what Cognition’s own pages have changed since that snapshot. A schedule starts a check once a day. The check is a task of its own, done by the `knowledge` specialist, which publishes each change it can support as a dated update with its source.
 
-## 1. Why a weekly refresh is required
-Cognition ships constantly. In the 30 days before this snapshot it launched:
-- Devin Bots
-- Devin Apps
-- Review 2.0
-- a new Teams plan
-- SWE-2 Flash and SWE-2.1
-- GPU VMs and an indie game program
-- Red Teaming
-- Security Bot
-- AWS Transform and Databricks integrations
-- a McKinsey alliance
-- a $78B round
+**`cognition_knowledge` is the one way to read the current state.** It returns the baseline’s date, every update with its source, quoted passage and date, the skill each update replaces on that point, and when Cognition’s own pages were last checked. An update replaces what a skill says on the same point. The call reads a saved record and spends nothing.
 
-It also changed headline metrics: run-rate went from $1B to over $1.4B. The docs release notes post several times a week. Competitors rebrand too: Cursor became Grok Build on 2026-11-30.
+Nothing else exists. There is no script, no CI job, no claims registry and no store of user corrections.
 
-**Facts and how long they stay fresh:**
+## 2. What the daily check does
 
-| Fact type | Freshness half-life | Check cadence |
-|---|---|---|
-| Launches, product names, pricing | days | weekly (automated diff) + on demand |
-| Run-rate, valuation, headcount, customer count | ~1 quarter | weekly diff; update on each funding/milestone post |
-| Customer stories / metrics | 6–12 months | monthly; new stories appear in the devin.ai sitemap under /customers/ |
-| Leadership / org | months | monthly (LinkedIn/X/press) |
-| Competitor facts | weeks | bi-weekly; always re-verify before using in a draft |
+It runs at 07:00 Sydney time every day, before the working day there. You do not start it during account research.
 
-## 2. Which sources count (source hierarchy)
+1. It reads six pages and compares each with its last reading: the docs release notes, devin.ai/blog, cognition.ai/blog, the devin.ai home page, devin.ai/pricing and devin.ai/customers.
+2. When none of them differs, it records that and stops. Nothing is read further and nothing is published.
+3. When a page differs, the specialist reads the lines that were added and removed, follows a link to the post or story behind a headline, and publishes each real change to a **product**, to the **positioning** or to a **use case**.
+
+How a check ended is recorded under its own name, and `cognition_knowledge` reports it the same way:
+
+- **unchanged**: every page was read and none differed.
+- **published** or **nothing supported**: pages differed, and updates were or were not published from them.
+- **incomplete**: some pages could not be read. `cognition_knowledge` names them under `unread`.
+- **failed**: no page could be read. It appears as `failedAttempt`, beside the last check that did read the pages and never in its place.
+
+A failed or incomplete check is never a day without change, so do not describe it as one. Once a check has read every page on a Sydney day, a later trigger that day reads nothing and is recorded on that check. A failed or incomplete check does not count, so the next trigger tries again.
+
+Four things hold whatever the specialist writes:
+
+- **First party only.** A page is read and cited only on cognition.com, cognition.ai, devin.ai and their subdomains. The check never searches the web.
+- **Quoted, then published.** An update is saved only with a passage the server read on the page it cites. A paraphrase publishes nothing.
+- **A failure loses nothing.** A page that cannot be read keeps its last reading, and a check that stops part-way is compared again the next day. No update is removed by a failed check.
+- **Removal is not retirement.** A customer story or a price that leaves a page, with no statement about it, is not published. It is recorded for a person to look at. Until then the skills still list it.
+
+## 3. What the check does not cover
+
+Say so when it matters:
+
+- Company facts: funding, run-rate, headcount, leadership, offices, partners. These change only when a person edits `cognition-company`.
+- Competitors. `cognition-competition` is a snapshot. Re-verify a competitor fact before you use it in a draft.
+- The ICP and persona guide.
+- Anything said only on X, in the press, on a customer’s own site or on an earnings call. See section 4.
+
+## 4. Which sources count (source hierarchy)
+
 1. **Tier 1, authoritative for Cognition facts:**
    - cognition.com/blog (cognition.ai redirects there)
    - devin.ai/blog, devin.ai product pages, devin.ai/pricing, devin.ai/customers/*
@@ -64,71 +71,51 @@ It also changed headline metrics: run-rate went from $1B to over $1.4B. The docs
    - Social anecdotes
    - Analyst summaries seen second-hand
 
-Use Tier 4 for leads only, never as a claim in a draft.
+The daily check reads the web pages of Tier 1 and nothing below it. Tiers 2 to 4 reach the knowledge only when a person adds them to a skill. Use Tier 4 for leads only, never as a claim in a draft.
 
 **Which use cases count:** only those with Tier 1–2 evidence of a named customer or an official Cognition use-case page. Cognition's internal examples (Android Bot, Jenny Xu's studio) count as "Cognition-reported", never as customer proof.
 
-## 3. The refresh loop (weekly, Mondays 08:00 America/Los_Angeles)
-1. **Detect.** Run `scripts/refresh-cognition-knowledge.mjs`. With no deps (Node ≥18), it:
-   - snapshots the cognition.com and devin.ai sitemaps plus blog index pages (the sitemaps lag new posts);
-   - snapshots the docs.devin.ai release notes (markdown) and the pricing page fingerprint;
-   - snapshots the Ashby jobs;
-   - diffs against the last snapshot and writes `reports/cognition-changes-<date>.md`.
-   - It never edits knowledge files.
-2. **Read and extract.** For each new or updated Tier 1 URL, an agent or human reads the page and extracts only facts with dates. Use `prompts/refresh-extract.md` below.
-3. **Supplement.** Check what the diff can't see:
-   - X search for the last 7 days: `from:cognition OR from:devinai OR from:walden_yan OR from:ScottWu46`
-   - One Exa query, "Cognition Devin news past 7 days"
-   - One competitor sweep: GitHub Copilot, Grok Build, Claude Code, Codex, Factory, Kiro/AWS, Google Antigravity
-4. **Update.** Edit the affected knowledge files:
-   - Add the fact, date and URL. Add the URL to sources.md.
-   - Mark superseded facts `~~old~~ (superseded <date>)` for one cycle, then delete them.
-   - Bump `snapshot:` in the frontmatter.
-   - Update the "Company in one breath" and "Product surfaces" lines in `instructions/cognition.md` if a headline fact changed.
-5. **Review gate.** A human approves the diff before merge. Never auto-merge prompt changes, because a wrong fact here propagates into every draft.
-6. **Revisit affected outputs** (see §4).
+**How long a fact stays fresh:**
 
-## 4. When a positioning claim changes: revisiting earlier drafts
-- Keep a small **claims registry** (`claims.json`; suggested location `apps/agent/agent/lib/`) mapping claim IDs to text and source. Example:
-  - `pricing.teams` → "$80/mo flat up to 100 members", devin.ai/pricing, 2026-12-08
-  - `metric.runrate` → ">$1.4B", 2026-12-03
-- Have Eve tag every research brief and draft with the claim IDs it used (one line at the bottom, e.g. `claims: pricing.teams, proof.wayfair`).
-- When a refresh changes or retires a claim ID, list every unsent draft and open recommendation that cites it. Notify the owner in Slack: "Claim X changed on <date>; these N drafts use it." Re-draft only on request.
-- Classes of change that **must** trigger a revisit:
-  - Price or plan changes
-  - Product renames or retirements
-  - Compliance status (e.g. Devin Cloud FedRAMP moving from In Process to Authorized)
-  - A customer story removed from devin.ai/customers (treat as withdrawn consent)
-  - A competitor acquisition or rebrand
+| Fact type | Freshness half-life | How it is kept current |
+|---|---|---|
+| Launches, product names, pricing | days | the daily check |
+| Customer stories / metrics | 6–12 months | the daily check, for a new story; a person, for a story that was withdrawn |
+| Run-rate, valuation, headcount, customer count | ~1 quarter | a person, on each funding or milestone post |
+| Leadership / org | months | a person |
+| Competitor facts | weeks | a person; always re-verify before using in a draft |
 
-## 5. Learning from user feedback (ties into the take-home's feedback loop)
-- When a user corrects a Cognition fact, Eve restates it and uses it for the rest of the session. In the proposed design it would also log `{date, user, claim, correction, source?}` to a feedback store. No such store is installed (see section 0), so today the correction ends with the session.
-- The weekly refresh reviews the feedback log first. Corrections with a Tier 1–2 source are applied; the rest stay "user-asserted" until verified.
-- Positioning preferences (e.g. "don't lead with benchmarks for banks") go into messaging.md under a "Team preferences" heading, with date and owner.
+## 5. When you are asked how fresh the knowledge is
 
-## 6. Prompt for the extraction step (`prompts/refresh-extract.md`)
-```
-You are updating Eve's Cognition knowledge base. Input: one change report and the current knowledge files.
-For each new or updated URL in the report:
-1. Fetch it. Extract ONLY facts that are explicitly stated: launches (name, date, what it does, who it's for, plan availability),
-   prices, metrics (with scope), customer names + metrics, executive hires, partnerships, compliance status.
-2. For each fact output: {file, section, fact, date_published, url, supersedes?: "<old text>"}.
-3. Do not infer numbers, do not merge facts across pages, do not paraphrase quotes. Mark anything ambiguous "UNVERIFIED".
-4. List claims in the current files that this page contradicts.
-5. Output a proposed markdown patch per file + a 5-line summary for the human reviewer.
-Never edit competitor facts from Cognition's own pages without labeling them "Cognition-reported".
-```
+Call `cognition_knowledge` and report what it says: the snapshot date of the baseline, when Cognition’s own pages were last checked, and the updates published since. If it answers `stale`, `never_checked` or `unavailable`, say that the knowledge may be out of date. If it carries a `failedAttempt`, say that the latest check failed, and give the date of the last one that read the pages. Do not say a check ran when the answer does not show one.
 
-## 7. Eve wiring (proposed; not installed)
-- `apps/agent/agent/schedules/refresh-cognition-knowledge.md`: a weekly markdown schedule. See `eve-dropin/schedules/refresh-cognition-knowledge.md`. Markdown schedules have no channel, so the run writes its report and you review it.
-  - If Eve has no sandbox or fetch tool, run the script in CI instead: `eve-dropin/ci/refresh-cognition-knowledge.yml` is a GitHub Actions cron that commits the report to a branch.
-  - The workflow is left disabled; enabling it, and any push/PR, is the repo owner's decision.
-- Each knowledge file carries `snapshot:` frontmatter. The system prompt tells Eve to flag staleness when a snapshot is older than 14 days.
+When a person asks you to refresh the knowledge now, delegate to `knowledge` as the daily schedule does, and report its reply. If every page was already read today it will say so and read nothing again: the next check is at 07:00 Sydney time.
 
-## 8. Known staleness risks as of 2026-12-08
+## 6. When a user corrects a Cognition fact
+
+Restate the correction and follow it for the rest of the conversation. Tell the user that it is not stored: nothing logs a correction, and a new conversation starts from the skills and the published updates. A correction becomes lasting in one of two ways. If one of Cognition’s own pages states it, the daily check publishes it. Otherwise a person edits the skill.
+
+A positioning preference, such as "don't lead with benchmarks for banks", is the same: it holds for the conversation, and a person adds it to `cognition-messaging` to keep it.
+
+## 7. When a positioning claim changes: earlier drafts
+
+Nothing tracks which draft used which claim, so an earlier draft is not revisited when an update is published. When a rep asks you to look at an earlier draft again, call `cognition_knowledge` first and check every Cognition fact in the draft against the updates. These kinds of change always warrant a second look:
+
+- Price or plan changes
+- Product renames or retirements
+- Compliance status (e.g. Devin Cloud FedRAMP moving from In Process to Authorized)
+- A customer story removed from devin.ai/customers (treat as withdrawn consent)
+- A competitor acquisition or rebrand
+
+## 8. Moving the baseline forward
+
+This is a person’s work, and you cannot do it. They rewrite the skills from Cognition’s pages, set each skill’s `snapshot` to the new date, set the same date as the baseline in `lib/knowledge.ts`, and deploy. Updates confirmed before the new date then stop being returned, because the skills say them.
+
+## 9. Known staleness risks as of 2026-12-08
+
 - The Bots, Red Teaming and GPU launches are days or weeks old; expect pricing/plan details and customer stories to change fast.
 - The SWE-2.1 "free for a period" end date is unknown.
-- Devin Cloud FedRAMP High status could flip to Authorized at any time; check the FedRAMP Marketplace.
-- The Red Teaming free-test offer ends January 2027. Remove it from messaging.md after that.
+- Devin Cloud FedRAMP High status could flip to Authorized at any time; check the FedRAMP Marketplace. The daily check does not read it.
+- The Red Teaming free-test offer ends January 2027. Do not use it in a message after that.
 - Jules shuts down 2026-12-31. Amazon Q Developer support ends 2027-04-30.
 - Headcount estimates conflict: ~500 (CEO, 2026-11-24) vs ~640 (Tracxn, an estimate).
