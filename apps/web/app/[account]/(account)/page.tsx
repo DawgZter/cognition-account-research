@@ -36,13 +36,12 @@ const TOOL_PREVIEW = 8;
 const GROUP_PREVIEW = 8;
 
 export default async function Overview({ params, searchParams }: { params: AccountParams; searchParams: Search }) {
-  const { account, buyingGroup, confirmedTools, intentKeys, overviewTools, to, unsupported } = await accountFor(params);
+  const { account, buyingGroup, intentKeys, overviewTools, to, unsupported } = await accountFor(params);
   const state = await readSheet(searchParams);
   const { top } = sheetStack(state);
   // The row behind the open sheet stays marked. While any sheet is open, other rows replace it instead of stacking history.
   const mark = (layer: 'signal' | 'person' | 'post') => (top === layer ? state[layer] : top ? ' ' : undefined);
   const signalList = intentKeys(),
-    tools = confirmedTools(),
     shownTools = overviewTools();
   // Every account's overview has the same blocks in the same order. A section nothing is collected for keeps
   // its block and says so there in a line. It shows no count, because nothing was counted: a zero would read
@@ -63,7 +62,7 @@ export default async function Overview({ params, searchParams }: { params: Accou
               <NoSignals />
             )}
           </Panel>
-          <Panel title="Agentic tools" kind="tools" n={counted('tools', tools.length)} action={<More href={to('tools')}>All tools</More>}>
+          <Panel title="Agentic tools" kind="tools" n={counted('tools', shownTools.length)} action={<More href={to('tools')}>All tools</More>}>
             {shownTools.length ? (
               <ToolTiles>
                 {shownTools.slice(0, TOOL_PREVIEW).map(([k]) => (

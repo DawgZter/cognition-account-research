@@ -155,6 +155,7 @@ test('a tool is drawn with its product’s logo, and with its letter when the pr
   // The name a source gives a tool is read as a product.
   assert.deepEqual(domains(['Devin', 'Claude Code', 'Factory Droid', 'CodeRabbit', 'Greptile', 'OpenRouter']), ['devin.ai', 'claude.com', 'factory.com', 'coderabbit.ai', 'greptile.com', 'openrouter.ai']);
   assert.deepEqual(domains(['OpenAI Codex Cloud', 'GitHub Copilot cloud agent', 'AWS Kiro', 'Amp Orbs', 'Cursor Bugbot', 'Grok Build']), ['openai.com', 'github.com', 'kiro.dev', 'ampcode.com', 'cursor.com', 'grok.com']);
+  assert.deepEqual(domains(['Microsoft 365 Copilot', 'Copilot Studio', 'GitHub Copilot']), ['microsoft.com', 'microsoft.com', 'github.com']);
   // The product named first wins. A company stands in only where the name is no product.
   assert.deepEqual(domains(['Cursor with Claude models', 'Amazon Q Developer', 'GitLab Duo']), ['cursor.com', 'amazon.com', 'gitlab.com']);
   // A product whose name is an ordinary word counts only as the first word, and never inside another word.

@@ -670,7 +670,7 @@ export function ToolTile({ k, selected, keep, jump }: Ctx & { k: string; selecte
             {t.name}
           </Link>
         ) : (
-          <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={on ? 'true' : undefined}>
+          <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={on ? 'true' : undefined} aria-label={place ? t.name + ' · ' + place : undefined}>
             {t.name}
           </Stay>
         )}

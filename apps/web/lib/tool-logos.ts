@@ -20,6 +20,7 @@ const PRODUCTS: Entry[] = [
   ['windsurf.com', 'windsurf|codeium'],
   ['claude.com', 'claude'],
   ['openai.com', 'codex|chatgpt'],
+  ['microsoft.com', 'microsoft copilot|microsoft 365 copilot|m365 copilot|copilot studio'],
   ['github.com', 'copilot|dependabot'],
   ['cursor.com', 'cursor', 'lead'],
   ['cursor.com', 'bugbot'],
