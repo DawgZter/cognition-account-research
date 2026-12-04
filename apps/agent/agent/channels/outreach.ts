@@ -6,12 +6,19 @@
 // It takes the same callers as the research routes, this project's own server code or the machine itself
 // on a local dev server, because the turn runs a model.
 //
+// Each request is recorded before its turn starts, with which of the two it is, and closed when the turn
+// ends (openRequest and closeRequests in lib/outreach.ts). Which it is comes from the field the caller
+// used: `feedback` is feedback, and `note` asks something of this one draft. No model decides that, and
+// a note is never kept as feedback. The record is also how a caller tells a turn that ended without a
+// new version from one still at work.
+//
 // Research and drafts in one request is the research route's `outreach: true` (agent/channels/research.ts).
 import { defineChannel, GET, POST } from 'eve/channels';
 import { localDev, routeAuth, vercelOidc } from 'eve/channels/auth';
-import { normalizeDomain, sessionAddress } from '../../lib/domain.ts';
+import { failure, reply } from 'eve/events';
+import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
-import { outreachReadback } from '../../lib/outreach.ts';
+import { closeRequests, openRequest, outreachReadback } from '../../lib/outreach.ts';
 import { outreachRequest } from '../../lib/outreach-tools.ts';
 import { proseStatus } from '../../lib/prose.ts';
 import { readAccount } from '../../lib/store.ts';
@@ -20,9 +27,34 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 const authenticate = (request: Request) => routeAuth(request, [vercelOidc(), localDev()]);
 const said = (value: unknown, max: number) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
-export default defineChannel({
+// What a session remembers between the message that carries a request and the turn that answers it: the
+// ids of the requests it was sent. A second request can join a turn that is still running, so it is a
+// list, and the turn's end closes every one that is still open.
+type SessionState = { requests: string[] };
+const HELD = 12;
+const accountOf = (ctx: { channel: { continuation?: { token: string } } }) => domainOfAddress(ctx.channel.continuation?.token);
+const askedOf = (ctx: { channel: { state?: Partial<SessionState> } }) => (ctx.channel.state?.requests ?? []).filter((id) => typeof id === 'string' && id);
+// The agent's closing reply. When a turn saved no draft, this is where it says why.
+const replyOf = (view: Parameters<typeof reply>[0], turnId: string) =>
+  reply(view, turnId)
+    .map((part) => (typeof (part as { value?: unknown }).value === 'string' ? (part as { value: string }).value : ''))
+    .join('')
+    .trim()
+    .slice(0, 2000) || undefined;
+
+export default defineChannel<SessionState, { state: SessionState }>({
+  state: { requests: [] },
+  // Hands the session's saved state to the hook below and to the event handlers.
+  context: (state) => ({ state }),
+  // Every outreach message carries the id of the request it is for, and the session keeps it until a
+  // turn ends.
+  deliver(payload, channel) {
+    const held = channel.state.requests ?? [];
+    const asked = (payload.state?.requests ?? []).filter((id) => typeof id === 'string' && id && !held.includes(id));
+    if (asked.length) channel.state.requests = [...held, ...asked].slice(-HELD);
+  },
   routes: [
-    // The drafts and feedback saved for an account. Reads the records and nothing else.
+    // The drafts, the feedback and the requests saved for an account. Reads the records and nothing else.
     GET('/eve/v1/outreach', async (request) => {
       const caller = await authenticate(request);
       if (caller instanceof Response) return caller;
@@ -44,15 +76,42 @@ export default defineChannel({
         return json({ ok: false, domain, error: `No research is saved for ${domain}. Research it first, or post { "domain": "${domain}", "outreach": true } to /eve/v1/research for research and drafts together.` }, 409);
       const person = said(body?.person, 80);
       if (person && !account.people[person]?.publishedAt) return json({ ok: false, domain, error: `“${person}” is not a published person at ${domain}.` }, 400);
+      const note = said(body?.note, 400);
       const feedback = said(body?.feedback, 400);
-      const message = outreachRequest(domain, { person: person || undefined, note: said(body?.note, 400) || undefined, feedback: feedback || undefined });
+      // The field the caller used decides which this is. A note is never feedback, whatever it says.
+      const kind = feedback ? 'feedback' : 'draft';
+      const message = outreachRequest(domain, { person: person || undefined, note: note || undefined, feedback: feedback || undefined });
+      // Recorded before the turn can start, so the first tool call of that turn already finds it.
+      const asked = await openRequest(domain, { kind, person: person || undefined, words: feedback || note || undefined });
       try {
         // One drafting session an account on this release, so feedback reaches the session that drafted.
-        const delivery = await from(sessionAddress(domain)).send(message, { auth: null });
-        return json({ ok: true, domain, kind: feedback ? 'feedback' : 'draft', sessionId: delivery.sessionId, read: '/eve/v1/outreach?domain=' + domain }, 202);
+        const delivery = await from(sessionAddress(domain)).send(message, { auth: null, state: { requests: [asked.id] } });
+        // `request` is what to look for in the readback: it stays `open` until the turn has ended.
+        return json({ ok: true, domain, kind, request: asked.id, sessionId: delivery.sessionId, read: '/eve/v1/outreach?domain=' + domain }, 202);
       } catch (error) {
-        return json({ ok: false, domain, error: 'The agent session could not start: ' + String((error as Error)?.message ?? error).slice(0, 300) }, 502);
+        const detail = 'The agent session could not start: ' + String((error as Error)?.message ?? error).slice(0, 300);
+        await closeRequests(domain, [asked.id], { outcome: 'failed', error: detail });
+        return json({ ok: false, domain, error: detail }, 502);
       }
     }),
   ],
+  events: {
+    // A caller reads how a request ended from the record, so every way a turn can end is written there.
+    // Closing the request is the whole of it: nothing is drafted, kept or retried because a turn ended.
+    async 'turn.settled'(event, ctx) {
+      const domain = accountOf(ctx);
+      const asked = askedOf(ctx);
+      if (!domain || !asked.length) return;
+      const { turnId, outcome } = event.data as { turnId: string; outcome: string };
+      const error = failure(ctx.view, turnId);
+      if (outcome === 'completed') await closeRequests(domain, asked, { outcome: 'completed', reply: replyOf(ctx.view, turnId) });
+      else if (error || outcome === 'failed') await closeRequests(domain, asked, { outcome: 'failed', error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
+      else await closeRequests(domain, asked, { outcome: 'cancelled' });
+    },
+    async 'session.ended'(event, ctx) {
+      const domain = accountOf(ctx);
+      const data = event.data as { outcome?: string; error?: { message?: string; hint?: string } };
+      if (domain && data.outcome === 'failed') await closeRequests(domain, askedOf(ctx), { outcome: 'failed', error: [data.error?.message ?? 'The session failed.', data.error?.hint].filter(Boolean).join(' ') });
+    },
+  },
 });

@@ -14,9 +14,7 @@ An account research agent for Cognition sales reps, and the account pages it fil
 
 <https://cognition-gtm-review.vercel.app> is password-protected. [vercel.ts](vercel.ts) deploys both apps as one Vercel project: `/eve/v1/*` goes to the agent and every other address to the pages. `npm run vercel:config` prints that service graph.
 
-State on 9 December 2026:
-
-- The daily Cognition knowledge check is registered as a Vercel schedule for 07:00 Australia/Sydney. Its first scheduled run had not yet executed.
+- The daily Cognition knowledge check is registered as a Vercel schedule for 07:00 Australia/Sydney.
 - Outreach drafts are a separate request from research. They are saved for the rep to review and nothing sends them.
 
 ## Run it locally

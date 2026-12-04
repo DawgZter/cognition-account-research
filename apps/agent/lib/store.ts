@@ -312,6 +312,8 @@ export type Finding = {
   // on one no source dates to a month or a day, which stand at no time. Absent too on every record saved
   // before this was kept: such a record is read by the same rule from the dates it does hold, under the
   // short default, so it stops leading as a new record would and never because of the day it was read.
+  // A reader takes it as saved, but for one saved as a due day: the end of `date` is kept only while a
+  // passage of the finding still states that day (standsUntil in lib/finding-end.ts).
   currentUntil?: string;
   people: SignalPerson[];
   team?: string;
@@ -375,7 +377,9 @@ export type Signals = {
 // then, never once its finding is recorded as resolved, and never looks for another source to hold it up
 // (presentBasis and standingOutreach in lib/signals.ts). A record saved while every recent source stood
 // for a quarter has a `date` and no `days`, and its `until` is honoured as it was saved. A record saved
-// before any of this was checked has a reason and no basis, and its reason is not shown.
+// before any of this was checked has a reason and no basis, and its reason is not shown. A reason recorded
+// on an `event` is shown only while the passage saved here still states that event (reasonStands in
+// lib/finding-end.ts), so one saved before a date had to be written as one date is withheld on read.
 // Nothing here is a draft: the rep writes the message.
 export type WhyNowBasis = { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string };
 export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; at: string; runId: string };

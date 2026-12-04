@@ -1,7 +1,14 @@
 // Outreach drafts and the feedback on them. The outreach specialist calls these through its tools, and
 // only when a rep asked for drafts: nothing in a research run reaches this module unless the rep asked.
 //
-// Five rules hold in code, whatever a model writes:
+// Six rules hold in code, whatever a model writes:
+//
+//   A direction is not feedback.  What a rep asks of one draft and what a rep wants held for later drafts
+//     arrive in different fields, and the route keeps which it was (openRequest). While a request is open
+//     in a session, the only thing kept as feedback is what the rep posted as feedback, in those words and
+//     for the person they were posted about. A direction, or a model's own reading of the rep's wishes,
+//     is refused, also when feedback was posted beside it. The same record says how the request's turn
+//     ended, so a caller can tell a turn that finished without a new version from one still at work.
 //
 //   A draft is to a person on the page, about something the page holds.  The contact is a published
 //     person and every draft cites at least one published finding. An account with no finding gets no
@@ -25,12 +32,12 @@
 //     the cited evidence and accepted it. Until then, and after a decline, the draft as written is the copy.
 //
 // Nothing here sends a message, and nothing here writes to the account record. Drafts and notes are their
-// own documents beside the accounts: outreach/<domain>.json and outreach/feedback.json. The account page
-// does not read them.
+// own documents beside the accounts: outreach/<domain>.json, which also holds the requests, and
+// outreach/feedback.json. The account page does not read them.
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { normalizeDomain } from './domain.ts';
+import { normalizeDomain, releaseId } from './domain.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, type CopyKind, type ProseDeps } from './prose.ts';
 import { findingTiming, latestDate, leadFinding, orderedFindings, standingOutreach, standsToday } from './signals.ts';
@@ -39,6 +46,7 @@ import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Acc
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
 export const LIMITS = { subjectWords: 6, emailWords: 120, linkedinChars: 300 } as const;
 const DRAFTS_KEPT = 30;
+const REQUESTS_KEPT = 30;
 const NOTES_KEPT = 200;
 const NOTES_SHOWN = 12;
 
@@ -91,7 +99,32 @@ export type Note = {
   about?: string;
   used: { domain: string; draft: string }[];
 };
-type DraftsDoc = { domain: string; drafts: Draft[] };
+// What a rep asked for through the outreach route (agent/channels/outreach.ts), and how its turn ended.
+//   open       the turn it started has not ended. `drafts` already lists a version saved so far
+//   drafted    the turn ended and saved at least one version, listed in `drafts`
+//   no_draft   the turn ended and saved none. `reply` is the agent's closing answer, which says why
+//   failed     the turn failed, or never reported how it ended. `error` says which
+//   cancelled  the turn was stopped
+export type OutreachRequest = {
+  id: string;
+  at: string;
+  // Which field the caller used: `note` asks something of one draft, `feedback` is kept for later ones.
+  // It is never worked out from the words.
+  kind: 'draft' | 'feedback';
+  person?: string;
+  // The rep's words as posted: the direction for this draft, or the feedback.
+  words?: string;
+  // The release whose session was sent it, on a deployed server. An account has one drafting session a
+  // release (sessionAddress in lib/domain.ts), so this and the domain name the session.
+  release?: string;
+  status: 'open' | 'drafted' | 'no_draft' | 'failed' | 'cancelled';
+  endedAt?: string;
+  // Ids of the versions saved in its session while it was open, for the person it named if it named one.
+  drafts: string[];
+  reply?: string;
+  error?: string;
+};
+type DraftsDoc = { domain: string; drafts: Draft[]; requests?: OutreachRequest[] };
 type FeedbackDoc = { notes: Note[] };
 // Text a proof may be quoted from: Cognition's knowledge as this server holds it. The mounted skills are
 // handed in by the tool. The passages of the updates published since are added here (quotableUpdates).
@@ -155,6 +188,21 @@ const draftsOf = async (domain: string) => (await load<DraftsDoc>(domain)).doc?.
 const notesOf = async () => (await load<FeedbackDoc>(FEEDBACK)).doc?.notes ?? [];
 const applies = (note: Note, domain: string) => note.scope === 'everywhere' || note.domain === domain;
 const latestFor = (drafts: Draft[], person: string) => drafts.filter((draft) => draft.person === person).sort((a, b) => b.version - a.version)[0];
+// A turn that drafts is over in minutes. A request still open after this long is read as one whose turn
+// never reported its end, so no caller waits on it and it holds no feedback back. The record is not
+// rewritten on read, and an end that arrives late is still recorded.
+export const REQUEST_OPEN_MS = 15 * 60_000;
+const NO_END = 'The turn did not report how it ended. Ask again.';
+const asRead = (request: OutreachRequest, nowMs: number): OutreachRequest => (request.status === 'open' && nowMs - Date.parse(request.at) > REQUEST_OPEN_MS ? { ...request, status: 'failed', error: NO_END } : request);
+const requestsOf = async (domain: string, nowMs: number) => ((await load<DraftsDoc>(domain)).doc?.requests ?? []).map((request) => asRead(request, nowMs));
+// Whether a request was sent to the session this code is running in. After a deploy an account can have
+// a session on each of two releases, and each answers only what it was sent: a request of the other one
+// is not handed to this one's brief, holds none of its feedback back, and counts none of its drafts.
+const here = (request: OutreachRequest) => (request.release ?? '') === releaseId();
+// The requests this session is answering now.
+const openOf = async (domain: string, nowMs: number) => (await requestsOf(domain, nowMs)).filter((request) => request.status === 'open' && here(request));
+// Whether a request bears on a draft to this person: it named them, or it named nobody.
+const concerns = (request: OutreachRequest, person: string) => !request.person || request.person === person;
 
 // ---------------------------------------------------------------- Words
 const line = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
@@ -286,6 +334,78 @@ const NOTHING_CURRENT =
   'No finding on this account is current today: each has aged past the days it was judged worth raising, is resolved, or is undated. Nothing here shows what the team is carrying now. Tell the rep the research needs a refresh before outreach. If the rep still wants a draft, write of nothing as present work, ask whether it still stands, and say in your reply which findings have aged.';
 const NOT_CURRENT = (ids: string[]) =>
   `No finding this draft cites is current today (${ids.join(', ')}): each has aged past the days it was judged worth raising, is resolved, or is undated. Tell the rep, and say that a refresh would show where the work stands now.`;
+// How the specialist is to read what the rep posted. The kind was decided by the field the caller used.
+const ASKED = {
+  direction:
+    'The rep’s direction for this one draft, in their words. Follow it in this draft as far as the findings and Cognition’s knowledge support it. It is not feedback: do not call record_feedback with it.',
+  plain: 'The rep asked for a draft and added nothing. No feedback was given: do not call record_feedback.',
+  feedback: 'The rep gave this as feedback on a draft. Keep it with record_feedback in exactly these words, then redraft. Nothing else the rep said is feedback.',
+} as const;
+const NOT_FEEDBACK =
+  'Not kept. The rep asked for a draft here and gave no feedback, so nothing in this request is feedback. What the rep added is a direction for this one draft: follow it in the copy as far as the findings and Cognition’s knowledge support it, keep nothing, and go on to read the brief and draft.';
+const NOT_POSTED = (posted: OutreachRequest[]) =>
+  `Not kept. Those are not the words the rep posted as feedback. The feedback in this request is ${posted.map((request) => `“${request.words}”${request.person ? ` (on the draft for ${request.person})` : ''}`).join(' and ')}. Keep that, in those words, and nothing else: a direction for a draft, and your own reading of what the rep wants, are not feedback.`;
+// Two wordings of the same words: the letters and digits in order, whatever the quotes, case or stops.
+const sameWords = (a: string, b: string) => (wordsIn(a) || line(a)) === (wordsIn(b) || line(b));
+// Which of the requests this session is answering the words are the feedback of. It refuses anything
+// else, and it never chooses for the model: words that are not a posted feedback are not kept, and
+// feedback posted about one person's draft is not kept for another's.
+function postedAs(asked: OutreachRequest[], text: string, person?: string) {
+  const posted = asked.filter((request) => request.kind === 'feedback' && request.words);
+  if (!posted.length) throw new Error(NOT_FEEDBACK);
+  const same = posted.filter((request) => sameWords(request.words!, text));
+  if (!same.length) throw new Error(NOT_POSTED(posted));
+  const match = person ? (same.find((request) => request.person === person) ?? same.find((request) => !request.person)) : same[0];
+  if (!match) throw new Error(`Not kept. The rep gave that feedback on the draft for “${same[0].person}”, not for “${person}”. Keep it for that person, or leave the person out.`);
+  return match;
+}
+
+// ---------------------------------------------------------------- Requests
+// The route records what the rep asked for before it starts the turn, and how the turn ended after it.
+// Which kind a request is comes from the field the caller used and is never worked out from the words:
+// a rep who writes “draft a short email about the strongest finding” beside a saved draft has asked for
+// a draft, and a model that reads it as a comment on the saved one cannot keep it (recordFeedback).
+//
+// A request belongs to the session it is sent to, which is the account's session on the release that
+// took the post. `release` is that release, and is given only where a test stands in for another one.
+export async function openRequest(domain: string, ask: { kind: OutreachRequest['kind']; person?: string; words?: string; release?: string }) {
+  const out: { request?: OutreachRequest } = {};
+  const release = ask.release ?? releaseId();
+  await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
+    const held = doc.requests ?? [];
+    const number = Math.max(0, ...held.map((entry) => Number(entry.id.replace(/^request-/, '')) || 0)) + 1;
+    const words = line(ask.words).slice(0, 400);
+    out.request = { id: 'request-' + number, at: now(), kind: ask.kind, ...(ask.person ? { person: ask.person } : {}), ...(words ? { words } : {}), ...(release ? { release } : {}), status: 'open', drafts: [] };
+    doc.requests = [...held, out.request].slice(-REQUESTS_KEPT);
+  });
+  return out.request!;
+}
+
+export type RequestEnd = { outcome: 'completed' | 'failed' | 'cancelled'; reply?: string; error?: string };
+// Records how the turn that answered these requests ended, and returns the ones it closed. Only a request
+// still open is closed, so an end reported twice changes nothing. A turn that completed with no version
+// saved keeps the agent's closing answer, which is where it says why it did not draft.
+//
+// The ids are the ones the ending turn's own session was sent (agent/channels/outreach.ts). An id is
+// given to one session and is never reused on the account, so a turn that ends on one release closes
+// nothing that a session on another release is still answering.
+export async function closeRequests(domain: string, ids: string[], end: RequestEnd) {
+  const closed: OutreachRequest[] = [];
+  if (!ids.length) return closed;
+  await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
+    closed.length = 0;
+    for (const request of doc.requests ?? []) {
+      if (!ids.includes(request.id) || request.status !== 'open') continue;
+      request.status = end.outcome === 'completed' ? (request.drafts.length ? 'drafted' : 'no_draft') : end.outcome;
+      request.endedAt = now();
+      const reply = copyOf(end.reply).slice(0, 2000);
+      if (request.status === 'no_draft' && reply) request.reply = reply;
+      if (request.status === 'failed') request.error = line(end.error).slice(0, 400) || 'The turn failed.';
+      closed.push(request);
+    }
+  });
+  return closed;
+}
 
 // What a draft is written from, read from the saved records. It asks no provider and needs no open run.
 // `nowMs` is the day it is read on, which decides how each finding stands and whether a saved reason to
@@ -303,11 +423,16 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   const findings = orderedFindings(account.signals, nowMs);
   const lead = leadFinding(account.signals, nowMs);
   const timings = findings.map((finding) => findingTiming(finding, nowMs));
-  const [drafts, notes] = [await draftsOf(domain), await notesOf()];
+  const [drafts, notes, open] = [await draftsOf(domain), await notesOf(), await openOf(domain, nowMs)];
   const current = await currentKnowledge({ topics: TOPICS });
   const last = latestFor(drafts, person.key);
+  // A request that names somebody else is about their draft, and is in the brief for them.
+  const asked = open.filter((request) => concerns(request, person.key));
   return {
     ready: true as const,
+    // What the rep posted to the outreach route, when that is how this turn began: their words as the
+    // server took them, and whether they ask something of this one draft or are feedback to keep.
+    ...(asked.length ? { asked: asked.map((request) => ({ kind: request.kind, person: request.person, words: request.words, read: request.kind === 'feedback' ? ASKED.feedback : request.words ? ASKED.direction : ASKED.plain })) } : {}),
     company: { name: account.identity.name, industry: account.identity.industry, headcount: account.identity.headcount, does: account.identity.summary ?? account.identity.description },
     contact: { key: person.key, firstName: person.firstName, ...contactOf(person, domain), role: person.buyingRole?.label, roleBasis: person.buyingRole?.basis, context: person.relevance, team: person.team },
     // The account agent's note to the rep on who to write to and what to raise. A brief is read on any
@@ -402,11 +527,17 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   if (stray.length) throw new Error(`Not feedback that applies to this account: ${stray.join(', ')}. Cite notes by the id read_brief gives.`);
 
   const out: { saved?: Draft } = {};
+  const savedAt = deps.nowMs ?? Date.now();
   await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
     const version = Math.max(0, ...doc.drafts.filter((draft) => draft.person === person.key).map((draft) => draft.version)) + 1;
     const basis = { snapshot: current.baseline.snapshot, freshness: current.freshness, ...(current.checked ? { checkedAt: current.checked.at } : {}) };
-    out.saved = { id: `${person.key}-v${version}`, person: person.key, version, at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed };
-    doc.drafts = [...doc.drafts, out.saved].slice(-DRAFTS_KEPT);
+    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed };
+    out.saved = made;
+    doc.drafts = [...doc.drafts, made].slice(-DRAFTS_KEPT);
+    // A request this session is answering counts the version as saved for it, unless it named someone
+    // else. Written with the draft, so a caller never reads a new version beside a request that does not
+    // list it.
+    for (const request of doc.requests ?? []) if (asRead(request, savedAt).status === 'open' && here(request) && concerns(request, person.key)) request.drafts = [...request.drafts, made.id];
   });
   const saved = out.saved!;
   // Each note keeps the drafts that followed it, on any account, so its reuse can be read in one place.
@@ -432,10 +563,21 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
 export type FeedbackInput = { text: string; scope: 'account' | 'everywhere'; person?: string };
 // Keeps the rep's words about a draft, for this account or for every account. It records and changes
 // nothing else: no draft, no finding and no fact. The same words given twice are one note.
-export async function recordFeedback(domain: string, input: FeedbackInput) {
-  const text = line(input.text).slice(0, 400);
-  if (text.length < 8) throw new Error('Give the feedback in the rep’s own words.');
-  const about = input.person ? latestFor(await draftsOf(domain), input.person)?.id : undefined;
+//
+// A note steers every later draft, so what a rep asked of one draft must never become one. What the rep
+// gave as feedback is known where the request came in, and is not judged here from the words. While this
+// session is answering a request, the only note kept is one the rep posted as feedback: the same words,
+// saved as posted, about the person they were posted about. A direction is refused, and so is anything a
+// model adds, also when feedback was posted beside it (postedAs). With no request on record the rep
+// reached the agent another way, and the call is taken as it was before.
+export async function recordFeedback(domain: string, input: FeedbackInput, nowMs = Date.now()) {
+  const given = line(input.text).slice(0, 400);
+  if (given.length < 8) throw new Error('Give the feedback in the rep’s own words.');
+  const asked = await openOf(domain, nowMs);
+  const posted = asked.length ? postedAs(asked, given, input.person) : undefined;
+  const text = posted?.words ?? given;
+  const person = input.person ?? posted?.person;
+  const about = person ? latestFor(await draftsOf(domain), person)?.id : undefined;
   const out: { note?: Note } = {};
   await update<FeedbackDoc>(FEEDBACK, () => ({ notes: [] }), (doc) => {
     const same = doc.notes.find((note) => note.text === text && note.scope === input.scope && note.domain === domain);
@@ -566,10 +708,15 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
 // ---------------------------------------------------------------- Readback
 // The drafts saved for an account, the latest first, and the notes that apply to it with the drafts each
 // has shaped. Read from the records, for a caller that has no account page to look at.
-export async function outreachReadback(domain: string) {
-  const [drafts, notes] = [await draftsOf(domain), await notesOf()];
+//
+// `requests` is what was posted to the route, the latest first, with how each stands. A caller that
+// posted one waits while it is `open` and stops when it is not: `drafted` names the new versions, and
+// `no_draft` carries the agent's reason, so a turn that declined is never mistaken for one still at work.
+export async function outreachReadback(domain: string, nowMs = Date.now()) {
+  const [drafts, notes, requests] = [await draftsOf(domain), await notesOf(), await requestsOf(domain, nowMs)];
   return {
     domain,
+    requests: requests.reverse(),
     // `copy` is what a rep uses: the draft as written, or a rewrite the agent reviewed and kept.
     drafts: [...drafts].reverse().map((draft) => ({ ...draft, copy: copyOfDraft(draft) })),
     feedback: notes.filter((note) => applies(note, domain)).reverse(),

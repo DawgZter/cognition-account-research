@@ -15,7 +15,14 @@
 //                   It is owed to a person who already has a verified handle exactly as it is to one who
 //                   has none. A verified handle, or a provider's profile, is not this lookup having been
 //                   made, and is never read as that
-//   postsRead       whether a survey of this run read a handle of theirs
+//   postsRead       whether a survey of this run read a handle of theirs: posts came back, or xAI's
+//                   answer showed a search behind it and none did
+//
+// A survey can also end with xAI answering with no post and nothing to show that X was searched
+// (lib/x-signals.ts). That person was asked for and was not read, so `postsRead` is false and they carry
+// `postsUnconfirmed`. They are listed under `postsUnconfirmed` and never under `postsNotRead`: that list
+// is of people a further survey would read, and the answer for this person is kept for the run and is
+// not asked for again. Listing them there would only send a caller to pay for nothing.
 //
 // `discovery` goes by the lookup's own rules (discoveryStep), so this never says something the lookup
 // would not: an outcome counts only while it stands, which is a month, and one that did not finish is
@@ -26,7 +33,7 @@ import { crustStatus } from './crust-signals.ts';
 import type { Account, Run } from './store.ts';
 import { discoveryAllowance, discoveryStep, profileLookupStatus } from './x-discovery.ts';
 import { xSearchStatus } from './x-search.ts';
-import { handleOwner, xState } from './x-signals.ts';
+import { handleOwner, surveyedHandles, xState } from './x-signals.ts';
 
 //   done            an outcome that stands
 //   not_made        never made, made too long ago to stand, or left unfinished by an earlier run
@@ -40,6 +47,9 @@ export type XReach = {
   handleLookup: 'has_handle' | 'asked' | 'not_asked';
   discovery: 'done' | 'not_made' | 'retry_by_name' | 'left_open' | 'not_configured';
   postsRead: boolean;
+  // Present when no handle of theirs was read and a survey of this run asked for one and got an answer
+  // that showed no search behind it.
+  postsUnconfirmed?: true;
 };
 type Lookups = Run['lookups'] & { xProfileLookups?: number };
 
@@ -54,17 +64,16 @@ export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env)
   // A request the provider did not answer is not a lookup that was made.
   const profiled = new Set((state.profiles ?? []).filter((lookup) => lookup.runId === runId && !lookup.unfinished).map((lookup) => lookup.key));
   const discovered = new Map((state.discovery ?? []).map((entry) => [entry.key, entry]));
-  const read = new Set(
-    state.searches
-      .filter((search) => search.runId === runId && search.survey && search.outcome)
-      .flatMap((search) => search.handles.map((handle) => handle.toLowerCase())),
-  );
+  // A survey saved for a handle is not by itself a handle that was read: the survey's own rule says which
+  // it is, so an answer that showed no search behind it is kept apart here exactly as it is there.
+  const { read, unconfirmed } = surveyedHandles(account);
   const configured = profileLookupStatus(env).ready;
   const people: XReach[] = Object.values(account.people)
     .filter((person) => person.publishedAt)
     .map((person): XReach => {
       const handles = own.get(person.key) ?? [];
       const step = discoveryStep(discovered.get(person.key), runId);
+      const postsRead = handles.some((handle) => read.has(handle));
       return {
         key: person.key,
         name: person.name,
@@ -73,7 +82,8 @@ export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env)
         // An outcome that stands is theirs whichever server made it. Anything else is owed only by a
         // server that can make the lookup.
         discovery: step === 'settled' ? 'done' : !configured ? 'not_configured' : step === 'lookup' ? 'not_made' : step === 'tried_out' ? 'left_open' : 'retry_by_name',
-        postsRead: handles.some((handle) => read.has(handle)),
+        postsRead,
+        ...(!postsRead && handles.some((handle) => unconfirmed.has(handle)) ? { postsUnconfirmed: true as const } : {}),
       };
     });
 
@@ -98,7 +108,10 @@ export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env)
   for (const person of people.filter((one) => one.discovery === 'left_open')) discoveryStillOpen.push({ name: person.name, why: 'Their lookup did not finish, and it has been tried as often as it will be in this run.' });
 
   const handleNotLookedUp = crustStatus(env).ready ? people.filter((person) => person.handleLookup === 'not_asked').map((person) => person.name) : [];
-  const postsNotRead = xSearchStatus(env).ready ? people.filter((person) => person.handle && !person.postsRead).map((person) => person.name) : [];
+  // Somebody whose survey came back unconfirmed is not somebody a further survey would read: the answer
+  // is kept and handed back. They are named by themselves, whatever this server is set up to do.
+  const postsNotRead = xSearchStatus(env).ready ? people.filter((person) => person.handle && !person.postsRead && !person.postsUnconfirmed).map((person) => person.name) : [];
+  const postsUnconfirmed = people.filter((person) => person.postsUnconfirmed).map((person) => person.name);
   const said = [
     handleNotLookedUp.length ? `Published with no verified handle, and no provider’s profile of them has been asked for one in this run: ${handleNotLookedUp.join(', ')}. find_x_handles asks.` : '',
     discoveryNotMade.length
@@ -107,6 +120,9 @@ export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env)
     discoveryRetryable.length ? `Their professional profile lookup did not finish in this run: ${discoveryRetryable.map((person) => person.name).join(', ')}. discover_x_profiles tries again for a person whose key is given in \`retry\`.` : '',
     discoveryStillOpen.length ? `Their professional profile lookup is still open and cannot be finished in this run: ${discoveryStillOpen.map((person) => person.name).join(', ')}. Say so. It was not made, and it is not a sign that they have no profile.` : '',
     postsNotRead.length ? `With a verified handle whose posts no survey of this run has read: ${postsNotRead.join(', ')}. search_x_posts with no \`query\` reads only the accounts it has not read.` : '',
+    postsUnconfirmed.length
+      ? `Asked for in a survey of this run, where xAI answered with no post and nothing in its answer showed that X was searched: ${postsUnconfirmed.join(', ')}. Their posts are not confirmed as read, and that is not a sign that they have not posted. The answer is kept and is not asked for again in this run, so there is nothing to call for them: say so by name.`
+      : '',
   ].filter(Boolean);
   return {
     people,
@@ -115,6 +131,7 @@ export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env)
     discoveryRetryable,
     discoveryStillOpen,
     postsNotRead,
+    postsUnconfirmed,
     // Whether this server makes the professional profile lookup at all, and what the run has left for it.
     // Where it does not, the lookup is owed to nobody and nobody is listed for it.
     discoveryPass: { configured, allowance: { allowed, used, left } },

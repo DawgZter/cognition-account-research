@@ -18,7 +18,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
 // When a finding stops standing and which one leads: the rule the page reads a saved finding by too.
-import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, span, stands, statesDate as wordsState } from './finding-end.ts';
+import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, reasonStands, span, stands, statesDate as wordsState } from './finding-end.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type WhyNowBasis } from './store.ts';
 // The shape of a verified X handle on the record. Only the type is taken, so nothing of that module runs here.
 import type { XHandleRecord } from './x-signals.ts';
@@ -1057,11 +1057,14 @@ export function settleSignals(account: Account, detail: string) {
 // and never longer. A reason nobody gave a window to stands for the short one.
 //
 // What a date's period is (`span`), and how words state a date, are the shared rule's (lib/finding-end.ts).
-// Whether a passage states a date in its own words, at the precision given and no finer: the year, the
-// month by its English name, the day by its number, or the whole day written as YYYY-MM-DD. A passage
-// that names no year takes it from its source's date: the date meant is the next one after the source
-// was written. So “by December 11” in a post from an earlier year is not this December. The passage is
-// read as a page's words are, without markup, and then by the shared rule.
+// Whether a passage states a date in its own words, at the precision given and no finer, and as one date:
+// the year, the month by its English name, the day by its number beside the month's name, or the whole
+// day written as YYYY-MM-DD. A month, a number and a year that only share a passage state none. A year
+// written with the date is the year meant. A passage that names no year takes it from its source's date:
+// the date meant is the next one after the source was written, unless the words tell of it as over. So
+// “by December 11” in a post from an earlier year is not this December, and “completed on December 11”
+// is no December still to come. The passage is read as a page's words are, without markup, and then by
+// the shared rule.
 const statesDate = (passage: string, date: string, written?: string) => wordsState(plainText(passage), date, written || undefined);
 const NOT_RECENT =
   'This source is not dated, to the month or the day, within the last three months, so by itself it shows nothing about today. If its passage states an event that is still ahead, give that date in `event`. Otherwise leave whyNow out: a recommendation needs none.';
@@ -1111,7 +1114,9 @@ export function presentBasis(
   const stated = sourceDate(event, nowMs + 366 * DAY_MS);
   if (!stated) return { error: `“${clean(event).slice(0, 40)}” is not a date an event could fall on here. Give YYYY-MM-DD, YYYY-MM or YYYY as the passage states it, no more than a year ahead, or leave whyNow out.` };
   if (!statesDate(source.passage ?? '', stated, source.date))
-    return { error: `The passage saved for this source does not state ${stated}. An event counts only at the precision the passage’s own words give it, with its year either written there or following from the source’s date. Give the date as the passage states it, or leave whyNow out.` };
+    return {
+      error: `The passage saved for this source does not state ${stated}. An event counts only when the passage writes it as one date, at the precision its own words give it: the month by name, with the day beside it when you give a day. A year written with that date is the year meant. With none written, the year follows from the source’s date, and only when the words look ahead to the date and do not tell of it as over. Give the date as the passage states it, or leave whyNow out.`,
+    };
   const until = span(stated)[1];
   return until > nowMs ? { until: new Date(until).toISOString(), event: stated } : { error: `${stated} has passed, so it is not a reason to write now. Leave whyNow out, or rest it on a source that says where things stand today.` };
 }
@@ -1148,19 +1153,24 @@ const NOT_TIED =
 const RESOLVED_NO_REASON = (id: string) =>
   `“${id}” is recorded as resolved, so nothing about it is a reason to write now. Leave whyNow out, or rest it on a finding that is still open. If a source shows this work is open again, the research publishes it again as open first.`;
 const REASON_WITHHELD =
-  'A reason to write now was saved with this recommendation and is withheld. The source it was recorded on no longer carries it: the days it was given to stay useful have run out, the event it stated has passed, the finding it rests on has since been recorded as resolved, or the reason was saved before this was checked. Do not use it or restate it, and do not rest it on another source yourself. A research run records a current one.';
+  'A reason to write now was saved with this recommendation and is withheld. The source it was recorded on no longer carries it: the days it was given to stay useful have run out, the event it stated has passed, its passage does not state that event as a date still to come, the finding it rests on has since been recorded as resolved, or the reason was saved before this was checked. Do not use it or restate it, and do not rest it on another source yourself. A research run records a current one.';
 // The recommendation as a reader may use it on the day it reads. The saved record is left as it was
 // written. Its reason is handed on only until the day its recorded basis runs to, with that basis beside
 // it, and not once the finding it rests on is recorded as resolved, however far off that day still is.
 // Nothing else is looked for to hold it up: a reason whose own source has gone stale is withheld even
 // if the account holds a newer source, since that is not what it was recorded on. A reason saved with no
 // basis, as it was before this was checked, is withheld too. The reader is told when one is.
+//
+// Whether the basis still carries the reason is the shared rule's (reasonStands in lib/finding-end.ts), so
+// the page withholds the same reasons. A reason recorded on an event is handed on only while the passage
+// saved with it states that event by the rule as it now is. One saved on words that only happen to hold a
+// month, a number and a year, or that tell of the date as over, is withheld with nothing researched again.
 export function standingOutreach(account: Account, nowMs = Date.now()) {
   const saved = account.outreach;
   if (!saved) return undefined;
   const basis = saved.whyNowBasis;
   const closed = Boolean(basis && account.signals?.findings.some((finding) => finding.id === basis.finding && resolved(finding)));
-  const stands = Boolean(saved.whyNow && basis?.until && Date.parse(basis.until) > nowMs && !closed);
+  const stands = Boolean(saved.whyNow && reasonStands(basis, nowMs) && !closed);
   return { person: saved.person, message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
 }
 

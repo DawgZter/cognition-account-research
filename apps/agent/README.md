@@ -46,7 +46,7 @@ Records are saved under `work/accounts` unless `ACCOUNT_STORE_DIR` says otherwis
 
 The committed `cognition-*` skills in `agent/skills/` are the baseline. Updates sit beside them and reach the other agents through `cognition_knowledge`.
 
-On the review deployment the schedule is registered with Vercel. On 9 December 2026 its first scheduled run had not yet executed.
+On the review deployment the schedule is registered with Vercel.
 
 ## Settings
 

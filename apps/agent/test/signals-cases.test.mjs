@@ -371,6 +371,20 @@ test('a reason to write now is tied to one source: an archived role carries none
     ],
     [true, true, false, true, false, false, true, false, false, true],
   );
+  // An event is one date in the passage's own words. A number, a month and a year that only share a
+  // passage state none. A year written with the date is the year meant, so a page of January 2026 that
+  // says “December 11, 2025” sets nothing for the December after. And with no year written, words that
+  // tell of the date as over set nothing either. Each is refused as a date the passage does not state.
+  const page = (passage, date) => ({ date, passage });
+  const [scattered, yearBefore, over] = [page('We evaluated 11 vendors in December. The pilot ended on November 30, 2026.', '2026-12-01'), page('We completed the migration on December 11, 2025.', '2026-01-10'), page('We completed the migration on December 11.', '2026-01-10')];
+  assert.deepEqual([carries(page('Regression testing is due December 11.', '2026-11-20'), '2026-12-11'), carries(scattered, '2026-12-11'), carries(yearBefore, '2026-12-11'), carries(over, '2026-12-11')], [true, false, false, false]);
+  for (const source of [scattered, yearBefore, over]) assert.match(signals.presentBasis(source, '2026-12-11', on).error, /does not state 2026-12-11\. An event counts only when the passage writes it as one date/);
+  // A reason saved on such a passage before that was held is withheld on the next read, by the account
+  // agent as by the page, though the moment saved with it is still ahead. Nothing is researched for that
+  // and the record is left as it was. One whose passage does set the day is handed on as before.
+  const savedOn = (source) => ({ outreach: { person: 'sofia-marin', message, whyNow: off, whyNowBasis: { finding: 'cutover', url: ROADMAP, passage: source.passage, date: source.date, event: '2026-12-11', until: '2026-12-12T00:00:00.000Z' }, findings: ['cutover'] }, signals: { findings: [] } });
+  const reads = (source) => signals.standingOutreach(savedOn(source), on);
+  assert.deepEqual([reads(page('Regression testing is due December 11.', '2026-11-20')).whyNow, reads(scattered).whyNow, reads(yearBefore).whyNow, /does not state that event as a date still to come/.test(reads(yearBefore).whyNowWithheld)], [off, undefined, undefined, true]);
 
   // How a finding stands on a later day, read from the record. Its days count from its latest source
   // that states a month or a day, so a later source makes it current again and a page read again does

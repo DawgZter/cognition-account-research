@@ -405,10 +405,19 @@ test('the recommended outreach names one published person, with the signals it r
   const note = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', signals: ['java-8'] };
   assert.deepEqual(s.outreach(), { ...note, whyNow: undefined });
   // Recorded on the page that states the June 30 date, the reason is shown until that day is over and
-  // not after, whatever else the account holds. The page compares one saved moment and works out nothing.
+  // not after, whatever else the account holds. The page compares the one saved moment, and asks the
+  // agent's own rule whether the passage saved with the reason states the event it was recorded on.
   const tied = (account: any) => void (account.outreach.whyNowBasis = { finding: 'java-8', url: blog.url, passage: blog.passage, date: '2026-04-02', event: '2026-06-30', until: '2026-07-01T00:00:00.000Z' });
   assert.deepEqual(researched(tied, Date.UTC(2026, 5, 30, 23)).outreach(), { ...note, whyNow: 'The retirement date is June 30.' });
   assert.deepEqual([researched(tied, Date.UTC(2026, 6, 1)).outreach(), researched(tied).outreach()], [{ ...note, whyNow: undefined }, { ...note, whyNow: undefined }]);
+  // A reason saved on an event its passage does not state is left out, though the moment saved with it is
+  // still ahead: a number, a month and a year that only share a passage are not June 30, and a year
+  // written with the date is the year meant. Nothing is researched again for that.
+  const unstated = (passage: string, date: string) => (account: any) => void (account.outreach.whyNowBasis = { finding: 'java-8', url: blog.url, passage, date, event: '2026-06-30', until: '2026-07-01T00:00:00.000Z' });
+  assert.deepEqual(
+    [unstated('We moved 30 services in June. The pilot ended on May 12, 2026.', '2026-06-01'), unstated('We retired the last Java 8 service on June 30, 2025.', '2026-04-02')].map((change) => researched(change, Date.UTC(2026, 5, 10)).outreach()),
+    [{ ...note, whyNow: undefined }, { ...note, whyNow: undefined }],
+  );
   // How long a reason stands is judged for that reason and saved with it. Two reasons recorded on the
   // same post of 5 June, one given 14 days and one 90, are shown up to different days.
   const lasting = (days: number, until: string) => (account: any) => void (account.outreach.whyNowBasis = { finding: 'java-8', url: xPost.url, passage: xPost.passage, date: '2026-06-05', days, until });

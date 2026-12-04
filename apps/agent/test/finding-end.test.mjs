@@ -20,7 +20,10 @@ test('the page and the agent read a finding by the same file, word for word', ()
   // Each app decides the lead with it and holds no second copy of the rule.
   const [signals, page] = [text('../lib/signals.ts'), text('../../web/lib/live-model.ts')];
   assert.match(signals, /import \{[^}]*\bleadOf\b[^}]*\} from '\.\/finding-end\.ts';/);
-  assert.match(page, /import \{ leadOf \} from '\.\/finding-end\.ts';/);
+  assert.match(page, /import \{[^}]*\bleadOf\b[^}]*\} from '\.\/finding-end\.ts';/);
+  // Each also asks the rule whether a saved reason to write now is still carried, and compares no moment
+  // for that itself.
+  for (const [name, source] of [['lib/signals.ts', signals], ['apps/web/lib/live-model.ts', page]]) assert.match(source, /\breasonStands\(basis, nowMs\)/, name + ' reads a saved reason by the shared rule');
   for (const [name, source] of [['lib/signals.ts', signals], ['apps/web/lib/live-model.ts', page]]) assert.doesNotMatch(source, /currentUntil\b[^\n]*Date\.parse|Date\.parse\([^)]*currentUntil/, name + ' compares the saved moment itself');
 });
 
@@ -101,6 +104,111 @@ test('a day a finding falls due holds it up only when a source’s own passage s
   const saved = { currentUntil: '2026-12-10T00:00:00.000Z', sources: [source('2026-03-01')] };
   assert.deepEqual([iso(rule.standsUntil(one(saved))), rule.stands(one(saved), TODAY), rule.stands(one(saved), Date.UTC(2026, 11, 10))], ['2026-12-10T00:00:00.000Z', true, false]);
   assert.deepEqual([rule.standsUntil(one({ ...saved, state: 'resolved' })), iso(rule.standsUntil(one({ currentUntil: 'soon', sources: [source('2026-11-30')] })))], [undefined, '2026-12-31T00:00:00.000Z']);
+});
+
+// ---------------------------------------------------------------- What counts as words stating a date
+// Three passages, read for 11 December 2026. The first two were once taken to state it and do not: one
+// only holds a number, a month and a year that belong to other things, and the other writes the year
+// before. The third sets it, with no year, in a page of three weeks earlier.
+const SCATTERED = ['We evaluated 11 vendors in December. The pilot ended on November 30, 2026.', '2026-12-01'];
+const YEAR_BEFORE = ['We completed the migration on December 11, 2025.', '2026-01-10'];
+const SET_AHEAD = ['Regression testing is due December 11.', '2026-11-20'];
+
+test('words state a date only as one date, in the year written with it, and not as something over', () => {
+  const states = (text, date, written) => rule.statesDate(text, date, written);
+  assert.deepEqual([states(...SCATTERED.toSpliced(1, 0, '2026-12-11')), states(...YEAR_BEFORE.toSpliced(1, 0, '2026-12-11')), states(...SET_AHEAD.toSpliced(1, 0, '2026-12-11'))], [false, false, true]);
+  // The day is the number beside the month's name, in either order. A number that only comes after the
+  // month, across a comma or a full stop, is a count of something else.
+  assert.deepEqual(
+    ['The cutover is on 11 December 2026.', 'The cutover is on Dec. 11th, 2026.', 'The cutover is on the 11th of December 2026.', 'The cutover is on 2026-12-11.', 'In December, 11 services move to the new cluster in 2026.', 'We run 11 clusters. December 2026 is the freeze.'].map((text) => states(text, '2026-12-11')),
+    [true, true, true, true, false, false],
+  );
+  // A year written with the date is the year meant, whatever the page's own date would have given, and a
+  // year written elsewhere in the passage is not this date's. With no year in the words and no date on the
+  // page, nothing says which December.
+  assert.deepEqual(
+    [
+      states('The old API is switched off on December 11, 2027.', '2026-12-11', '2026-11-20'),
+      states('The old API is switched off on December 11, 2026.', '2026-12-11'),
+      states('Our 2026 plan is done. The old API was switched off on December 11, 2025.', '2026-12-11', '2026-01-10'),
+      states('The old API is switched off on December 11.', '2026-12-11'),
+    ],
+    [false, true, false, false],
+  );
+  // With no year written, the next such date after the page was written is meant only by words that look
+  // ahead. Words that tell of it as over mean the one before, whichever side of the date the verb is on,
+  // and a page of January that says “completed on December 11” sets nothing for the December to come.
+  const january = (text) => states(text, '2026-12-11', '2026-01-10');
+  assert.deepEqual(
+    [
+      january('We completed the migration on December 11.'),
+      january('The pilot ended on December 11.'),
+      january('On December 11 the pilot ended.'),
+      january('We shipped the last of it last December 11.'),
+      january('The team’s pilot ended on December 11.'),
+      january('The old API is switched off on December 11, and every client moves before then.'),
+      january('The cutover will be completed by December 11.'),
+      january('It’s scheduled for December 11.'),
+      january('On December 11 the scheduled cutover begins.'),
+      january('Apply by December 11.'),
+    ],
+    [false, false, false, false, false, true, true, true, true, true],
+  );
+  // The same for a month, which is stated by its name and no more: “may” the verb is not May.
+  assert.deepEqual(
+    [
+      states('The old API is switched off in June.', '2026-06', '2026-05'),
+      states('We shipped the first half in June.', '2026-06', '2026-05'),
+      states('The old API goes in June 2027.', '2026-06', '2026-05'),
+      states('The cutover is on May 11.', '2026-05-11', '2026-04-02'),
+      states('The remaining 11 may slip into the summer.', '2026-05-11', '2026-04-02'),
+    ],
+    [true, false, false, true, false],
+  );
+  // What is no date at all states nothing and breaks nothing.
+  assert.deepEqual([states('Due December 11.', 'December 11', '2026-11-20'), states('Due December 11.', '2026-13-11', '2026-11-20'), states('', '2026-12-11', '2026-11-20')], [false, false, false]);
+});
+
+test('a date its passage does not set holds nothing up: the finding is read by its source, also where the day was saved as due', () => {
+  const one = (over) => ({ id: 'one', strength: 'strong', date: '2026-12-11', ...over });
+  const cited = ([passage, date]) => [source(date, passage)];
+  const end = (over) => {
+    const found = rule.endFromDates(one(over));
+    return found ? [found.by, iso(found.until)] : undefined;
+  };
+  // Worked out today, the two passages that set nothing leave the finding to its source's date and the
+  // thirty days nobody judged otherwise. The one that sets the day holds the finding until it is over.
+  assert.deepEqual([end({ sources: cited(SCATTERED) }), end({ sources: cited(YEAR_BEFORE) }), end({ sources: cited(SET_AHEAD) })], [['source', '2027-01-01T00:00:00.000Z'], ['source', '2026-02-10T00:00:00.000Z'], ['due', '2026-12-12T00:00:00.000Z']]);
+  // The same three as they were saved before, each with the end of 11 December as the moment it stops
+  // standing. That moment was saved as a due day, so it is kept only where a passage still states the
+  // day. The page of January stopped standing in February: on 9 December it does not stand, and it does
+  // not lead though the research named it. Nothing was researched again and no record was rewritten.
+  const savedAsDue = (evidence) => one({ currentUntil: '2026-12-12T00:00:00.000Z', sources: cited(evidence) });
+  const [scattered, yearBefore, setAhead] = [savedAsDue(SCATTERED), savedAsDue(YEAR_BEFORE), savedAsDue(SET_AHEAD)];
+  assert.deepEqual([scattered, yearBefore, setAhead].map((entry) => iso(rule.standsUntil(entry))), ['2027-01-01T00:00:00.000Z', '2026-02-10T00:00:00.000Z', '2026-12-12T00:00:00.000Z']);
+  assert.deepEqual([rule.stands(yearBefore, TODAY), rule.stands(setAhead, TODAY), rule.stands(setAhead, Date.UTC(2026, 11, 12))], [false, true, false]);
+  assert.deepEqual([rule.leadOf([yearBefore], 'one', TODAY), rule.leadOf([setAhead], 'one', TODAY)?.id], [undefined, 'one']);
+  assert.deepEqual(Object.keys(yearBefore), ['id', 'strength', 'date', 'currentUntil', 'sources']);
+  // A saved moment that is not the end of the finding's own date was never a due day. It is used as it
+  // was saved, whatever the passages beside it say.
+  assert.equal(iso(rule.standsUntil(one({ currentUntil: '2026-12-20T00:00:00.000Z', sources: cited(YEAR_BEFORE) }))), '2026-12-20T00:00:00.000Z');
+});
+
+test('a saved reason to write now is carried until its moment, and one recorded on an event only while its passage states that event', () => {
+  const onEvent = ([passage, date]) => ({ finding: 'one', url: 'https://old.example.com/plan', passage, date, event: '2026-12-11', until: '2026-12-12T00:00:00.000Z' });
+  // Recorded on the day its passage sets, the reason is carried until that day is over.
+  assert.deepEqual([rule.reasonStands(onEvent(SET_AHEAD), TODAY), rule.reasonStands(onEvent(SET_AHEAD), Date.UTC(2026, 11, 12))], [true, false]);
+  // Saved before, on words that set no such day, it is not carried, though its moment is still ahead.
+  assert.deepEqual([rule.reasonStands(onEvent(SCATTERED), TODAY), rule.reasonStands(onEvent(YEAR_BEFORE), TODAY), rule.reasonStands({ ...onEvent(SET_AHEAD), event: 'December 11' }, TODAY)], [false, false, false]);
+  // A reason recorded on its source being recent names no event and is read by its moment alone: with
+  // the days it was given, and as saved while every recent source stood for a quarter, with none.
+  const recent = { finding: 'one', url: 'https://old.example.com/review', passage: 'Six follow-up actions from the outage are still open.', date: '2026-11-20' };
+  assert.deepEqual(
+    [rule.reasonStands({ ...recent, days: 30, until: '2026-12-21T00:00:00.000Z' }, TODAY), rule.reasonStands({ ...recent, until: '2027-02-21T00:00:00.000Z' }, TODAY), rule.reasonStands({ ...recent, days: 14, until: '2026-12-05T00:00:00.000Z' }, TODAY)],
+    [true, true, false],
+  );
+  // No basis, or one with no moment, carries nothing.
+  assert.deepEqual([rule.reasonStands(undefined, TODAY), rule.reasonStands(recent, TODAY), rule.reasonStands({ ...recent, until: 'soon' }, TODAY)], [false, false, false]);
 });
 
 test('among those that stand the named one leads, then the best supported, then the most recent', () => {

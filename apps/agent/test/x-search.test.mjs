@@ -217,10 +217,20 @@ test('“no hits” is said only of an answer that searched: one written without
   const unknown = await silent.run();
   assert.deepEqual([unknown.status, unknown.lookup, silent.calls.length], ['no_hits', 'unknown', 1]);
   assert.match(unknown.detail, /xAI’s answer did not say whether a search ran behind it\.$/);
+  // It names whose answer that was, and does not say that X Search returned anything. An answer that
+  // showed its search names nobody.
+  assert.deepEqual([unknown.unconfirmed, retried.unconfirmed], [['acme'], []]);
+  assert.match(unknown.detail, /^xAI answered with no post by @acme, /);
+  assert.match(retried.detail, /^X Search returned no post by @acme, /);
+  // Of two requests, only the one whose answer showed no search is named.
+  const mixed = harness((request, init) => reply([], request.tools[0].allowed_x_handles[0] === 'acme' ? {} : { usage: null })(request, init));
+  const half = await mixed.run({ handles: ['acme', 'beta'], perRequest: 1 });
+  assert.deepEqual([half.status, half.lookup, half.unconfirmed, mixed.calls.length], ['no_hits', 'unknown', ['beta'], 2]);
+  assert.match(half.detail, /^xAI answered with no post by @acme, @beta, .* For @beta, xAI’s answer did not say whether a search ran behind it\.$/);
   // A cited post is found whatever the answer counts, and says so.
   const id = idAt('2026-11-20T10:00:00Z');
   const found = await harness(reply([lead('acme', id, '2026-11-20', 'We are moving off the monolith.')], { usage: null, citations: [cited] })).run();
-  assert.deepEqual([found.status, found.lookup, found.sources.length], ['found', 'confirmed', 1]);
+  assert.deepEqual([found.status, found.lookup, found.unconfirmed, found.sources.length], ['found', 'confirmed', [], 1]);
 
   assert.deepEqual([lookupOf({ usage: IDLE, output: [] }), lookupOf({ usage: { input_tokens: 10 }, output: [{ type: 'message', name: 'x_search' }, { type: 'web_search_call' }] }), lookupOf(null)], ['not_run', 'unknown', 'unknown']);
 });

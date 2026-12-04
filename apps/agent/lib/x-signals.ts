@@ -29,10 +29,17 @@
 // A result says how it ended in the words the other search tools use: found, no_hits, unavailable, error
 // or not_searched. Only no_hits says anything about what was posted.
 //
+// X has one more, unconfirmed: xAI answered with no post, and nothing in its answer shows that X was
+// searched. That is an attempt, and it is kept apart from no_hits everywhere a result is read: in the
+// result itself, in a survey's count of who was read, and in who the run is said to have reached
+// (lib/x-coverage.ts). It is saved like any completed search, so it is not asked and paid for a second
+// time in the run. Nothing here asks again to turn it into an answer.
+//
 // The handles and this run's searches are kept on the account record under `x`, and the count of search
 // requests beside the run's other lookups as `xSearches`. lib/store.ts does not describe either yet, so
 // they are typed here: the store writes the whole record and keeps it as it is.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { CRUST_SOURCE, crustStatus } from './crust-signals.ts';
 import { deeplineStatus, runPlay } from './deepline.ts';
 import { sameSite } from './domain.ts';
@@ -94,7 +101,15 @@ export type XSource = {
 // no verified handle: their posts were not searched, which is a gap and not a finding. `notAsked` are
 // verified handles outside the buying group, searched only when they are named.
 // `why` is what the provider's profile of that person said, when it was asked.
-export type XCoverage = { searched: { handle: string; whose: string }[]; noHandle: { key: string; name: string; why?: string }[]; notAsked: { handle: string; whose: string }[]; note?: string };
+// `unconfirmed` are handles that were asked for, where xAI answered with no post and nothing showed that
+// X was searched for them. They are taken out of `searched`, and the list is absent when there are none.
+export type XCoverage = {
+  searched: { handle: string; whose: string }[];
+  noHandle: { key: string; name: string; why?: string }[];
+  notAsked: { handle: string; whose: string }[];
+  note?: string;
+  unconfirmed?: { handle: string; whose: string }[];
+};
 type Searched = {
   provider: string;
   query: string;
@@ -106,10 +121,19 @@ type Searched = {
   // Posts the search named that are not handed on, and why.
   leftOut: { url?: string; reason: string }[];
 };
-//   found    at least one post X returned under a verified handle. `notSearched` lists handles whose
-//            request did not complete
-//   no_hits  the search completed for every handle and no post holds up
-export type XSearchOutcome = (Searched & { status: 'found'; sources: XSource[]; notSearched: { handles: string[]; reason: string }[]; note: string }) | (Searched & { status: 'no_hits'; detail: string });
+// Handles xAI answered for with no post, where nothing in its answer shows that X was searched for them.
+export type XUnconfirmed = { handles: string[]; reason: string };
+//   found        at least one post X returned under a verified handle. `notSearched` lists handles whose
+//                request did not complete. `unconfirmed`, when present, names handles of the same search
+//                that came back with no post and no sign of a search, which the posts say nothing about
+//   no_hits      the search completed for every handle, xAI's answer showed a search behind it, and no
+//                post holds up
+//   unconfirmed  xAI answered for every handle and no post holds up, and for the handles under
+//                `unconfirmed` nothing shows that X was searched. It says nothing about what was posted
+export type XSearchOutcome =
+  | (Searched & { status: 'found'; sources: XSource[]; notSearched: { handles: string[]; reason: string }[]; unconfirmed?: XUnconfirmed; note: string })
+  | (Searched & { status: 'no_hits'; detail: string })
+  | (Searched & { status: 'unconfirmed'; detail: string; unconfirmed: XUnconfirmed });
 //   unavailable   this server cannot search X
 //   error         the search did not finish, so it says nothing about what was posted
 //   not_searched  nothing was asked: no verified handle, the run's allowance is used, or the same search is under way
@@ -123,10 +147,15 @@ export type XSurveyed = { handle: string; whose: string; key?: string; status: X
 // ended for each one, people first, and `sources` are the posts of all of them together.
 //   found         at least one account's posts came back
 //   no_hits       every account was read, and none wrote about its own work in the window
+//   unconfirmed   nobody's posts came back, every account was asked for, and for at least one of them
+//                 nothing shows that X was searched. That account is not counted as read
 //   anything else nobody's posts came back and at least one account was not read: `accounts` says which
 export type XSurvey = { survey: true; status: XRunSearch['status']; code?: string; detail: string; accounts: XSurveyed[]; sources: XSource[]; window?: XSearchWindow; note?: string; allowance: { allowed: number; used: number }; coverage: XCoverage };
-// One search of a run. `outcome` is absent while it is being made. `survey` marks one account's survey.
-type XSearchRecord = { key: string; runId: string; at: string; query: string; handles: string[]; survey?: true; outcome?: XSearchOutcome };
+// One search of a run. `outcome` is absent while it is being made, and `by` then names the caller making
+// it: only that caller saves the outcome or gives the place up. A caller whose place was taken over,
+// because it held it longer than a search can last, writes nothing over what its successor holds or saved.
+// `survey` marks one account's survey.
+type XSearchRecord = { key: string; runId: string; at: string; by?: string; query: string; handles: string[]; survey?: true; outcome?: XSearchOutcome };
 // What a provider's profile said about one published person's X handle, the last time it was asked.
 // `unfinished` is a request the provider did not answer, which says nothing about the person, and
 // `attempts` how many times in the run that has happened.
@@ -159,7 +188,18 @@ export type XDiscovery = {
   // The lookup's own cautions about the record it used, by their names in its contract.
   flags?: string[];
 };
-export type XState = { handles: XHandleRecord[]; searches: XSearchRecord[]; profiles?: XProfileLookup[]; discovery?: XDiscovery[]; discovering?: { runId: string; at: string } };
+// `discovering` is the place a round of lib/x-discovery.ts holds while it works, and `profiling` the one a
+// round of attachGroupProfiles holds. `by` names the round that took it, and `at` is when it was taken or,
+// for `discovering`, last renewed. Only the round named may write its results or give the place up. A
+// place saved before rounds were named has no `by`: it is nobody's, and goes when it is old enough.
+export type XState = {
+  handles: XHandleRecord[];
+  searches: XSearchRecord[];
+  profiles?: XProfileLookup[];
+  discovery?: XDiscovery[];
+  discovering?: { runId: string; at: string; by?: string };
+  profiling?: { by: string; at: string };
+};
 type Held = Account & { x?: XState };
 type Lookups = Run['lookups'] & { xSearches?: number; xPageCopies?: number };
 export const xState = (account: Account): XState => (account as Held).x ?? { handles: [], searches: [] };
@@ -492,7 +532,14 @@ export async function attachProfileHandle(domain: string, input: ProfileHandle) 
 // and what the profile said is kept, so a search can say why somebody has no handle. A request the
 // provider did not answer is not an answer about anybody: the people in it are asked about again the next
 // time, xLimits.profileAttempts times in a run at most, and are never left as "asked" on a failure.
-export const PROFILE_SEARCH = { action: 'crustdata_v3_person_search', timeoutSeconds: 60, namesPerRequest: 5, peoplePerRun: 10 };
+//
+// One round at a time asks for an account. Several tools start one, and a model calls tools side by side,
+// so two rounds can begin in the same moment over the same people. The first takes the round's place on
+// the record before the provider is asked. Another finds it taken, asks nothing, and waits: when the
+// first has saved, the people it asked about are no longer due, and the one that waited goes on with the
+// handles there now are. `claimMs` is longer than a round can last with both its requests timing out, so
+// a round still at work is never taken for one that died, and `pollMs` is how often a waiting call looks.
+export const PROFILE_SEARCH = { action: 'crustdata_v3_person_search', timeoutSeconds: 60, namesPerRequest: 5, peoplePerRun: 10, claimMs: 4 * 60_000, pollMs: 1_000 };
 // How the profiles are asked for: the provider's answer, as it came. Tests hand in a stand-in.
 export type ProfileSearcher = (input: Record<string, unknown>, signal?: AbortSignal) => Promise<Record<string, any>>;
 // An atomic action has one price and the CLI refuses a credit cap on it, so none is passed.
@@ -543,20 +590,56 @@ type ProfileDeps = { signal?: AbortSignal; env?: NodeJS.ProcessEnv; profiles?: P
 // in an earlier run gains its handles on the next refresh without anybody asking for them by name.
 export async function attachGroupProfiles(domain: string, deps: ProfileDeps = {}): Promise<ProfileRound> {
   const account = await openRun(domain);
-  const state = xState(account);
-  const held = new Set(state.handles.flatMap((record) => (record.owner === 'person' ? (ownerOf(account, record).key ?? []) : [])));
-  // Asked about in this run, and answered. A person whose request failed stays to be asked about, until
-  // it has failed as often as it is tried.
-  const asked = new Set(
-    (state.profiles ?? [])
-      .filter((lookup) => lookup.runId === account.run.id && (!lookup.unfinished || (lookup.attempts ?? 1) >= xLimits.profileAttempts))
-      .map((lookup) => lookup.key),
-  );
-  const wanted = Object.values(account.people).filter((person) => person.publishedAt && !held.has(person.key) && !asked.has(person.key)).slice(0, PROFILE_SEARCH.peoplePerRun);
-  if (!wanted.length) return { looked: [] };
+  const runId = account.run.id;
+  // Who is still to be asked about, on the record as it is handed in: published, with no verified handle,
+  // and not answered for in this run. A person whose request failed stays to be asked about, until it
+  // has failed as often as it is tried.
+  const due = (record: Account) => {
+    const state = xState(record);
+    const held = new Set(state.handles.flatMap((entry) => (entry.owner === 'person' ? (ownerOf(record, entry).key ?? []) : [])));
+    const asked = new Set(
+      (state.profiles ?? [])
+        .filter((lookup) => lookup.runId === runId && (!lookup.unfinished || (lookup.attempts ?? 1) >= xLimits.profileAttempts))
+        .map((lookup) => lookup.key),
+    );
+    return Object.values(record.people).filter((person) => person.publishedAt && !held.has(person.key) && !asked.has(person.key)).slice(0, PROFILE_SEARCH.peoplePerRun);
+  };
+  if (!due(account).length) return { looked: [] };
   const status = crustStatus(deps.env);
   if (!deps.profiles && !status.ready) return { looked: [], skipped: `${CRUST_SOURCE} is not set up on this server: ${status.via}.` };
-  const done = await startStep(domain, `Look up X handles on the profiles of ${plural(wanted.length, 'buying-group person', 'buying-group people')}`, CRUST_SOURCE);
+
+  // The round's place is taken before the provider is asked, and who is asked about is decided on the
+  // record as it is at that moment, never on the copy read above: a round that saved in between has
+  // answered for its people, and they are not paid for again. While another round holds the place this
+  // one asks nothing and looks again, until that round has saved, given up, or been gone too long.
+  const by = randomUUID();
+  // Set afresh each time the change is applied, as any change that reports to its caller must be.
+  const claim: { place: 'mine' | 'taken' | 'none' } = { place: 'none' };
+  let claimed: Account;
+  for (;;) {
+    claimed = await updateAccount(domain, (a) => {
+      if (!open(a) || a.run.id !== runId) throw noRun(domain);
+      const state = ensure(a);
+      claim.place = !due(a).length ? 'none' : state.profiling && Date.now() - Date.parse(state.profiling.at) < PROFILE_SEARCH.claimMs ? 'taken' : 'mine';
+      if (claim.place !== 'mine') return false;
+      state.profiling = { by, at: now() };
+    });
+    if (claim.place !== 'taken') break;
+    await sleep(PROFILE_SEARCH.pollMs, undefined, { signal: deps.signal });
+  }
+  if (claim.place === 'none') return { looked: [] };
+  const wanted = due(claimed);
+  // Gives the place up, when it is still this round's. A place another round took over is that round's.
+  const release = () =>
+    updateAccount(domain, (a) => {
+      const state = ensure(a);
+      if (state.profiling?.by !== by) return false;
+      state.profiling = undefined;
+    });
+  const done = await startStep(domain, `Look up X handles on the profiles of ${plural(wanted.length, 'buying-group person', 'buying-group people')}`, CRUST_SOURCE).catch(async (error) => {
+    await release().catch(() => {});
+    throw error;
+  });
   try {
     const company = { domain, name: account.identity.name };
     const looked: ProfileRound['looked'] = [];
@@ -594,12 +677,18 @@ export async function attachGroupProfiles(domain: string, deps: ProfileDeps = {}
       }
     }
     // Set afresh each time the change is applied, as any change that reports to its caller must be.
-    const out: { refused: Refused[] } = { refused: [] };
+    const out: { refused: Refused[]; mine: boolean } = { refused: [], mine: false };
     await updateAccount(domain, (a) => {
-      if (!open(a) || a.run.id !== account.run.id) throw noRun(domain);
+      if (!open(a) || a.run.id !== runId) throw noRun(domain);
+      const current = ensure(a);
+      out.refused = [];
+      out.mine = current.profiling?.by === by;
+      // A round that held its place longer than one can last has had it taken over. The round that took
+      // it asked about the same people, and what that one saves is the record: nothing is written over it.
+      if (!out.mine) return false;
+      current.profiling = undefined;
       out.refused = keep(a, candidates).refused;
       const at = now();
-      const current = ensure(a);
       // How often this run has already asked about a person and had no answer.
       const failedBefore = (key: string) => (current.profiles ?? []).find((lookup) => lookup.key === key && lookup.runId === a.run.id && lookup.unfinished)?.attempts ?? 0;
       const fresh: XProfileLookup[] = looked.map((entry) => {
@@ -615,6 +704,11 @@ export async function attachGroupProfiles(domain: string, deps: ProfileDeps = {}
       });
       current.profiles = [...(current.profiles ?? []).filter((lookup) => !fresh.some((entry) => entry.key === lookup.key)), ...fresh].slice(-200);
     });
+    if (!out.mine) {
+      const superseded = 'Another lookup of these profiles took this one’s place before it had saved, so nothing from this one was kept. What the other saved is on the record.';
+      await done('skipped', superseded);
+      return { looked: [], skipped: superseded };
+    }
     // A handle already verified as somebody else's stays theirs, and the person is told so.
     for (const refused of out.refused) {
       const entry = looked.find((one) => one.handle === refused.handle);
@@ -624,6 +718,8 @@ export async function attachGroupProfiles(domain: string, deps: ProfileDeps = {}
     await done('done', `${plural(withHandle, 'profile')} with a handle, ${looked.length - withHandle} without`);
     return { looked };
   } catch (error) {
+    // Stopped before it saved. The place is given up now, so the next call asks without waiting for it.
+    await release().catch(() => {});
     await done('failed', failure(error)).catch(() => {});
     throw error;
   }
@@ -697,6 +793,67 @@ const SURVEY_ASKED = 'What each account wrote about its own work, with no topic 
 export const SURVEY_NOTE =
   'No topic was asked for. These are the posts in which each account wrote about its own work, as the search model picked them, so they show what a person works on in their own words: a project, a system, a tool by name. Read every one. A name you had not met at this company is something to ask about next with `query`, and what a person says they are still building, fixing or waiting on is what a rep can raise with them. ' +
   X_NOTE;
+
+// ---------------------------------------------------------------- An answer with no search behind it
+// xAI can answer with an empty list and nothing to show that it searched X: no count of searches, no
+// search among its steps, no cited post (lookupOf in lib/x-search.ts). That answer was asked and paid
+// for, and it is not known to be a search. It is `unconfirmed`, never `no_hits`, and it is saved like any
+// search that completed, so the same search is handed back in the run and never asked a second time.
+const NOT_SHOWN = 'xAI answered for these handles with no post, and nothing in its answer shows that X was searched for them.';
+const NOT_SETTLED =
+  'So this is an attempt that could not be confirmed, not a search that found nothing, and it says nothing about what was posted. It is kept for this run: the same search asked again returns this answer and asks xAI nothing, so do not ask again to settle it. Record that these posts could not be confirmed as read.';
+const KEPT_UNCONFIRMED = 'This was already asked of xAI over these handles in this run, and its answer showed no search behind it. This is that saved answer. Nothing was asked again.';
+// What is said when a search ends with no post to hand on. `unsure` are the handles xAI's answer showed
+// no search for. With none, the search ran and found nothing, and that is all that is said.
+function emptyDetail(handles: string[], window: XSearchWindow, survey: boolean, namedSome: boolean, unsure: string[]): string {
+  const posts = `no post by ${at(handles)}, written on or after ${window.from} and before ${window.to}, ${survey ? 'about their own work' : 'that bears on this'}.`;
+  const named = namedSome ? ' What it named was left out, for the reasons under `leftOut`.' : '';
+  if (!unsure.length) return `The search ran and found ${posts}${named}`;
+  const partly = unsure.length < handles.length ? ` for ${at(unsure)}` : '';
+  return `xAI answered with ${posts}${named} Nothing in its answer shows that X was searched${partly}. ${NOT_SETTLED}`;
+}
+// A saved outcome as it is to be read. Before an unconfirmed answer had a status of its own it was saved
+// as `no_hits` with `lookup: "unknown"`. That is the same evidence, so it is read the same way, and it
+// did not say which handles, so all of them are named. An outcome saved with no `lookup` at all is older
+// than the check and is left as it was saved: nothing on it says a search was in doubt.
+export function outcomeAsRead(outcome: XSearchOutcome): XSearchOutcome {
+  if (outcome.status !== 'no_hits' || outcome.lookup !== 'unknown') return outcome;
+  return {
+    ...outcome,
+    status: 'unconfirmed',
+    unconfirmed: { handles: outcome.handles, reason: `${NOT_SHOWN} ${NOT_SETTLED}` },
+    detail: emptyDetail(outcome.handles, outcome.window, outcome.query === SURVEY_ASKED, (outcome.leftOut ?? []).length > 0, outcome.handles),
+  };
+}
+// The handles this run's saved surveys were for, in lower case, by how each ended. `read` are the
+// accounts a survey read: posts came back, or xAI's answer showed a search and none did. `unconfirmed`
+// are the accounts xAI answered for with no post and no sign of a search: asked for, kept, and not read.
+// lib/x-coverage.ts goes by this, so it and a survey cannot come to count an account differently.
+export function surveyedHandles(account: Account): { read: Set<string>; unconfirmed: Set<string> } {
+  const read = new Set<string>();
+  const unconfirmed = new Set<string>();
+  for (const search of xState(account).searches) {
+    if (search.runId !== account.run.id || !search.survey || !search.outcome) continue;
+    const into = outcomeAsRead(search.outcome).status === 'unconfirmed' ? unconfirmed : read;
+    for (const handle of search.handles) into.add(handle.toLowerCase());
+  }
+  return { read, unconfirmed };
+}
+// Coverage with the handles nothing was confirmed for set apart from the ones that were searched.
+function apart(coverage: XCoverage, unsure: string[]): XCoverage {
+  const named = new Set(unsure.map((handle) => handle.toLowerCase()));
+  const moved = coverage.searched.filter((entry) => named.has(entry.handle.toLowerCase()));
+  return moved.length ? { ...coverage, searched: coverage.searched.filter((entry) => !named.has(entry.handle.toLowerCase())), unconfirmed: moved } : coverage;
+}
+// One search's result as its caller is to read it, whether it was just made or handed back from the
+// record: an unconfirmed answer says so in its status, its coverage and what it says of being repeated.
+function asRead(result: XRunSearch): XRunSearch {
+  if (result.status === 'found') return result.unconfirmed ? { ...result, coverage: apart(result.coverage, result.unconfirmed.handles) } : result;
+  if (result.status !== 'no_hits' && result.status !== 'unconfirmed') return result;
+  const read = outcomeAsRead(result);
+  if (read.status !== 'unconfirmed') return result;
+  return { ...read, allowance: result.allowance, coverage: apart(result.coverage, read.unconfirmed.handles), ...(result.repeated ? { repeated: KEPT_UNCONFIRMED } : {}) };
+}
 
 // Whose the account's verified handles are, who a search of some of them covers, and how a search that
 // asked nothing answers. Read once from the record, for one search.
@@ -805,6 +962,8 @@ async function searchOnce(domain: string, input: XSearchQuery & { survey?: true 
   // survey of the same handles is another search, whatever a question happens to say.
   const key = createHash('sha256').update((survey ? 'survey:' : '') + handles.map((handle) => handle.toLowerCase()).sort().join(',') + '|' + wordsOf(query)).digest('hex').slice(0, 20);
   const requests = groups.length;
+  // Names this call on the place it takes, so that only this call saves into it or gives it up.
+  const by = randomUUID();
   // Set afresh each time the change is applied, as any change that reports to its caller must be.
   const out: { claim: 'taken' | 'saved' | 'running' | 'spent'; saved?: XSearchOutcome; used: number } = { claim: 'taken', used: 0 };
   await updateAccount(domain, (a) => {
@@ -818,7 +977,7 @@ async function searchOnce(domain: string, input: XSearchQuery & { survey?: true 
     if (claim !== 'taken') return false;
     out.used = lookups.xSearches = out.used + requests;
     // Searches of earlier runs go when a new run makes its first.
-    state.searches = [...state.searches.filter((search) => search.runId === a.run.id && search !== known), { key, runId: a.run.id, at: now(), query, handles, ...(survey ? { survey: true as const } : {}) }];
+    state.searches = [...state.searches.filter((search) => search.runId === a.run.id && search !== known), { key, runId: a.run.id, at: now(), by, query, handles, ...(survey ? { survey: true as const } : {}) }];
   });
   const allowance = { allowed, used: out.used };
   if (out.claim === 'saved') {
@@ -840,12 +999,16 @@ async function searchOnce(domain: string, input: XSearchQuery & { survey?: true 
       coverage: covered,
     };
 
-  // Gives the place up, so the question can be asked again. The allowance stays spent.
+  // The place this call took, on the record as it is handed in. A place taken over since, because this
+  // call held it longer than a search can last, is its successor's and is not found.
+  const placeOf = (a: Account) => ensure(a).searches.find((search) => search.runId === account.run.id && search.key === key && search.by === by && !search.outcome);
+  // Gives the place up, so the question can be asked again. The allowance stays spent. Only this call's
+  // own place is given up: a successor's is its own to keep, so that nobody asks a third time beside it.
   const release = () =>
     updateAccount(domain, (a) => {
-      const state = ensure(a);
-      const mine = state.searches.find((search) => search.runId === account.run.id && search.key === key && !search.outcome);
+      const mine = placeOf(a);
       if (!mine) return false;
+      const state = ensure(a);
       state.searches = state.searches.filter((search) => search !== mine);
     });
   const done = await startStep(domain, (survey ? `Read what ${at(handles)} posted about their work` : `Search posts by ${at(handles)}`).slice(0, 110), X_SEARCH_SOURCE);
@@ -926,31 +1089,45 @@ async function searchOnce(domain: string, input: XSearchQuery & { survey?: true 
     // A cited post is itself proof that a search ran.
     const lookup = settled?.lookup ?? 'confirmed';
     const searched: Searched = { provider: X_SEARCH_SOURCE, query, handles, window: result.window, searchedAt: result.searchedAt, lookup, leftOut };
+    // The handles xAI answered for with no post and no sign of a search. A handle whose own post X
+    // returned is not among them: the post is there, whatever the answer left unsaid. With no post to
+    // hand on at all, an answer that showed no search is unconfirmed and is never called "no hits".
+    const sourced = new Set(sources.map((post) => post.author.handle.toLowerCase()));
+    const doubted = settled?.unconfirmed ?? [];
+    const unsure = lookup === 'unknown' ? (doubted.length ? doubted : handles).filter((handle) => !sourced.has(handle.toLowerCase())) : [];
     const outcome: XSearchOutcome = sources.length
-      ? { ...searched, status: 'found', sources, notSearched: failed.map((one) => ({ handles: one.handles, reason: one.detail })), note: X_NOTE }
-      : {
+      ? {
           ...searched,
-          status: 'no_hits',
-          detail:
-            `The search ran and found no post by ${at(handles)}, written on or after ${result.window.from} and before ${result.window.to}, ${survey ? 'about their own work' : 'that bears on this'}.` +
-            (leftOut.length ? ' What it named was left out, for the reasons under `leftOut`.' : '') +
-            (lookup === 'unknown' ? ' xAI’s answer did not say whether a search ran behind it, so read this as unconfirmed.' : ''),
-        };
+          status: 'found',
+          sources,
+          notSearched: failed.map((one) => ({ handles: one.handles, reason: one.detail })),
+          ...(unsure.length ? { unconfirmed: { handles: unsure, reason: `${NOT_SHOWN} The posts here say nothing about them: for them this is an attempt that could not be confirmed, not a search that found nothing. Record that.` } } : {}),
+          note: X_NOTE,
+        }
+      : unsure.length
+        ? { ...searched, status: 'unconfirmed', unconfirmed: { handles: unsure, reason: `${NOT_SHOWN} ${NOT_SETTLED}` }, detail: emptyDetail(handles, result.window, survey, leftOut.length > 0, unsure) }
+        : { ...searched, status: 'no_hits', detail: emptyDetail(handles, result.window, survey, leftOut.length > 0, []) };
     // A survey whose request did not complete has not read the account, whatever posts it cited on the
     // way. Its place is given up and nothing is saved, so the next survey asks for that account again.
+    // The outcome is saved only into the place this call still holds. When another call took the place
+    // over, what that one holds or has saved is the later answer, and this one is not written over it:
+    // the posts still go back to this call's own caller, since X returned them.
     if (survey && failed.length) await release();
     else
       await updateAccount(domain, (a) => {
-        const mine = ensure(a).searches.find((search) => search.runId === account.run.id && search.key === key);
+        const mine = placeOf(a);
         if (!mine) return false;
         mine.outcome = outcome;
+        delete mine.by;
       });
     const took = ` in ${result.seconds} seconds`;
     await done(
       'done',
       outcome.status === 'found'
         ? plural(sources.length, 'post') + ' returned by X under a verified handle' + took + (failed.length ? `. ${plural(failed.length, 'request')} did not complete: ${failed[0].detail}`.slice(0, 200) : '')
-        : (survey ? 'No post about their work' : 'No matching post') + took,
+        : outcome.status === 'unconfirmed'
+          ? 'xAI answered with no post and showed no search behind it' + took
+          : (survey ? 'No post about their work' : 'No matching post') + took,
     );
     return { ...outcome, allowance, coverage: covered };
   } catch (error) {
@@ -997,18 +1174,20 @@ async function surveyPosts(domain: string, input: XSearchQuery, deps: SearchDeps
       coverage: held.coverage(ordered.map((record) => record.handle)),
     };
 
-  // An account already read in this run costs nothing to hand back, so it is always taken. Of the rest,
-  // as many are asked for as the run still allows and one call takes, in order: people before the
-  // company's account, as they were verified. The ones left over are named as not read.
-  const read = new Set(
+  // An account already answered for in this run costs nothing to hand back, so it is always taken. That
+  // holds for an answer that showed no search behind it as much as for one that did: it is kept, and
+  // handed back as unconfirmed, and xAI is not asked for it again. Of the rest, as many are asked for as
+  // the run still allows and one call takes, in order: people before the company's account, as they were
+  // verified. The ones left over are named as not read.
+  const kept = new Set(
     xState(account)
       .searches.filter((search) => search.runId === account.run.id && search.survey && search.outcome)
       .flatMap((search) => search.handles.map((handle) => handle.toLowerCase())),
   );
   const left = Math.max(0, held.allowed - usedBy(account));
   let room = Math.min(xLimits.searchHandles, left);
-  const turns = ordered.map((record) => ({ record, go: read.has(record.handle.toLowerCase()) || room-- > 0 }));
-  const results = await Promise.all(turns.map(({ record, go }) => (go ? searchOnce(domain, { handles: [record.handle], survey: true }, deps) : undefined)));
+  const turns = ordered.map((record) => ({ record, go: kept.has(record.handle.toLowerCase()) || room-- > 0 }));
+  const results = (await Promise.all(turns.map(({ record, go }) => (go ? searchOnce(domain, { handles: [record.handle], survey: true }, deps) : undefined)))).map((result) => result && asRead(result));
 
   const accounts: XSurveyed[] = [];
   const sources: XSource[] = [];
@@ -1034,35 +1213,45 @@ async function surveyPosts(domain: string, input: XSearchQuery, deps: SearchDeps
     } else if (result.status === 'no_hits') {
       searched.window ??= result.window;
       accounts.push({ ...who, status: 'no_hits', posts: 0, detail: result.detail, ...saved });
+    } else if (result.status === 'unconfirmed') {
+      // Asked for, answered with no post, and nothing shows a search ran. It is not an account that was
+      // read, and it is handed back from the record like one that was.
+      accounts.push({ ...who, status: 'unconfirmed', posts: 0, detail: result.detail, ...saved });
     } else accounts.push({ ...who, status: result.status, posts: 0, detail: result.detail });
   });
 
   const count = (status: XRunSearch['status']) => accounts.filter((one) => one.status === status).length;
-  const [withPosts, withNone] = [count('found'), count('no_hits')];
-  const unread = accounts.length - withPosts - withNone;
+  const [withPosts, withNone, unsure] = [count('found'), count('no_hits'), count('unconfirmed')];
+  const unread = accounts.length - withPosts - withNone - unsure;
   // Only when every account was read does "nothing" say anything. Otherwise it is whatever kept the
-  // others from being read.
-  const status: XRunSearch['status'] = withPosts ? 'found' : !unread ? 'no_hits' : count('error') ? 'error' : count('unavailable') ? 'unavailable' : 'not_searched';
+  // others from being read, and when all that did is an answer with no search behind it, it is that.
+  const status: XRunSearch['status'] = withPosts ? 'found' : !unread && !unsure ? 'no_hits' : count('error') ? 'error' : count('unavailable') ? 'unavailable' : count('not_searched') ? 'not_searched' : 'unconfirmed';
   const after = (await readAccount(domain)) ?? account;
   return {
     survey: true,
     status,
     detail:
       `${plural(withPosts + withNone, 'account')} read: ${withPosts} with posts about their own work and ${withNone} with none in the window.` +
+      (unsure
+        ? ` ${unsure} asked for and not confirmed as read: xAI answered with no post and nothing in its answer shows that X was searched. Each is marked \`unconfirmed\` under \`accounts\`. That says nothing about what they posted. The answer is kept for this run, so calling this again hands it back and asks xAI nothing: do not call again to settle it.`
+        : '') +
       (unread ? ` ${unread} not read, for the reason given beside each under \`accounts\`. That says nothing about what they posted, and calling this again asks for them alone.` : ''),
     accounts,
     sources,
     ...(searched.window ? { window: searched.window } : {}),
     ...(sources.length ? { note: SURVEY_NOTE } : {}),
     allowance: { allowed: held.allowed, used: usedBy(after) },
-    coverage: held.coverage(turns.filter((turn) => turn.go).map((turn) => turn.record.handle)),
+    coverage: apart(
+      held.coverage(turns.filter((turn) => turn.go).map((turn) => turn.record.handle)),
+      accounts.filter((one) => one.status === 'unconfirmed').map((one) => one.handle),
+    ),
   };
 }
 
 // What search_x_posts does. With a question it searches for posts that bear on it. With none it surveys:
 // it reads what each account wrote about its own work.
 export async function searchAccountPosts(domain: string, input: XSearchQuery, deps: SearchDeps): Promise<XRunSearch | XSurvey> {
-  return input.query == null ? surveyPosts(domain, input, deps) : searchOnce(domain, input, deps);
+  return input.query == null ? surveyPosts(domain, input, deps) : asRead(await searchOnce(domain, input, deps));
 }
 
 // Activity text for a finished search. It reads the value as it comes, so a result that is not the shape
@@ -1071,12 +1260,15 @@ export function xLabel(value: unknown) {
   const result = (value ?? {}) as { status?: unknown; sources?: unknown; survey?: unknown; accounts?: unknown };
   if (result.survey === true) {
     const accounts: { status?: unknown }[] = Array.isArray(result.accounts) ? result.accounts : [];
+    // An account whose answer showed no search behind it is not one that was read.
     const read = accounts.filter((one) => one?.status === 'found' || one?.status === 'no_hits').length;
-    if (!accounts.length || !read) return result.status === 'unavailable' ? 'X Search is unavailable' : 'Nobody’s posts were read';
+    const unsure = accounts.some((one) => one?.status === 'unconfirmed');
+    if (!accounts.length || !read) return result.status === 'unavailable' ? 'X Search is unavailable' : unsure ? 'Nobody’s posts were confirmed as read' : 'Nobody’s posts were read';
     return `${plural(Array.isArray(result.sources) ? result.sources.length : 0, 'post')} about their work, from ${read} of ${plural(accounts.length, 'account')}`;
   }
   if (result.status === 'found') return plural(Array.isArray(result.sources) ? result.sources.length : 0, 'post') + ' found on X';
   if (result.status === 'no_hits') return 'No matching post on X';
+  if (result.status === 'unconfirmed') return 'The search could not be confirmed';
   if (result.status === 'unavailable') return 'X Search is unavailable';
   if (result.status === 'error') return 'The search did not finish';
   if (result.status === 'not_searched') return 'Not searched';
