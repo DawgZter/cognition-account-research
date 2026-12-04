@@ -18,18 +18,20 @@
 // else. Nothing here looks anything up, and nothing here is a sample: a domain with no record shows that
 // it has none.
 //
-// A mention or a direct message that names no domain, in a thread with no account, is a question put to
-// the agent, most often one about a competing tool or the tools market. It goes to the agent with
-// guidance of its own (WITHOUT_DOMAIN below) and is answered from Cognition's competitive reference. It
-// opens no account and starts nothing. On a server with no model the rep is told how an account is
-// opened instead.
+// A mention or a direct message that names no domain, in a thread with no account, is put to the agent
+// with guidance of its own (WITHOUT_DOMAIN below). A question about a competing tool or the tools market
+// is answered from Cognition's competitive reference. A company asked for by name is searched for with
+// the agent's one public search, offered back with its domain, and opened in that same thread once the
+// rep picks it (FIND_COMPANY in lib/slack-ambient.ts). Nothing is researched: the card it opens is the
+// offer a domain opens. On a server with no model the rep is told how an account is opened instead.
 //
 // A message that mentions nobody is heard too, in the channel itself and in any thread, and who it is
 // for is the agent's own call (lib/slack-ambient.ts). It reaches the agent as a quiet turn, with no
 // status in the thread. A message that is clearly put to the agent is answered as a mention would be,
-// and one that clearly asks for a company gets that account's card from the agent's own tool. Talk
-// between people, and anything unclear, ends with no_reply and leaves nothing in the thread. Research
-// still starts only from the card's button.
+// and one that clearly asks for a company gets that account's card from the agent's own tool: at once
+// when it gives the domain, and after the same search and the rep's pick when it gives a name. A rep's
+// “yes” or “the first one” is such a message. Talk between people, and anything unclear, ends with
+// no_reply and leaves nothing in the thread. Research still starts only from the card's button.
 //
 // A draft the agent gave in a thread can go out from there, and only one way (lib/slack-outreach.ts). The
 // agent can have the rep who asked shown a private review of the saved copy. That rep's own press on the
@@ -49,7 +51,7 @@ import { lookupAsk, showLookups } from '../../lib/linkedin-mcp.ts';
 import { modelChoice } from '../../lib/model.ts';
 import { researchKey } from '../../lib/research-start.ts';
 import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, threadAccount, type SlackCall } from '../../lib/slack-account.ts';
-import { UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard } from '../../lib/slack-ambient.ts';
+import { FIND_COMPANY, NO_ACCOUNT_LIMITS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard } from '../../lib/slack-ambient.ts';
 import { mockPort, slackApiBase } from '../../lib/slack-api.ts';
 import { startFollower } from '../../lib/slack-follow-start.ts';
 import { connectAsk, isOutreachAction, outreachClick, showConnection, turnActor } from '../../lib/slack-outreach.ts';
@@ -96,23 +98,26 @@ const inThread = (domain: string) =>
     `If the rep asks for something to go out from their own account, call review_outreach for ${domain}. It sends nothing: it shows that rep alone exactly what would go, with the controls to send it, and only their own press there sends. That is a saved email or LinkedIn note to send, to send as a reply or to save to their Gmail drafts. It is also connecting with someone on LinkedIn with no note, which is kind “connect”: it needs no saved copy, so call it at once, and never answer with steps for the rep to do by hand or say it cannot be done. And it is the saved LinkedIn copy as a comment under that person’s post, which is kind “comment” with the link the rep gave. Say who by the key of the person the rep means, also when they wrote “him”, “her” or “them” of someone this thread has been discussing.`,
     'If the rep asks whether they are connected with someone on LinkedIn, whether an invitation or a message was answered, or what was last said there, call check_relationship. If they ask to connect or check their own Gmail or LinkedIn account, call connect_account. Never say that anything was sent, and never write an address, a sign-in link or the words of a message yourself.',
     'If the rep asks you to look something up on their own LinkedIn, call network_read. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there, and never answer from memory. If they ask to connect or check LinkedIn lookups, call network_connect.',
-    'Another company needs its own thread: the rep mentions you with that domain in the channel.',
+    'Another company needs its own thread: the rep mentions you with its name or its domain in the channel.',
     'Answer in a few short sentences of plain text, with no headings and no tables.',
   ].join(' ');
 
 // What the agent is told about a mention or a direct message that names no company domain, in a thread
 // with no account. A rep who asks about a competing tool or the tools market has no domain to give, so
-// the question goes to the agent, which answers it from Cognition's competitive reference. It opens no
-// account and looks nothing up: an account still opens only when a message names its domain. The text is
-// this file's own and holds nothing a person wrote.
+// the question goes to the agent, which answers it from Cognition's competitive reference. A rep who
+// names a company and does not know its domain is not asked for it: the agent finds which company they
+// mean and opens its card once they pick, by the text a message without a mention carries too
+// (FIND_COMPANY and NO_ACCOUNT_LIMITS in lib/slack-ambient.ts), so the two ways in cannot disagree. The
+// pick itself is a later message in the thread and comes back through here or through `reply` below.
+// The text is authored and holds nothing a person wrote.
 const WITHOUT_DOMAIN = [
   'This Slack message is put to you, as a mention or a direct message, in a thread that has no account, and it names no company domain.',
   'If it asks about a competing tool, a rival, the agentic-tools market, how Devin differs from a tool, or what to say to an objection, answer it as your instructions describe under “Competing tools and the landscape”. Load the cognition-competition skill, and call competitive_reference for the detail, the source or the date behind a line, or for a tool the skill does not name. That is Cognition’s dated research. Reading it is not a search, so never say that you searched, checked or looked anything up. Give the research’s date, and say nothing about which tools any company uses, since no account is open here. A link that competitive_reference returned in this turn may be given, copied as it reads there, as the research’s own source.',
-  'If it asks about one company and gives a name with no domain, ask for the domain in one sentence. Never guess a domain. An account opens when the rep mentions you with the company’s domain, such as vercel.com, in a message of its own.',
   'If it asks you to look something up on the rep’s own LinkedIn, such as a search for people or their latest messages, call network_read as its description says. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there. If it asks to connect, reconnect or check LinkedIn lookups, call network_connect.',
-  'For anything else, say in one sentence that you open a company’s account when you are mentioned with its domain, and that you answer questions about competing tools.',
-  'You hold no account here, so call no research tool, do not call open_account_card, delegate to nobody and do not search the web.',
-  'Answer in a few short sentences of plain text, with no headings and no tables.',
+  FIND_COMPANY,
+  'For anything else, say in one sentence that you open a company’s account when you are given its name or its domain, and that you answer questions about competing tools.',
+  NO_ACCOUNT_LIMITS,
+  'Answer in a few short sentences of plain text, with no headings and no tables. The numbered companies you offer are the one list you give.',
 ].join(' ');
 
 // Starts the durable follower for a card. If it cannot start, the card stays as it is, and the person
@@ -165,11 +170,13 @@ async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): 
   // An edit reaches a thread that already has a session. It never posts a second card.
   if (ctx.edit) return null;
   const domains = domainsIn(message.text);
-  // No domain at all: a question put to the agent, such as one about a competing tool. It reaches the
-  // agent with the guidance above, in the conversations this server answers in and nowhere else (the
-  // check at the top of this hook). The scripted pass has no model to answer with, so there the rep is
-  // told how an account is opened, as before.
-  if (!domains.length && modelChoice().mode !== 'scripted') return { auth, guidance: WITHOUT_DOMAIN, title: 'Question · ' + message.channelId };
+  // No domain at all: a question put to the agent, a company named without its domain, or the rep's
+  // answer to which company they meant. It reaches the agent with the guidance above, in the
+  // conversations this server answers in and nowhere else (the check at the top of this hook). The turn
+  // carries the message's own ts, as a message without a mention does, so a card the agent opens for it
+  // is on record under this message and its second delivery is dropped above. The scripted pass has no
+  // model to answer with, so there the rep is told how an account is opened, as before.
+  if (!domains.length && modelChoice().mode !== 'scripted') return { auth: auth && heardAuth(auth, message.ts), guidance: WITHOUT_DOMAIN, title: 'Question · ' + message.channelId };
   if (domains.length !== 1) {
     await tell(ctx, userId, domains.length ? `One account to a thread. Mention me with one of: ${domains.slice(0, 5).map((domain) => '`' + domain + '`').join(', ')}.` : 'Mention me with a company domain to open its account, such as `vercel.com`.');
     return null;

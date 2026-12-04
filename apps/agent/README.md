@@ -120,7 +120,21 @@ A rep mentions the app with a company domain. The thread under that message beco
 3. **Watch one message.** The card is rewritten in place from the saved record. While the run is open it shows the run's parts as a progress block, and the first finding appears as soon as it is saved. It links to `/accounts/<domain>` throughout. A durable follower does this (`lib/slack-follow.ts`), so it outlives the request that started it, and it stops when the run has closed.
 4. **Ask in the thread.** A later message in the thread goes to the account agent with the account named, with a mention of the app or without one. It answers from the saved record (`review_account`) and can draft through `outreach`: the drafts are its reply in the thread, and nothing is sent to anyone outside it. For what the record does not hold it may make one fast public search, and says which part of its answer is which. It cannot start research: that is the card's button. A private review lets the rep save the email in Gmail or send from their own Gmail or LinkedIn account. See [Sending from a thread](#sending-from-a-thread).
 
-**A mention or a direct message with no domain.** In a thread that has no account, a message put to the app that names no domain goes to the account agent as a question (`WITHOUT_DOMAIN` in `agent/channels/slack.ts`). It is how a rep asks about a competing tool or the tools market: the agent answers from the `cognition-competition` skill and `competitive_reference`, with the research's date, and says nothing about any company's tools. It opens no account, starts no research and searches nothing. A company named without its domain gets one sentence asking for the domain. The same check on `SLACK_ALLOWED_CHANNELS` comes first, so outside the allowed conversations nothing is answered, and a direct message is answered only when its own `D…` id is on the list. Each such message costs one model call. A server with no model replies, to the rep alone, with how an account is opened. A message that names more than one domain still gets “One account to a thread”. A vendor's own domain in a question, such as `capy.ai`, is read as an account to open: ask by the tool's name.
+**A mention or a direct message with no domain.** In a thread that has no account, a message put to the app that names no domain goes to the account agent (`WITHOUT_DOMAIN` in `agent/channels/slack.ts`). It is how a rep asks about a competing tool or the tools market: the agent answers from the `cognition-competition` skill and `competitive_reference`, with the research's date, and says nothing about any company's tools. It is also how a rep asks for a company whose domain they do not know, which the next paragraph describes. It starts no research. The same check on `SLACK_ALLOWED_CHANNELS` comes first, so outside the allowed conversations nothing is answered, and a direct message is answered only when its own `D…` id is on the list. Each such message costs one model call. A server with no model replies, to the rep alone, with how an account is opened. A message that names more than one domain still gets “One account to a thread”. A vendor's own domain in a question, such as `capy.ai`, is read as an account to open: ask by the tool's name.
+
+**A company named without its domain.** `@app research acme`, the same in a direct message, or the same with no mention. The agent does not ask for the domain. One authored text says what it does on every way in (`FIND_COMPANY` in `lib/slack-ambient.ts`, carried by `WITHOUT_DOMAIN` and `WITHOUT_ACCOUNT` alike):
+
+| Step | What happens |
+| --- | --- |
+| Search | One `public_search` with the name and whatever the rep said that tells the company apart. |
+| Offer | Up to three companies, numbered, each with its name, its domain and one fact from the results that tells it apart. A domain is one the results show, never one from memory. Offering opens no card. |
+| Correction | “No, the insurtech one” is a new `public_search` with that detail, and a new offer. |
+| Pick | “Yes”, “the first one”, the name or the domain. The agent calls `open_account_card` with the domain it offered, and the card is posted in that same thread. It is the offer a domain opens: Research on the card still starts the run. |
+| The search fell short | `searched: false` is said as “could not search just now”, and a search that found nothing fitting as that. Either way the agent asks for the domain and guesses none. |
+
+The rep's pick is a later message in the thread. With a mention it arrives as one, and without one it is heard as a message that mentions nobody, so a plain “yes” needs no tag. Both carry the message's own `ts` to the tool, so the card is on record under the message that picked. A message that gives a domain is handled as before: a mention opens the card with no model, and a message without one gets it from `open_account_card`. Which domain the agent passes is its instruction and the tools' own text, not a check in code: a wrong one costs a card the rep can dismiss, and never a run.
+
+In a direct message the app answers in a thread under the rep's message, and that thread is the conversation. A “yes” written there is a pick. A “yes” written as a new message outside it starts a conversation with nothing to pick from, and the agent says so and asks for the name or the domain again.
 
 **Messages without a mention.** The app hears what people write in the channel without tagging it, in the channel itself and in any thread (`lib/slack-ambient.ts`). Who a message is for is the agent's own call:
 
@@ -131,11 +145,12 @@ A rep mentions the app with a company domain. The thread under that message beco
 | Not for the agent, or unclear | The agent calls `no_reply`. Nothing appears in the thread. |
 | Clearly for the agent, in an account's thread | Answered as a mention there is. |
 | Clearly asks for a company by its domain, in a thread with no account | The agent calls `open_account_card`. The card a mention opens is posted under the message, the thread is bound to the account, and the turn ends with the card as its whole answer. The tool researches nothing: Research on the card still starts the run. |
-| Clearly for the agent, with no domain | A sentence or two. It asks for the domain and never guesses one. |
+| Clearly asks for a company by name, or answers which company was meant | The search, the offer and the pick described above. It never guesses a domain. |
+| Clearly for the agent, about anything else | A sentence or two. |
 
 Every such message costs one model call, also the ones that end in `no_reply`, and each message in the channel itself gets a session of its own. A server with no model hears none of them. Each turn in a thread carries the thread's replies since the agent last answered (`threadContext: { since: 'last-agent-reply' }`), so the agent reads a message beside the talk between people that came before it, including messages that got no turn. That needs the conversation's history scope, which the pilot's app has. If Slack cannot be read, the history is empty or stale and the turn still runs on the saved record and its own session.
 
-**The search in a thread.** The account agent searches the web with one tool of its own, `public_search` (`lib/public-search.ts`), and Eve's hosted `web_search` is off for it (`agent/tools/web_search.ts`). The hosted tool runs inside the model call, so a use of it left no call to audit, a call that named no mode ran as Parallel's `basic`, and an answer could say it had checked with nothing behind it.
+**The search in a thread.** The account agent searches the web with one tool of its own, `public_search` (`lib/public-search.ts`), and Eve's hosted `web_search` is off for it (`agent/tools/web_search.ts`). It has two uses, both in a turn a Slack message started: a question in an account's thread that the saved record cannot answer, and finding which company a rep means when they name one without its domain. The hosted tool runs inside the model call, so a use of it left no call to audit, a call that named no mode ran as Parallel's `basic`, and an answer could say it had checked with nothing behind it.
 
 | | |
 | --- | --- |
@@ -165,8 +180,8 @@ A run still marked open that has saved nothing for twenty minutes has stopped, a
 | --- | --- |
 | `agent/channels/slack.ts` | Which messages open a card, which go to the agent, and what a click does |
 | `lib/slack-account.ts` | The thread's record, and the three operations on a card: open, confirm, sync |
-| `lib/slack-ambient.ts` | Messages that mention nobody: which are heard, what the agent is told, and the card its tool opens |
-| `agent/tools/open_account_card.ts`, `agent/tools/no_reply.ts` | The two tools that path adds: the card for a request made without a mention, and the end of a turn with no reply |
+| `lib/slack-ambient.ts` | Messages that mention nobody: which are heard, what the agent is told, and the card its tool opens. Also the one text for a company named without its domain, on every way in |
+| `agent/tools/open_account_card.ts`, `agent/tools/no_reply.ts` | The card for a domain given without a mention or for a company the rep picked, and the end of a turn with no reply |
 | `lib/slack-report.ts` | The card's Block Kit, from an account record |
 | `lib/slack-follow.ts`, `lib/slack-follow-start.ts` | The durable follower and the one place it is started |
 | `lib/slack-api.ts` | Slack's Web API with the bot token, for the follower |
