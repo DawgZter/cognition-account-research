@@ -11,7 +11,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | Account agent | `agent/tools/` | Resolves the company, delegates to the specialists, reads the saved record back, and records one recommended contact. It can also ask for contact details, the reporting tree and org chart photos itself. |
 | `buying_group` | `agent/subagents/buying_group/` | Finds and publishes who to approach, with evidence, and chooses its own enrichment. |
 | `signals`, with `scout` | `agent/subagents/signals/` | Reads public sources and publishes only findings it can quote from a source it read. Scouts search in parallel and publish nothing. |
-| `outreach` | `agent/subagents/outreach/` | Drafts one email and one LinkedIn note, only when a rep asks. It saves them for review and has no tool that sends. |
+| `outreach` | `agent/subagents/outreach/` | Drafts one email and one LinkedIn note, only when a rep asks. It saves them for review and has no tool that sends. A rep sends a saved draft themselves, from a private review in Slack. |
 | `knowledge` | `agent/subagents/knowledge/` | Checks Cognition's own pages for product, positioning and customer story changes, and publishes dated updates with the passage quoted. |
 
 `buying_group` and `signals` run at the same time. The research tools work only inside a run that `POST /eve/v1/research` opened. With no model configured the agent runs `scripted_account_pass` instead: a fixed sequence with no model call and no judgment. A deployed server refuses to research in that mode.
@@ -87,6 +87,13 @@ Names only. `GET /eve/v1/research` reports which are in effect.
 | `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | The Slack app. The secret verifies what arrives on the Slack route, and is what the [Slack ingress](../slack-ingress/README.md) signs with as `SLACK_UPSTREAM_SIGNING_SECRET`. The token posts the account card and, outside a request, keeps it current. On the review project both are set for Production: the ingress forwards to the production release. |
 | `SLACK_ALLOWED_CHANNELS` | The Slack conversations the app answers in: conversation ids (`C…`, `G…`, `D…`), never channel names, separated by commas or spaces. `*` is every conversation. Unset, a local server answers everywhere and a deployed server answers nowhere, and says nothing in Slack about it. Set for Production on the review project. |
 | `ACCOUNT_PAGE_ORIGIN` | Where the account pages are served, for the link on every Slack card. Default `https://cognition-gtm-review.vercel.app`. |
+| `GMAIL_CONNECTOR` | The Vercel Connect connector each rep signs in to Google through, by its UID (`accounts.google.com/account-research-gmail`). It needs the scopes `gmail.readonly` and `gmail.compose`. Unset, the email review says Gmail is not set up. |
+| `GMAIL_SEND_ENABLED` | `true` lets a rep send an email or a reply from their review. Unset, a review can only save the draft to the rep's own Gmail. |
+| `UNIPILE_API_KEY` | This server's own UniPile service key, for `https://api.unipile.com/v2`. Unset, LinkedIn is not set up. |
+| `LINKEDIN_ACCOUNTS` | Which UniPile account is which rep's LinkedIn: `<Slack user id>=<UniPile account id>`, such as `U0123ABCD=acc_x1y2z3`, separated by commas. A pin may end in `=<public name or name on the profile>`, and then holds only while UniPile says the account is that member's. A rep with no pin has no LinkedIn here. |
+| `LINKEDIN_SEND_ENABLED` | `true` lets a rep send an invite or a message from their review. Unset, there is no LinkedIn review at all. |
+| `OUTREACH_SENDER_DOMAINS` | Optional. The mailbox domains a rep may send from, separated by commas. Unset, any mailbox the rep signed in to. |
+| `OUTREACH_SANDBOX_EMAIL`, `OUTREACH_SANDBOX_LINKEDIN` | Optional, for trying the flow without writing to a prospect. Every email goes to that address, and every LinkedIn note to that profile, whoever the draft is for. The review says so. |
 
 ## Scripts
 
@@ -108,7 +115,7 @@ A rep mentions the app with a company domain. The thread under that message beco
 1. **Name the account.** `@app example.com` posts the card in the thread. For a domain nobody has researched it offers to research it. For a saved account it shows what the record holds to act on. No model runs and nothing is looked up.
 2. **Confirm.** Research, or Refresh on a saved account, starts the run the account page's own button starts: `startResearch` in `lib/research-start.ts` admits it for both, and the request goes to the account's own session through the research channel. A second click joins the run at work.
 3. **Watch one message.** The card is rewritten in place from the saved record. While the run is open it shows the run's parts as a progress block, and the first finding appears as soon as it is saved. It links to `/accounts/<domain>` throughout. A durable follower does this (`lib/slack-follow.ts`), so it outlives the request that started it, and it stops when the run has closed.
-4. **Ask in the thread.** A later message in the thread goes to the account agent with the account named, with a mention of the app or without one. It answers from the saved record (`review_account`) and can draft through `outreach`: the drafts are its reply in the thread, and nothing is sent to anyone outside it. For what the record does not hold it may make one fast public search, and says which part of its answer is which. It cannot start research: that is the card's button.
+4. **Ask in the thread.** A later message in the thread goes to the account agent with the account named, with a mention of the app or without one. It answers from the saved record (`review_account`) and can draft through `outreach`: the drafts are its reply in the thread, and nothing is sent to anyone outside it. For what the record does not hold it may make one fast public search, and says which part of its answer is which. It cannot start research: that is the card's button. A private review lets the rep save the email in Gmail or send from their own Gmail or LinkedIn account. See [Sending from a thread](#sending-from-a-thread).
 
 **A mention or a direct message with no domain.** In a thread that has no account, a message put to the app that names no domain goes to the account agent as a question (`WITHOUT_DOMAIN` in `agent/channels/slack.ts`). It is how a rep asks about a competing tool or the tools market: the agent answers from the `cognition-competition` skill and `competitive_reference`, with the research's date, and says nothing about any company's tools. It opens no account, starts no research and searches nothing. A company named without its domain gets one sentence asking for the domain. The same check on `SLACK_ALLOWED_CHANNELS` comes first, so outside the allowed conversations nothing is answered, and a direct message is answered only when its own `D…` id is on the list. Each such message costs one model call. A server with no model replies, to the rep alone, with how an account is opened. A message that names more than one domain still gets “One account to a thread”. A vendor's own domain in a question, such as `capy.ai`, is read as an account to open: ask by the tool's name.
 
@@ -164,6 +171,36 @@ A run still marked open that has saved nothing for twenty minutes has stopped, a
 | `test/slack-account.test.mjs` | The card and its operations against a recorded Slack, with retries, refusals and a deleted card |
 | `test/slack.test.mjs` | Signed events and clicks through `eve dev` against a stand-in Slack API on loopback |
 
+### Sending from a thread
+
+A draft leaves only by the press of the rep it was shown to. The agent has no tool that sends.
+
+| Step | What happens |
+| --- | --- |
+| The rep asks | “send it”, “reply with that”, “put it in my drafts”, “send the LinkedIn note”, in the account's thread. The agent calls `review_outreach` with the account and `email` or `linkedin`. It passes no text and no recipient. |
+| The review is made | From the saved records (`prepareOffer` in `lib/outreach-delivery.ts`): the latest saved copy for the person, the work address or LinkedIn profile the account record holds, and the sender read from the rep's own Gmail or pinned LinkedIn account. It is saved as `outreach-offers/<id>`, naming the one Slack user who may act on it. Nothing is written to a provider. |
+| The rep sees it, alone | In a channel as a message only they can see. In their direct conversation with the app as an ordinary message. It shows who it goes to, which mailbox or LinkedIn account it goes from, the subject and the exact text. An email is a reply where the mailbox already has a conversation with the person, and the review names that conversation and offers “New email instead”. |
+| The rep presses | Send, Save as Gmail draft, Send invite or Send as message. Slack asks once more before a send. The click arrives signed at `onInteraction`, not at the agent, and `actOnOffer` holds it against the review's rep and conversation and against the records as they stand: a newer draft, another address on file, another mailbox, or a conversation with a newer message closes the review instead of sending. |
+| It is written once | The review is taken in one step with the check that it may be, and remembers each click by Slack's id for it. Then the target is taken in a ledger, `outreach-targets/<hash>`: the same text to the same address, or one invite from one LinkedIn account to one profile. Only the press that holds both makes the one request. |
+| The review says how it ended | Sent or saved, when the provider confirmed it. Refused, with the provider's reason, when nothing was written: the rep can press again. Not confirmed, for a timeout, a server error or an answer that confirms nothing: the rep is told to check Gmail or LinkedIn, and it is never sent again from Slack. |
+
+**Whose account.** There is no shared sender. Gmail is each rep's own sign-in through Vercel Connect, kept under their Slack user (`slack:<team>:<user>`): a rep with none is shown a private sign-in link, and the mailbox is read from Gmail before every write. LinkedIn is the UniPile account pinned to the rep's Slack id in `LINKEDIN_ACCOUNTS`, read from UniPile before every use: it has to be that account, a LinkedIn one, working and not locked, and the name shown as the sender is the one UniPile reads for its owner. On LinkedIn the member at the profile address is looked up as the rep's account only after their press, and the write goes to the id that lookup returned, and only when the lookup names the same profile. An invite is not sent to someone already connected or already invited, and a message goes only to a first-degree connection: no InMail.
+
+**Connecting.** `@app connect gmail`, `reconnect gmail` or `connect linkedin`, as a mention or a direct message, is answered with no model: the rep is shown how their own account stands, with a Gmail sign-in link where one is needed. In a thread the agent does the same through `connect_account`. LinkedIn is connected in UniPile and pinned by the operator, so for LinkedIn it only reports.
+
+| File | Responsibility |
+| --- | --- |
+| `lib/outreach-delivery.ts` | The review as a record, the one press, the ledger, and what is known of the outcome |
+| `lib/outreach-accounts.ts` | The settings, the rep's mailbox through Vercel Connect, the rep's pinned LinkedIn account |
+| `lib/gmail.ts`, `lib/unipile.ts` | The requests to Gmail and to UniPile v2, and how each answer is read |
+| `lib/slack-outreach.ts` | The review's Block Kit, showing it to one person, the click, and the two entry points from a turn |
+| `agent/tools/review_outreach.ts`, `agent/tools/connect_account.ts` | The agent's two tools: show the review, show the connection |
+| `test/outreach-delivery.test.mjs`, `test/outreach-providers.test.mjs` | The flow and the provider requests, against stand-ins. Nothing in them reaches Slack, Google, UniPile or LinkedIn |
+
+What has been checked against the real services, on the hosted deployment on 9 December 2026: the pilot rep's pinned LinkedIn account was read from UniPile and named as theirs, and a Gmail sign-in link was made for them. No draft has been saved to Gmail and nothing has been sent from Gmail or LinkedIn yet, so before `GMAIL_SEND_ENABLED` or `LINKEDIN_SEND_ENABLED` is set, try each with the sandbox settings. One thing the UniPile SDK's types do not state is that a member can be looked up by the public name in their profile address. If UniPile refuses that, every LinkedIn send ends as refused with nothing written, and `member` in `lib/unipile.ts` is where to change it.
+
+The ledger has no account in its key, on purpose: one person can be on two accounts' records, and the same words still reach their address or profile once. A test that sends from several stand-in accounts gives each its own address and profile (`test/outreach-delivery.test.mjs`).
+
 The Slack app (Account Research Agent) needs the bot scopes `app_mentions:read` and `chat:write`, the `app_mention` event, and Interactivity switched on. Direct messages work the same way and need `message.im` and `im:history`. The app must be a member of the channel it is mentioned in.
 
 A message that mentions nobody reaches the app only when it is subscribed to the channel's messages: the bot event `message.channels` with the scope `channels:history` for a public channel, and `message.groups` with `groups:history` for a private one. The pilot's app has them, and the ingress logs `forwarded message C… <ts> → 200` for each such message. Without them Slack sends nothing, and no log anywhere shows it. A new scope takes effect once the app is reinstalled in the workspace.
@@ -178,7 +215,7 @@ The token and secret are the two settings above: the app is installed in one wor
 
 The loopback test exercises a signed mention, confirmation and admission to the shared research session. A workspace that refuses the progress block gets the card once more with progress as text, which then stays that way for the thread.
 
-Not built yet: starting from a company name instead of a domain, and draft buttons on the card. Until a model is configured (`RESEARCH_MODEL`), a question in a thread is answered with a pointer to the account page.
+Not built yet: starting from a company name instead of a domain, draft buttons on the account's card, editing a draft inside the review (ask the agent for a new version instead), and connecting LinkedIn from Slack. Until a model is configured (`RESEARCH_MODEL`), a question in a thread is answered with a pointer to the account page.
 
 ### The Socket Mode relay
 

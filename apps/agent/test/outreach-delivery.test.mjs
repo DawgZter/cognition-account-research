@@ -47,13 +47,15 @@ const finding = {
   runId: 'run',
 };
 // A researched account: Ada with a work address at the account's own domain and a LinkedIn profile, and
-// Grace with neither.
+// Grace with neither. Each account's Ada is her own person, with an address and a profile of her own: the
+// ledger keeps the same words from reaching one address or one profile twice, whichever account asks.
+const profileOf = (domain) => 'https://www.linkedin.com/in/ada-' + domain.split('.')[0];
 async function researched(domain) {
   await research.admitRun(domain, (kind) => store.newRun(kind, 'agent', 'test model'), 900_000);
   await store.updateAccount(domain, (account) => {
     account.identity = { status: 'resolved', source: 'test', name: 'Example Systems', industry: 'Software', headcount: 1200 };
     account.people = {
-      'ada-lovelace': person('ada-lovelace', 'Ada Lovelace', 'VP Engineering', { email: { status: 'found', value: 'ada@' + domain }, linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' }),
+      'ada-lovelace': person('ada-lovelace', 'Ada Lovelace', 'VP Engineering', { email: { status: 'found', value: 'ada@' + domain }, linkedinUrl: profileOf(domain) }),
       'grace-hopper': person('grace-hopper', 'Grace Hopper', 'Head of Platform'),
     };
     account.signals = { status: 'available', runId: account.run.id, startedAt: account.run.startedAt, findings: [structuredClone(finding)], tools: [], orgs: [] };
@@ -361,7 +363,8 @@ test('a LinkedIn note goes from the rep’s own account, as an invite once to a 
   await drafted(domain);
   const account = linkedin();
   const deps = { settings: settings(), seat: account.seatOf, mailbox: gmail().mailbox };
-  const PROFILE = 'https://www.linkedin.com/in/ada-lovelace';
+  const PROFILE = 'https://www.linkedin.com/in/ada-linkedin';
+  assert.equal(profileOf(domain), PROFILE);
 
   // Switched off, there is no review at all.
   const off = await prepareOffer({ domain, channel: 'linkedin' }, REP, PLACE, { ...deps, settings: settings({ sendLinkedin: false }) });
@@ -377,7 +380,7 @@ test('a LinkedIn note goes from the rep’s own account, as an invite once to a 
   // The invite goes from the rep's account to the profile's public name, with the saved note.
   const invited = await actOnOffer(offer.id, press({ act: 'invite' }), deps);
   assert.deepEqual([invited.kind, invited.offer.state, invited.offer.act], ['done', 'sent', 'invite']);
-  assert.deepEqual(account.calls, [['invite', 'acc_rep00001', 'ada-lovelace', NOTE]]);
+  assert.deepEqual(account.calls, [['invite', 'acc_rep00001', 'ada-linkedin', NOTE]]);
   // One invite from one account to one profile, whatever a later review says.
   await save(domain);
   const next = await offered({ domain, channel: 'linkedin' }, deps);
@@ -387,7 +390,17 @@ test('a LinkedIn note goes from the rep’s own account, as an invite once to a 
   // As a message.
   const third = await offered({ domain, channel: 'linkedin' }, deps);
   const messaged = await actOnOffer(third.id, press({ act: 'message' }), deps);
-  assert.deepEqual([messaged.kind, messaged.offer.act, account.calls.at(-1)], ['done', 'message', ['message', 'acc_rep00001', 'ada-lovelace', NOTE]]);
+  assert.deepEqual([messaged.kind, messaged.offer.act, account.calls.at(-1)], ['done', 'message', ['message', 'acc_rep00001', 'ada-linkedin', NOTE]]);
+
+  // The same person on another account's record is the same profile. The words that reached her once do
+  // not reach her again, and neither does a second invite from the same LinkedIn account.
+  const twin = 'linkedin-twin.example';
+  await drafted(twin);
+  await store.updateAccount(twin, (record) => void (record.people['ada-lovelace'].linkedinUrl = PROFILE));
+  const sameWords = await actOnOffer((await offered({ domain: twin, channel: 'linkedin' }, deps)).id, press({ act: 'message' }), deps);
+  assert.deepEqual([sameWords.kind, /This exact message was already sent to Ada Lovelace\. Nothing was sent again\./.test(sameWords.why)], ['closed', true]);
+  const sameInvite = await actOnOffer((await offered({ domain: twin, channel: 'linkedin' }, deps)).id, press({ act: 'invite' }), deps);
+  assert.deepEqual([sameInvite.kind, /An invite to Ada Lovelace was already sent from this LinkedIn account/.test(sameInvite.why), account.calls.length], ['closed', true, 2]);
 
   // LinkedIn says no: nothing went, and the rep can choose the other way.
   const refusing = linkedin({ write: (kind) => (kind === 'message' ? { ok: false, outcome: 'refused', detail: 'You are not connected with them on LinkedIn, so a message cannot be sent. It can go as an invite instead.' } : { ok: true, id: 'li-2' }) });

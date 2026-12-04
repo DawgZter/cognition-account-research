@@ -24,19 +24,21 @@ export const subjectOf = (actor: Actor) => ({ type: 'user' as const, id: `slack:
 // ---------------------------------------------------------------- Settings
 const listed = (value: string | undefined) => (value ?? '').split(/[\s,]+/).filter(Boolean);
 // A pin is <Slack user id>=<UniPile account id>, such as U0123ABCD=acc_x1y2z3. Pins are separated by
-// commas, semicolons, spaces or lines. A pin may end in =<whose LinkedIn it is>, as the public name in
-// their profile address or the name on the profile: pins that carry one are separated by commas,
-// semicolons or lines, since a name can hold a space. Anything that is not an id where an id belongs is
-// not a pin, and its rep has no LinkedIn here.
+// commas, semicolons or lines, and plain ones by spaces too. A pin may end in =<whose LinkedIn it is>, as
+// the public name in their profile address or the name on the profile. A name can hold a space, so such a
+// pin stands alone between commas, semicolons or line ends. Anything that is not an id where an id
+// belongs is not a pin, and its rep has no LinkedIn here.
 export type LinkedinPin = { accountId: string; expected?: string };
 function linkedinPins(value: string | undefined) {
   const pins = new Map<string, LinkedinPin>();
-  const plain = listed(value);
-  const entries = plain.every((entry) => entry.split('=').length === 2) ? plain : (value ?? '').split(/[\n,;]+/);
-  for (const entry of entries) {
-    const [user, accountId, ...rest] = entry.split('=').map((piece) => piece.trim());
-    const expected = rest.join('=').replace(/\s+/g, ' ').trim();
-    if (/^[UW][A-Z0-9]{6,}$/i.test(user ?? '') && isAccountId(accountId)) pins.set(user.toUpperCase(), { accountId, ...(expected ? { expected } : {}) });
+  for (const segment of (value ?? '').split(/[\n,;]+/)) {
+    const words = segment.trim().split(/\s+/).filter(Boolean);
+    // Several plain pins with spaces between them, or one pin, which may carry a name.
+    for (const entry of words.every((word) => word.split('=').length === 2) ? words : [segment]) {
+      const [user, accountId, ...rest] = entry.split('=').map((piece) => piece.trim());
+      const expected = rest.join('=').replace(/\s+/g, ' ').trim();
+      if (/^[UW][A-Z0-9]{6,}$/i.test(user ?? '') && isAccountId(accountId)) pins.set(user.toUpperCase(), { accountId, ...(expected ? { expected } : {}) });
+    }
   }
   return pins;
 }

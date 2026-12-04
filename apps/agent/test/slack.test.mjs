@@ -220,5 +220,19 @@ test('a mention with a domain becomes one card, and Research on it runs the acco
   assert.ok((await send(event(hello))).ok);
   await until(() => requests.filter((request) => request.method === 'chat.postEphemeral').length > before, 'The mention without a domain got no answer');
   assert.equal(cards().length, 1);
+
+  // A mention that only asks to connect Gmail is answered with no model, to the rep alone. This server
+  // has no Gmail connector, so that is what it says, and it opens nothing and asks no provider.
+  const connect = { type: 'app_mention', user, team, channel, text: `<@${bot}> connect gmail`, ts: at(70), event_ts: at(70) };
+  assert.ok((await send(event(connect))).ok);
+  const status = await until(() => requests.find((request) => request.method === 'chat.postEphemeral' && request.text === 'Gmail is not set up on this server.'), 'The request to connect Gmail got no answer');
+  assert.deepEqual([status.user, status.channel, status.thread_ts], [user, channel, undefined]);
+  // A press on an outreach review that does not exist sends nothing and says so to the one who pressed.
+  // (test/outreach-delivery.test.mjs holds what a press on a real review does.)
+  const stray = { type: 'button', action_id: 'outreach_send', value: 'a'.repeat(24), text: { type: 'plain_text', text: 'Send' } };
+  assert.ok((await send({ type: 'block_actions', user: { id: user, team_id: team }, team: { id: team }, api_app_id: 'A0EXAMPLE', trigger_id: 'local-trigger-2', channel: { id: channel }, container: { type: 'message', channel_id: channel, message_ts: at(80), thread_ts: root, is_ephemeral: true }, actions: [stray] }, true)).ok);
+  const gone = await until(() => requests.find((request) => request.method === 'chat.postEphemeral' && String(request.text).startsWith('This review can no longer be used.')), 'The press on a review that does not exist got no answer');
+  assert.equal(gone.user, user);
+  assert.equal(cards().length, 1);
   assert.doesNotMatch(JSON.stringify(requests), /arcwell|meridian|fictional/i);
 });
