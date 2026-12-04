@@ -11,7 +11,8 @@
     "photos": "node scripts/backfill-photos.mjs",
     "plays": "node scripts/embed-plays.mjs",
     "seed:hosted": "node scripts/seed-hosted-store.mjs",
-    "org-tree": "node scripts/org-tree.mjs"
+    "org-tree": "node scripts/org-tree.mjs",
+    "slack:socket": "node scripts/slack-socket.mjs"
   },
   "type": "module",
   "private": true,
