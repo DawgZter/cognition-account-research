@@ -27,7 +27,14 @@ Stop the servers with Ctrl+C. If an Eve server is already running for this check
 
 ## Research and draft for a real account
 
-Configure a [model and providers](apps/agent/README.md#settings), sign in to the local Deepline CLI, and run `npm run dev` without the fixture overrides. The web page starts or refreshes research. To request the full research-and-draft workflow locally, substitute a target domain for `example.com`:
+Stop the fixture server. Set a [model credential](apps/agent/README.md#settings) in your shell and sign in to Deepline. The CLI installed by `npm run setup` can be used directly. On a machine that already has a Deepline sign-in, skip the registration command.
+
+```zsh
+./apps/agent/node_modules/.bin/deepline auth register
+DEEPLINE_BIN="$PWD/apps/agent/node_modules/.bin/deepline" ORG_CHART_SOURCE=deepline npm run dev
+```
+
+This runs live provider lookups. In another terminal, use a target domain in place of `example.com` to request research and drafts together:
 
 ```zsh
 curl -sS http://127.0.0.1:4317/eve/v1/research \
@@ -35,7 +42,7 @@ curl -sS http://127.0.0.1:4317/eve/v1/research \
 curl -sS 'http://127.0.0.1:4317/eve/v1/outreach?domain=example.com'
 ```
 
-The first call starts asynchronous work. Read the drafts after research has found a contact and evidence. Each draft version includes its sources or finding references. The [outreach API](docs/account-research.md#outreach-drafts-and-feedback-on-request) also accepts feedback and returns the revised copy. Delivery stays with the rep.
+The first call starts asynchronous work. Follow the run on the account’s Activity page, then repeat the second call. A saved version contains the email and LinkedIn note under `drafts[].copy`, along with references to its findings. If the agent finds no evidence worth raising, there may be no draft. The [outreach API](docs/account-research.md#outreach-drafts-and-feedback-on-request) also accepts feedback and returns the revised copy. Delivery stays with the rep.
 
 ## Implementation and rollout
 
@@ -53,9 +60,9 @@ For rollout, start with a small named-account list. Ask reps to check the propos
 | [Account pages](apps/web/app) | Entry form at `/` and saved research at `/accounts/<domain>`, including People, Org chart, Agentic tools, Signals and Activity |
 | [Account research](docs/account-research.md) | Evidence checks, reporting lines, buying roles, drafting and feedback |
 | [Cognition knowledge](apps/agent/agent/skills) | Product positioning, customer proof and the source register. A [daily check](apps/agent/agent/schedules/cognition-knowledge.md) publishes sourced changes. |
-| [Competitive landscape](docs/competitive-landscape.md) | Questions and public examples for assessing the tools an account uses |
+| [Competitive landscape](docs/competitive-landscape.md) | Public examples for reps. The agent uses the [competition guide](apps/agent/agent/skills/cognition-competition/SKILL.md) to plan its searches. |
 | [Slack ingress](apps/slack-ingress/README.md) | Signed events and card actions forwarded to the same research service |
-| [Review deployment](https://cognition-gtm-review.vercel.app) | Password-protected account pages. The [service configuration](vercel.ts) routes `/eve/v1/*` to the agent. |
+| [Review deployment](https://cognition-gtm-review.vercel.app) | Account pages for reviewers with the deployment password. The local walkthrough is available without it. The [service configuration](vercel.ts) routes `/eve/v1/*` to the agent. |
 
 Run the checks from the repository root:
 

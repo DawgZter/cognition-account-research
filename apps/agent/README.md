@@ -84,7 +84,7 @@ Run these in `apps/agent`.
 
 A rep mentions the app with a company domain. The thread under that message becomes the account's, and one card in it shows the account from then on.
 
-1. **Name the account.** `@app ramp.com` posts the card in the thread. For a domain nobody has researched it offers to research it. For a saved account it shows what the record holds to act on. No model runs and nothing is looked up.
+1. **Name the account.** `@app example.com` posts the card in the thread. For a domain nobody has researched it offers to research it. For a saved account it shows what the record holds to act on. No model runs and nothing is looked up.
 2. **Confirm.** Research, or Refresh on a saved account, starts the run the account page's own button starts: `startResearch` in `lib/research-start.ts` admits it for both, and the request goes to the account's own session through the research channel. A second click joins the run at work.
 3. **Watch one message.** The card is rewritten in place from the saved record. While the run is open it shows the run's parts as a progress block, and the first finding appears as soon as it is saved. It links to `/accounts/<domain>` throughout. A durable follower does this (`lib/slack-follow.ts`), so it outlives the request that started it, and it stops when the run has closed.
 4. **Ask in the thread.** A later message in the thread goes to the account agent with the account named, with a mention of the app or without one. It answers from the saved record (`review_account`) and can draft through `outreach`: the drafts are its reply in the thread, and nothing is sent to anyone outside it. For what the record does not hold it may make one fast public search, and says which part of its answer is which. It cannot start research: that is the card's button.
@@ -149,7 +149,7 @@ Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/READM
 
 For the deployment target, signing setup and behavior across releases, see the [ingress operating guide](../slack-ingress/README.md#the-target-is-production).
 
-`SLACK_ALLOWED_CHANNELS` decides where the app answers at all. A mention, a direct message, an edit and a click are all held to it, and outside the conversations it names the app does nothing and says nothing. Production is closed while it is unset: a click starts paid research, so a deployed server takes one only where it has been told to. The private pilot sets it to `C0B7C6ZP19A`, the one channel the pilot runs in. A direct message is answered only when its own `D…` conversation id is on the list.
+`SLACK_ALLOWED_CHANNELS` decides where the app answers at all. A mention, a direct message, an edit and a click are all held to it, and outside the conversations it names the app does nothing and says nothing. Production is closed while it is unset: a click starts paid research, so a deployed server takes one only where it has been told to. A direct message is answered only when its own `D…` conversation id is on the list.
 
 The token and secret are the two settings above: the app is installed in one workspace, and an install through Vercel Connect would change how `lib/slack-api.ts` finds its token.
 
@@ -159,39 +159,12 @@ Not built yet: starting from a company name instead of a domain, and draft butto
 
 ### The Socket Mode relay
 
-The [Slack ingress](../slack-ingress/README.md) replaces this relay for delivery. With Socket Mode switched off in the app's manifest the relay receives nothing. Its `--check` and `--replay` still work, because they open no socket: they post to the route directly, signed with the deployment's own secret.
+Hosted Slack traffic uses the [HTTP ingress](../slack-ingress/README.md). For local Socket Mode or replaying a missed mention, run the [relay](scripts/slack-socket.mjs) from `apps/agent`. Set `SLACK_RELAY_TARGET`, `SLACK_ALLOWED_CHANNELS` and `SLACK_SIGNING_SECRET`. A protected target also needs `VERCEL_AUTOMATION_BYPASS_SECRET`.
 
-`npm run slack:socket` (`scripts/slack-socket.mjs`, rules in `lib/slack-relay.mjs`) opens the app's Socket Mode connection and posts what arrives to the agent's Slack route, as the request Slack itself would have sent, signed with the app's signing secret. It is a relay and nothing else. It reads no account, starts no research and holds no state, and the server it forwards to still decides everything a rep sees. It uses Node's own WebSocket and adds no package.
-
-| Setting | For |
+| Command | Purpose |
 | --- | --- |
-| `SLACK_APP_TOKEN` | The app-level token (`xapp-…`, `connections:write`). Only the relay holds it. |
-| `SLACK_SIGNING_SECRET` | The app's signing secret. It must be the one the agent verifies with. |
-| `SLACK_RELAY_TARGET` | The one address it posts to. For `--check` and `--replay` against the release Slack reaches, that is `https://cognition-gtm-review.vercel.app/eve/v1/slack`, the address the ingress forwards to. `http://127.0.0.1:<port>/eve/v1/slack` is for QA. Any other scheme, path, query or sign-in is refused, and a redirect is an error. |
-| `SLACK_ALLOWED_CHANNELS` | The conversation ids it forwards from. Required here, as ids: the relay takes no `*`. The pilot is `C0B7C6ZP19A`. |
-| `SLACK_TEAM_ID`, `SLACK_APP_ID` | Optional pins. Set, anything from another workspace or app is dropped. |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | Optional, for a deployment behind Vercel's protection. Sent as `x-vercel-protection-bypass`, to an https target only. |
-| `SLACK_BOT_TOKEN` | Only to replay a missed mention. |
+| `npm run slack:socket -- --check` | Send a signed handshake to verify the target. |
+| `npm run slack:socket` | Forward events while Socket Mode is enabled. Run one relay and set `SLACK_APP_TOKEN` with the `connections:write` scope. |
+| `npm run slack:socket -- --replay --channel "$channel_id" --ts "$message_ts"` | Replay a missed mention using its original channel and timestamp. Set `SLACK_BOT_TOKEN` with the channel’s history scope. For a threaded mention, add `--thread-ts "$parent_ts"`. |
 
-Every setting comes from the environment, and none is printed: a log line holds a time, the kind of thing forwarded, the conversation id, the message ts and the status. The agent it forwards to needs its own `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` and `SLACK_ALLOWED_CHANNELS`.
-
-```zsh
-cd apps/agent
-npm run slack:socket -- --check    # reads the settings and proves the route takes this signature
-npm run slack:socket               # connects, and forwards until stopped
-```
-
-It forwards mentions and messages that people wrote, and button clicks, from the allowed conversations. The agent's own card and its updates come back from Slack as messages and are never sent round again. Before it connects it sends the route Slack's own `url_verification` handshake, so a wrong address, a wrong signing secret or a protection page stops it there instead of losing a mention later. It tells Slack at once that an envelope arrived and then delivers it. A delivery that did not get through (a failed connection, or a 5xx or 429 answer) is tried three times. A refusal (4xx) and a timeout are not retried, and the log says `NOT DELIVERED` with the command to replay it. It opens a fresh connection every twenty minutes and whenever Slack asks, and reconnects with a growing wait after a close.
-
-Run it supervised, on one machine. Nothing restarts it, and a second copy on another machine would share the app's events with the first.
-
-**Replaying a missed mention.** A mention sent while no relay was connected is not delivered later. It can be put through the route as itself:
-
-```zsh
-npm run slack:socket -- --replay --channel C0B7C6ZP19A --ts 1765250000.000100
-npm run slack:socket -- --replay --channel C0B7C6ZP19A --ts 1765250009.000100 --thread-ts 1765250000.000100
-```
-
-The relay reads that message from Slack with the bot token (`conversations.history`, which needs the conversation's history scope: `channels:history`, or `groups:history` for a private channel), checks that a person wrote it and that it mentions the app, and sends the `app_mention` event Slack would have sent, with the message's own timestamp. The card lands in that message's thread. A mention that already opened a card is recognised by its timestamp and posts nothing twice. A question in a thread that was already answered would be answered again, so replay only what got no reply. Where the app cannot read history, give the message as it was written with `--user U…` and `--text '<@U…> remote.com'`. A click is not replayed: press the button again.
-
-`test/slack-relay.test.mjs` exercises signature validation, retry handling and mention replay without opening a socket.
+Replay only a mention that went unanswered. A replayed follow-up may receive a second answer. To retry a missed button click, press the button again.

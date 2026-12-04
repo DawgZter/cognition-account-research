@@ -23,8 +23,8 @@ A slow or failing answer is retried within the read. A refusal, a missing chart 
 To add a tree to one saved account without a research run, use `npm run org-tree` in `apps/agent`. With `--from` it takes the tree from a saved response of the request above and calls no provider. It changes the account's tree and nothing else, never creates an account, and writes only with `--write`.
 
 ```zsh
-npm run org-tree -- tldraw.com --from /path/to/saved-response.json
-npm run org-tree -- tldraw.com --from /path/to/saved-response.json --write
+npm run org-tree -- example.com --from /path/to/saved-response.json
+npm run org-tree -- example.com --from /path/to/saved-response.json --write
 ```
 
 The command writes to whichever account store its environment selects, as the apps do: the local files by default, or the hosted store when it is run with `ACCOUNT_STORE=blob` and that store's `BLOB_READ_WRITE_TOKEN`.
@@ -45,11 +45,11 @@ What a run does not ask for is not done. When the run closes, a contact field no
 
 A refresh starts a new run with fresh allowances and the same rule. The agent reads where the account stands first, sees what an earlier run left (fields that missed or were never tried, a tree not read, rows waiting, a photo pass that stopped on an error) and chooses what to take up. A run that stopped part-way is replaced by the next refresh, and nothing it left unfinished resumes by itself. A photo pass that is already at work is joined by a second launch, never doubled.
 
-The agent requests roster photos through its research tools.
-
 ## Signals, agentic tools and the recommended outreach
 
 The account agent starts two specialists in the same step, so they work at the same time: `buying_group` finds people, and `signals` researches what public sources show about the company’s engineering work and which agentic tools its teams use. Each call to a specialist is an Eve task, which is what makes the two run together. The account agent waits for both, reads the record back, and writes the recommended outreach itself. A third specialist, `outreach`, is no part of this and is described further down.
+
+On the account pages, Intent and Posts are one tab, Signals. Addresses under `/intent` and `/posts` redirect to it.
 
 The signals specialist chooses how to search. For a small company it searches directly. When two or three lanes are independent (repositories, engineering writing, what people said in public) it hands each to a `scout`, a nested agent, in one step. Scouts started in one step run at once, each as its own task, and return the sources they read. A scout has no tool that writes to the page. The specialist puts what they bring back beside its own results, interprets it, and publishes.
 
@@ -77,7 +77,7 @@ The overview’s Recommended outreach is the account agent’s own reading of bo
 
 ### How long a finding stays worth raising
 
-Nothing stays timely for a fixed time. The first version let every recent source carry a reason to write now for 92 days. Karim’s note on it: “i guess its actually case by case for the signal but i imagine for quite a few things theres like a 3 month cutoff but yea even then certain things at 3 months are too stale and its like max 30 days or something”. So the length is a judgement made for each finding, by the agent that read its sources, and code holds only the edges of it (`apps/agent/lib/signals.ts`).
+A hiring announcement and a multi-quarter migration can both be relevant, but they age at different rates. The signals specialist estimates how long each finding is useful from its sources. The timing rules in `apps/agent/lib/signals.ts` bound that estimate.
 
 | Question | Whose judgement | What code holds |
 | --- | --- | --- |
@@ -159,8 +159,6 @@ The mechanical gate alone is not enough. Prose turned “With regard to the Atla
 
 The change check compares the proof, since every figure about Cognition reaches the copy through it. A retired claim the copy makes in its own words, with no proof quoted, is not caught in code: the brief and the specialist’s instructions carry that.
 
-On the account pages, Intent and Posts are one tab, Signals. Addresses under `/intent` and `/posts` redirect to it.
-
 ## Personas plan the search and prove nothing
 
 The buying-group specialist plans its role searches from Cognition's ICP and persona guide. There is one copy of the guide, `apps/agent/agent/skills/cognition-icp-personas/SKILL.md`. The account agent loads it as a skill, and the specialist, which cannot load its parent's skills, mounts the same file as a skill of its own (`agent/subagents/buying_group/skills/cognition-icp-personas.ts` imports its text at build time). Edit the guide once and both agents read the change.
@@ -196,7 +194,7 @@ A fit to the search is retrieval evidence and nothing more. The search sets no b
 
 ## The research model
 
-The account agent and the buying-group specialist run the same model with the same settings (`lib/agent-model.ts`, from the choice in `lib/model.ts`). On a deployed server that is GPT-6.2 Sol through AI Gateway (`openai/gpt-6.2-sol`), at medium reasoning, on OpenAI's Ultrafast service tier.
+The account agent and its specialists, including the signals scout, use the shared model configuration (`lib/agent-model.ts`, from the choice in `lib/model.ts`). With the default AI Gateway configuration, the agent requests GPT-6.2 Sol (`openai/gpt-6.2-sol`), at medium reasoning, on OpenAI's Ultrafast service tier.
 
 | Setting | How it is sent | Why this way |
 | --- | --- | --- |
