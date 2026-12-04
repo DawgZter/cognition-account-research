@@ -45,6 +45,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RouteHandlerArgs } from 'eve/channels';
 import { defaultSlackAuth, slackChannel, type SlackChannelState, type SlackHandle, type SlackInboundMessageContext, type SlackMentionResult, type SlackMessage, type SlackThread } from 'eve/channels/slack';
 import { normalizeDomain } from '../../lib/domain.ts';
+import { lookupAsk, showLookups } from '../../lib/linkedin-mcp.ts';
 import { modelChoice } from '../../lib/model.ts';
 import { researchKey } from '../../lib/research-start.ts';
 import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, threadAccount, type SlackCall } from '../../lib/slack-account.ts';
@@ -94,6 +95,7 @@ const inThread = (domain: string) =>
     `If the rep asks for an email, a LinkedIn note or drafts, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe, and give the drafts in your reply in this thread. Nothing is sent to anyone outside it: the rep reviews and sends.`,
     `If the rep asks for something to go out from their own account, call review_outreach for ${domain}. It sends nothing: it shows that rep alone exactly what would go, with the controls to send it, and only their own press there sends. That is a saved email or LinkedIn note to send, to send as a reply or to save to their Gmail drafts. It is also connecting with someone on LinkedIn with no note, which is kind “connect”: it needs no saved copy, so call it at once, and never answer with steps for the rep to do by hand or say it cannot be done. And it is the saved LinkedIn copy as a comment under that person’s post, which is kind “comment” with the link the rep gave. Say who by the key of the person the rep means, also when they wrote “him”, “her” or “them” of someone this thread has been discussing.`,
     'If the rep asks whether they are connected with someone on LinkedIn, whether an invitation or a message was answered, or what was last said there, call check_relationship. If they ask to connect or check their own Gmail or LinkedIn account, call connect_account. Never say that anything was sent, and never write an address, a sign-in link or the words of a message yourself.',
+    'If the rep asks you to look something up on their own LinkedIn, call network_read. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there, and never answer from memory. If they ask to connect or check LinkedIn lookups, call network_connect.',
     'Another company needs its own thread: the rep mentions you with that domain in the channel.',
     'Answer in a few short sentences of plain text, with no headings and no tables.',
   ].join(' ');
@@ -107,6 +109,7 @@ const WITHOUT_DOMAIN = [
   'This Slack message is put to you, as a mention or a direct message, in a thread that has no account, and it names no company domain.',
   'If it asks about a competing tool, a rival, the agentic-tools market, how Devin differs from a tool, or what to say to an objection, answer it as your instructions describe under “Competing tools and the landscape”. Load the cognition-competition skill, and call competitive_reference for the detail, the source or the date behind a line, or for a tool the skill does not name. That is Cognition’s dated research. Reading it is not a search, so never say that you searched, checked or looked anything up. Give the research’s date, and say nothing about which tools any company uses, since no account is open here. A link that competitive_reference returned in this turn may be given, copied as it reads there, as the research’s own source.',
   'If it asks about one company and gives a name with no domain, ask for the domain in one sentence. Never guess a domain. An account opens when the rep mentions you with the company’s domain, such as vercel.com, in a message of its own.',
+  'If it asks you to look something up on the rep’s own LinkedIn, such as a search for people or their latest messages, call network_read as its description says. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there. If it asks to connect, reconnect or check LinkedIn lookups, call network_connect.',
   'For anything else, say in one sentence that you open a company’s account when you are mentioned with its domain, and that you answer questions about competing tools.',
   'You hold no account here, so call no research tool, do not call open_account_card, delegate to nobody and do not search the web.',
   'Answer in a few short sentences of plain text, with no headings and no tables.',
@@ -136,6 +139,16 @@ async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): 
   if (wanted && actor) {
     const threadTs = message.threadTs && message.threadTs !== message.ts ? message.threadTs : undefined;
     await showConnection(client(ctx), { channelId: message.channelId, threadTs, userId: actor.userId }, actor, wanted.service, wanted.again).catch((error) => console.error('The connection could not be shown: ' + said(error)));
+    return null;
+  }
+  // The same for LinkedIn lookups: “connect LinkedIn lookups”, and nothing else in the message. The rep
+  // is shown how their own sign-in to the lookup server stands, or a link to sign in, and nobody else sees
+  // it (lib/linkedin-mcp.ts). No model runs.
+  const lookups = ctx.edit ? null : lookupAsk(message.text);
+  const reader = lookups ? turnActor(auth) : null;
+  if (lookups && reader) {
+    const threadTs = message.threadTs && message.threadTs !== message.ts ? message.threadTs : undefined;
+    await showLookups(client(ctx), { channelId: message.channelId, threadTs, userId: reader.userId }, reader, lookups.again).catch((error) => console.error('The LinkedIn lookups could not be shown: ' + said(error)));
     return null;
   }
   const account = await threadAccount(message.channelId, message.threadTs);
