@@ -92,6 +92,9 @@ Names only. `GET /eve/v1/research` reports which are in effect.
 | `UNIPILE_API_KEY` | This server's own UniPile service key, for `https://api.unipile.com/v2`. Unset, LinkedIn is not set up. |
 | `LINKEDIN_ACCOUNTS` | Which UniPile account is which rep's LinkedIn: `<Slack user id>=<UniPile account id>`, such as `U0123ABCD=acc_x1y2z3`, separated by commas. A pin may end in `=<public name or name on the profile>`, and then holds only while UniPile says the account is that member's. A rep with no pin has no LinkedIn here. |
 | `LINKEDIN_SEND_ENABLED` | `true` lets a rep send an invite or a message from their review. Unset, there is no LinkedIn review at all. |
+| `LINKEDIN_MCP_CONNECTOR` | The Vercel Connect connector each rep signs in to the linkedin-automation MCP server through, by its UID. The server is `https://unipile-hosted-auth-callback.vercel.app/api/linkedin-automation-mcp/mcp`, its issuer `https://unipile-hosted-auth-callback.vercel.app` and its scope `linkedin-automation`. Unset, LinkedIn lookups are not set up. |
+| `LINKEDIN_MCP_IDENTITY_TOOL` | The server's tool that says which LinkedIn account a sign-in opens: `linkedin_connection_status`. Its `account_id` has to be the rep's pin in `LINKEDIN_ACCOUNTS`. Unset, LinkedIn lookups are not set up. |
+| `LINKEDIN_MCP_READ_TOOLS` | The server's tools the agent may call for a rep in their direct message, separated by commas or spaces, such as `linkedin_search_people, linkedin_latest_messages`. A name is callable only while the server lists it and marks it read-only. Unset, none is. |
 | `OUTREACH_SENDER_DOMAINS` | Optional. The mailbox domains a rep may send from, separated by commas. Unset, any mailbox the rep signed in to. |
 | `OUTREACH_SANDBOX_EMAIL`, `OUTREACH_SANDBOX_LINKEDIN` | Optional, for trying the flow without writing to a prospect. Every email goes to that address, and every LinkedIn note to that profile, whoever the draft is for. The review says so. |
 
@@ -214,6 +217,30 @@ One invitation goes from one LinkedIn account to one profile, with a note or wit
 What has been checked against the real services, on the hosted deployment on 9 December 2026: the pilot rep's pinned LinkedIn account was read from UniPile and named as theirs, and a Gmail sign-in link was made for them. No draft has been saved to Gmail and nothing has been sent from Gmail or LinkedIn yet, so before `GMAIL_SEND_ENABLED` or `LINKEDIN_SEND_ENABLED` is set, try each with the sandbox settings. The LinkedIn routes are UniPile's own, as its SDK types them (`@unipile/sdk` 2.77.0), and two things about them are not in those types. One is that a member can be read by the public name in their profile address. If UniPile refuses that, a review is still made, with LinkedIn's answer shown as unknown, every send ends as refused with nothing written, and `member` in `lib/unipile.ts` is where to change it. The other is that a post can be read by `activity:<number>`, which is how the Adapt GTM agent's working comment publisher reads one.
 
 The ledger has no account in its key, on purpose: one person can be on two accounts' records, and the same words still reach their address or profile once. A test that sends from several stand-in accounts gives each its own address and profile (`test/outreach-delivery.test.mjs`).
+
+### LinkedIn lookups, as the rep
+
+A rep can have the agent read LinkedIn as their own account, through their own sign-in to the linkedin-automation MCP server. It reads and never writes: every write stays with the press on a review, above.
+
+| Rule | How it is held |
+| --- | --- |
+| Whose sign-in | The token is asked of Vercel Connect as the Slack user whose message started the turn (`slack:<team>:<user>`), for the scope `linkedin-automation`. It goes to the server's one address and nowhere else, and no redirect is followed. |
+| Whose account | The rep needs a pin in `LINKEDIN_ACCOUNTS`. Before anything is offered the server's identity tool is called, and its answer has to be `{ ok: true, status: "connected", provider: "linkedin", account_id }` with the pinned account id. Another id is refused, and so is any other answer. |
+| Which tools | Named in `LINKEDIN_MCP_READ_TOOLS`, in the catalog the server lists at that moment, and marked `readOnlyHint` there. All three, each time. The input is held to the schema the server lists: its required fields, no field it does not name, and each field's type. |
+| Where | Only in the rep's direct message with the app. In a channel, a private channel or a group conversation `network_read` stops before Connect or the server is asked anything, so nothing the server returns is ever in a session other people write to. |
+| What stays with the rep | The sign-in link and how the connection stands are shown to the rep alone and are not returned to the model. What a lookup returns is not logged and not saved to an account. |
+
+**Connecting.** `connect LinkedIn lookups` or `reconnect LinkedIn lookups`, as a direct message or a mention, is answered with no model: the rep is shown how their sign-in stands, which read actions they have, and a sign-in link where one is needed. The agent does the same through `network_connect`. `connect LinkedIn` alone is still the account a note is sent from.
+
+| File | Responsibility |
+| --- | --- |
+| `lib/linkedin-mcp.ts` | The settings, the exchange with the server, the account and catalog checks, and the two entry points from a turn |
+| `agent/tools/network_connect.ts`, `agent/tools/network_read.ts` | The agent's two tools: show the connection, make one read |
+| `test/linkedin-mcp.test.mjs` | The exchange and the Slack side against stand-ins. Nothing in it reaches the server, Vercel, LinkedIn or Slack |
+
+Nothing here has been run against the server or Vercel Connect from this repository. The first `connect LinkedIn lookups` in a direct message is the check: it shows what the server lists against what the settings name. The rep's own `D…` conversation has to be in `SLACK_ALLOWED_CHANNELS` for a direct message to be answered at all.
+
+### The Slack app
 
 The Slack app (Account Research Agent) needs the bot scopes `app_mentions:read` and `chat:write`, the `app_mention` event, and Interactivity switched on. Direct messages work the same way and need `message.im` and `im:history`. The app must be a member of the channel it is mentioned in.
 

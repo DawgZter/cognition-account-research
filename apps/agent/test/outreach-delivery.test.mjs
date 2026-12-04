@@ -732,7 +732,9 @@ test('only a signed click reaches the code that sends, and the agent’s tools c
   // The clients that write to Gmail and LinkedIn are made in one place, for one Slack user at a time.
   assert.deepEqual(naming(/\b(gmailClient|unipileClient)\(/), ['lib/gmail.ts', 'lib/outreach-accounts.ts', 'lib/unipile.ts']);
   assert.deepEqual(naming(/\.(send|saveDraft|invite|message)\((mime|seat\.accountId)/), ['lib/outreach-delivery.ts']);
-  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts']);
+  // The LinkedIn lookups take the rep's Connect grant and pin from the same place, and nothing that writes
+  // (test/linkedin-mcp.test.mjs).
+  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/linkedin-mcp.ts', 'lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts']);
   assert.deepEqual(naming(/@vercel\/connect/), ['lib/outreach-accounts.ts']);
 
   // The Slack channel holds a press to the conversations it answers in before anything is read of it,
