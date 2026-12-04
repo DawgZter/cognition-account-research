@@ -31,6 +31,9 @@ const person = (key: string, name: string, title: string, over: object = {}) => 
   phone: field('pending'),
   ...over,
 });
+// The evidence the agent saves with a handle a profile lookup tied to one person (apps/agent/lib/x-discovery.ts):
+// who was asked about, by which LinkedIn address and name, the one handle answered, and the answer.
+const maeTied = { kind: 'lookup', person: 'mae', linkedinUrl: 'https://www.linkedin.com/in/mae', name: 'Mae Jemison', handle: 'maej', match: { status: 'found', candidates: 1, anchor: 'linkedin_url', linkedin: 'match', name: 'full', flags: [] as string[] } };
 const row = (id: string, name: string, title: string, department: string, tier: number, subTier: number, personKey?: string, photo?: object) => ({ id, name, firstName: name.split(' ')[0], lastName: name.split(' ')[1], title, department, tier, subTier, personKey, photo });
 const record: any = {
   schema: 1,
@@ -143,6 +146,32 @@ test('a researched account is drawn from its own record, at its own addresses', 
   // A profile is the live page it names. No source is saved as a snapshot, so none opens in the inspector.
   assert.deepEqual(m.people.mae.links, [{ kind: 'linkedin', label: 'LinkedIn', url: 'https://www.linkedin.com/in/mae' }]);
   assert.deepEqual([m.people.mae.profiles, m.people.annie.links], [[], []]);
+  // A person the account holds a verified X handle for gets that profile beside their LinkedIn one, as a
+  // link of its own and as the handle the posts are read under. The handle a lookup tied to them by the
+  // LinkedIn address the account holds stands, and so does one a page of the company's own site ties.
+  const holding = (evidence: object, handle = '@maej', also: (account: any) => void = () => {}) =>
+    changed(record, (account) => {
+      account.x = { handles: [{ handle, owner: 'person', person: 'Mae Jemison', evidence, verifiedAt: '2026-12-07T10:04:00.000Z', runId: 'run-2' }], searches: [] };
+      also(account);
+    });
+  const shown = [{ kind: 'linkedin', label: 'LinkedIn', url: 'https://www.linkedin.com/in/mae' }, { kind: 'x', label: 'X', url: 'https://x.com/maej' }];
+  const hidden = [{ kind: 'linkedin', label: 'LinkedIn', url: 'https://www.linkedin.com/in/mae' }];
+  for (const held of [holding(maeTied, 'maej'), holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' })]) assert.deepEqual([held.people.mae.links, held.people.mae.handle], [shown, '@maej']);
+  // A handle held only on a provider's profile is a candidate, and is shown to nobody.
+  const candidate = holding({ kind: 'profile', provider: 'Crustdata, through Deepline', person: 'mae' });
+  assert.deepEqual([candidate.people.mae.links, candidate.people.mae.handle], [hidden, undefined]);
+  // So is one a lookup tied to her when the tie is not all on the record: as an earlier build saved it,
+  // with a caution in the answer, for another handle, or withdrawn by a later answer. The page reads it
+  // by the agent's rule, and shows nobody a handle the agent would not search.
+  for (const evidence of [{ kind: 'lookup', person: 'mae', linkedinUrl: 'https://www.linkedin.com/in/mae' }, { ...maeTied, match: { ...maeTied.match, flags: ['name_partial'] } }, { ...maeTied, match: { ...maeTied.match, flags: undefined } }, { ...maeTied, handle: 'somebody_else' }, { ...maeTied, withdrawn: { at: '2026-12-08T10:00:00.000Z', runId: 'run-3', why: 'answer_changed' } }]) {
+    const lapsed = holding(evidence, 'maej');
+    assert.deepEqual([lapsed.people.mae.links, lapsed.people.mae.handle], [hidden, undefined], JSON.stringify(evidence));
+  }
+  // And one whose tie was to the person as the record no longer has her: under another name, or with
+  // another LinkedIn address. Nothing is rewritten for it, so the handle is hers again when they agree.
+  const renamed = holding(maeTied, 'maej', (account) => void (account.people.mae.name = 'Mae Carol Jemison'));
+  const moved = holding(maeTied, 'maej', (account) => void (account.people.mae.linkedinUrl = 'https://www.linkedin.com/in/mae-2'));
+  assert.deepEqual([renamed.people.mae.handle, moved.people.mae.handle, moved.people.mae.links], [undefined, undefined, [{ kind: 'linkedin', label: 'LinkedIn', url: 'https://www.linkedin.com/in/mae-2' }]]);
   // Refresh starts real research for this domain, and the status is this run's.
   assert.deepEqual([m.live?.domain, m.live?.active, m.live?.run.label, m.live?.stateHref], ['northwind.example', false, 'Snapshot 7 Dec 2026', base + '/state']);
 });
@@ -657,7 +686,7 @@ test('a signal or a tool that rests on a post attributed on a provider’s profi
   // With no word on the handle the record is drawn as it always was, and so it is when a page of the
   // company's own site, or an independent public page, ties the handle to her.
   const note = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: undefined, signals: ['java-8'] };
-  for (const change of [() => {}, holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }), holding({ kind: 'anchor', url: 'https://github.com/maej', anchor: 'GitHub profile', shown: 'Mae Jemison gives x.com/maej as their X account.', person: 'mae' })]) {
+  for (const change of [() => {}, holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }), holding({ kind: 'anchor', url: 'https://github.com/maej', anchor: 'GitHub profile', shown: 'Mae Jemison gives x.com/maej as their X account.', person: 'mae' }), holding(maeTied)]) {
     const page = drawn(change);
     assert.deepEqual([page.signals, page.post, page.outreach, page.cloudTrial, page.editor], [everything, true, note, true, true]);
   }
@@ -665,10 +694,27 @@ test('a signal or a tool that rests on a post attributed on a provider’s profi
   // her post as her own words is left out whole, though it also cites the company's page, and so are the
   // tool that rests on the post and the recommendation that rests on the finding. Nothing of the post is
   // on the page. What rests on other sources is drawn as before.
-  for (const evidence of [{ kind: 'profile', provider: 'Crustdata, through Deepline', person: 'mae' }, { kind: 'anchor', url: 'https://www.linkedin.com/in/mae', anchor: 'provider profile', shown: 'Crustdata, through Deepline states this handle on its profile of Mae Jemison.', person: 'mae' }]) {
+  // The same goes for a handle a profile lookup tied to her when the tie does not hold: saved with less
+  // than a tie carries, with a caution in its answer, or withdrawn by the lookup's later answer.
+  for (const evidence of [
+    { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'mae' },
+    { kind: 'anchor', url: 'https://www.linkedin.com/in/mae', anchor: 'provider profile', shown: 'Crustdata, through Deepline states this handle on its profile of Mae Jemison.', person: 'mae' },
+    { kind: 'lookup', person: 'mae', linkedinUrl: 'https://www.linkedin.com/in/mae' },
+    { kind: 'lookup' },
+    { ...maeTied, match: { ...maeTied.match, flags: ['employer_conflict'] } },
+    { ...maeTied, match: { ...maeTied.match, candidates: 2 } },
+    { ...maeTied, withdrawn: { at: '2026-12-08T10:00:00.000Z', runId: 'run-3', why: 'answer_changed' } },
+  ]) {
     const page = drawn(holding(evidence));
-    assert.deepEqual([page.signals, page.post, page.outreach, page.cloudTrial, page.editor], [['agents', 'queue'], false, null, false, true]);
+    assert.deepEqual([page.signals, page.post, page.outreach, page.cloudTrial, page.editor], [['agents', 'queue'], false, null, false, true], JSON.stringify(evidence));
   }
+  // And for a tie to her as the record no longer has her. With her LinkedIn address changed, what was
+  // read as her own words on the handle is not drawn, and it is drawn again when the two agree.
+  const moved = drawn((account) => {
+    holding(maeTied)(account);
+    account.people.mae.linkedinUrl = 'https://www.linkedin.com/in/mae-2';
+  });
+  assert.deepEqual([moved.signals, moved.post, moved.outreach], [['agents', 'queue'], false, null]);
 });
 
 test('the signal that leads is read on the day the page is: a named one that has run out of days gives way to one that still stands, and when none stands none is marked', () => {

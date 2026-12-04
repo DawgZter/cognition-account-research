@@ -55,6 +55,7 @@ import { FIND_COMPANY, NO_ACCOUNT_LIMITS, UNMENTIONED, WITHOUT_ACCOUNT, heardAut
 import { mockPort, slackApiBase } from '../../lib/slack-api.ts';
 import { startFollower } from '../../lib/slack-follow-start.ts';
 import { connectAsk, isOutreachAction, outreachClick, showConnection, turnActor } from '../../lib/slack-outreach.ts';
+import { progress } from '../../lib/slack-progress.ts';
 import { ACTION, accountUrl } from '../../lib/slack-report.ts';
 import research from './research.ts';
 
@@ -224,8 +225,10 @@ const slack = slackChannel({
   // The transport override is only used by the loopback integration test.
   ...(mockPort() ? { api: { apiBaseUrl: slackApiBase() } } : {}),
   // Eve sets the thread status for a mention or a direct message while the hook decides.
-  // Outside the configured conversations the status is skipped too.
-  renderers: [{ received: (message, _channel, next) => (channelAllowed(message.channelId) ? next() : undefined) }],
+  // Outside the configured conversations the status is skipped too. What a turn shows of its work, in
+  // the status and on Eve's task card, is authored text and never a task's brief, ids or result
+  // (lib/slack-progress.ts).
+  renderers: [{ received: (message, _channel, next) => (channelAllowed(message.channelId) ? next() : undefined) }, progress],
   // The thread's replies since the agent last answered go with each turn, as in the Adapt GTM agent. A
   // message that mentions a colleague gets no turn, so without this the agent would read the answer to
   // it with nothing before it, and could take talk between people for a reply to itself.

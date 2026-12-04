@@ -19,9 +19,13 @@ Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 
 const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const { ProviderError } = await import('../lib/deepline.ts');
-const { attachProfileHandle, keepHandles, xState } = await import('../lib/x-signals.ts');
+const { attachProfileHandle, candidateHandles, keepHandles, verifiedHandles, xState } = await import('../lib/x-signals.ts');
 const { xTools } = await import('../lib/x-tools.ts');
-const { aboutSomeoneElse, discoverGroupProfiles, discoveryLabel, EMAIL_STAGES, personalEmailsFor, personalEmailsIn, PROFILE_MCP, profileLookupStatus, readLookup } = await import('../lib/x-discovery.ts');
+const { checkCandidates } = await import('../lib/x-candidates.ts');
+const { aboutSomeoneElse, discoverGroupProfiles, discoveryLabel, EMAIL_STAGES, lookupTie, personalEmailsFor, personalEmailsIn, PROFILE_MCP, profileLookupStatus, readLookup } = await import('../lib/x-discovery.ts');
+
+// The answer of the lookup that ties a handle to a person, as it is saved with the handle.
+const TIE = { status: 'found', candidates: 1, anchor: 'linkedin_url', linkedin: 'match', name: 'full', flags: [] };
 
 // A made-up token, built so it is not a literal anywhere.
 const TOKEN = ['lookup', 'value', 'for', 'this', 'test'].join('-');
@@ -89,7 +93,11 @@ const answers = {
   'Ada Lovelace': () => found('Ada_Builds'),
   'Grace Hopper': () => found('grace_other', { flags: ['email_not_matched'] }),
   'Barbara Liskov': () => (later ? found('barbaraliskov') : envelope('No match: the professional index record for this person states no X account.', outcome('no_match', 'no_x_profile_in_record'))),
-  'Edsger Dijkstra': () => found('edsger_d', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'current', email: 'not_provided' } }),
+  // Edsger's first answer comes from a record the lookup ties to him by name and company, which is not
+  // the address the account holds. A later run answers from a record that carries that address. By then a
+  // provider has found a personal address for him, which is sent with the request, and the lookup says
+  // nothing of it: that is neutral, and no part of the tie.
+  'Edsger Dijkstra': () => (recovered ? found('edsger_d', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'past', email: 'not_provided' } }) : found('edsger_d', { identity: { anchor: 'name_and_company', name: 'full', linkedin: 'not_in_record', companyDomain: 'current', email: 'not_provided' } })),
   'Katherine Johnson': () => envelope('Ambiguous: the index record states 2 different X accounts (@kat_one, @kat_two). Do not pick one without independent corroboration.', outcome('ambiguous', 'multiple_x_handles', { candidates: [xAccount('kat_one'), xAccount('kat_two')] })),
 };
 const server = (answer) => async (address, init) => {
@@ -110,11 +118,9 @@ const checked = [];
 let corroborateBarbara = () => {
   throw new Error('fetch failed');
 };
-let edsgerConfirmed = false;
 const corroborate = async (candidate) => {
   checked.push(candidate);
   if (candidate.handle === 'barbaraliskov') return corroborateBarbara();
-  if (candidate.handle === 'edsger_d' && edsgerConfirmed) return { verified: true, anchor: { kind: 'GitHub profile', url: 'https://github.com/edsger', shown: 'Edsger Dijkstra gives x.com/edsger_d as their X account.' } };
   return { verified: false, reason: 'No public page ties this profile to them.' };
 };
 const read = async () => {
@@ -211,9 +217,9 @@ test('the lookup’s real answer is read from its JSON, never from its summary, 
   assert.deepEqual(readLookup(envelope('No match.', outcome('no_match', 'a_reason_this_server_does_not_know'))), { outcome: 'no_match', flags: [] });
 
   // One account is a candidate and no more, with the lookup's cautions kept by the names this server knows.
-  assert.deepEqual(readLookup(found('jane_doe', { flags: ['name_partial', 'a_flag_this_server_does_not_know', 'email_set_aside'] })), { outcome: 'candidate', handle: 'jane_doe', hints: [], flags: ['name_partial', 'email_set_aside'] });
+  assert.deepEqual(readLookup(found('jane_doe', { flags: ['name_partial', 'a_flag_this_server_does_not_know', 'email_set_aside'] })), { outcome: 'candidate', handle: 'jane_doe', hints: [], flags: ['name_partial', 'email_set_aside'], anchored: false });
   // The same result as structured content is read the same way, whatever the text beside it says.
-  assert.deepEqual(readLookup({ structuredContent: outcome('found', 'x_profile_in_record', { candidates: [xAccount('Jane_Doe')] }), content: [{ type: 'text', text: 'Found one professional X candidate: @somebody_else.' }] }), { outcome: 'candidate', handle: 'Jane_Doe', hints: [], flags: [] });
+  assert.deepEqual(readLookup({ structuredContent: outcome('found', 'x_profile_in_record', { candidates: [xAccount('Jane_Doe')] }), content: [{ type: 'text', text: 'Found one professional X candidate: @somebody_else.' }] }), { outcome: 'candidate', handle: 'Jane_Doe', hints: [], flags: [], anchored: false });
   // Several accounts are an ambiguity, whether the lookup calls it that or calls it found.
   const two = { candidates: [xAccount('a_one'), xAccount('a_two')] };
   assert.deepEqual([readLookup(envelope('Ambiguous: the index record states 2 different X accounts (@a_one, @a_two).', outcome('ambiguous', 'multiple_x_handles', two))), readLookup(envelope('Found.', outcome('found', 'x_profile_in_record', two)))], [{ outcome: 'ambiguous', flags: [] }, { outcome: 'ambiguous', flags: [] }]);
@@ -390,11 +396,13 @@ test('a repeat asks nothing, a lookup left open is resumed by name without payin
 
   // A refresh is a new run. Whoever settled is left alone. Edsger, whose providers could not be used
   // last time, is taken up again without being named, so a failure does not leave him unasked for good.
-  // The providers are back, and the first of them has an address: the other two are not asked.
+  // The providers are back, and the first of them has an address: the other two are not asked. This
+  // time the lookup answers from a record that carries the LinkedIn address the account holds for him,
+  // and that is the tie: no public page is read, and the check is not asked.
   await research.settleRun(domain, 'completed');
   assert.equal(await admit(domain), 'refresh');
-  recovered = edsgerConfirmed = true;
-  const [before, calls] = [bought.length, lookups.length];
+  recovered = true;
+  const [before, calls, checks] = [bought.length, lookups.length, checked.length];
   const refreshed = await discover();
   assert.deepEqual([refreshed.status, refreshed.asked, refreshed.allowance.used, bought.slice(before), lookups.length - calls], ['done', ['edsger-dijkstra'], 1, ['edsger-dijkstra contactout_linkedin_contact_info'], 1]);
   assert.deepEqual(refreshed.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [
@@ -406,6 +414,11 @@ test('a repeat asks nothing, a lookup left open is resumed by name without payin
   ]);
   account = await readAccount(domain);
   assert.deepEqual([lookedUp('edsger-dijkstra').tried, lookedUp('edsger-dijkstra').attempts, lookedUp('edsger-dijkstra').email], [['contactout: candidate'], 1, 'candidate']);
+  const his = xState(account).handles.at(-1);
+  // What is saved with it is what the tie was, and nothing private: who was asked about, by which
+  // address and name, the one handle the answer named, and the answer in the words that count.
+  assert.deepEqual([checked.length - checks, his.handle, his.owner, his.person, his.evidence], [0, 'edsger_d', 'person', 'Edsger Dijkstra', { kind: 'lookup', person: 'edsger-dijkstra', linkedinUrl: linkedin('edsger-dijkstra'), name: 'Edsger Dijkstra', handle: 'edsger_d', match: TIE }]);
+  assert.equal(refreshed.people.find((person) => person.key === 'edsger-dijkstra').detail, 'A profile lookup answered with their X handle, from a record carrying the LinkedIn address the account holds for them and their full name.');
   // Called once more at the end of the pass, with nobody new: a no-op.
   assert.deepEqual([(await discover()).status, bought.length, lookups.length], ['nothing_to_do', before + 1, calls + 1]);
   for (const secret of PRIVATE) assert.ok(!JSON.stringify(refreshed).includes(secret) && !(await saved()).includes(secret), secret);
@@ -556,6 +569,316 @@ test('the specialist has one tool for this, which takes no name, address or hand
   // The specialist is told to call it once the group is published, and once more at the end for whoever is new.
   assert.match(guide, /as soon as `review_account` lists published people/);
   assert.match(guide, /Call it once more at the end of the pass, before `finish_signals`/);
+});
+
+test('a lookup that ties its record to the person by the LinkedIn address the account holds is the tie, and anything weaker still goes to the check', async () => {
+  const site = 'anchored.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  // Ada's record carries the very address the account holds for her, and her full name, and the lookup
+  // raised no caution. Grace's was matched by name and company, which is not the address.
+  const answers = {
+    'Ada Lovelace': () => found('ada_tied', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'past', email: 'matched' } }),
+    'Grace Hopper': () => found('grace_named', { identity: { anchor: 'name_and_company', name: 'full', linkedin: 'not_in_record', companyDomain: 'current', email: 'matched' } }),
+  };
+  const seen = [];
+  const judge = async (candidate) => {
+    seen.push(candidate.person.key + ' ' + candidate.handle);
+    return { verified: false, reason: 'No public page ties this profile to them.' };
+  };
+  const result = await discoverGroupProfiles(site, {}, { ...deps, http: server((name) => answers[name]()), corroborate: judge });
+
+  // Ada's handle stands on the lookup. It is shown, it is settled, and no public page was read for it.
+  assert.deepEqual(result.people.find((person) => person.key === 'ada-lovelace'), { key: 'ada-lovelace', name: 'Ada Lovelace', outcome: 'verified', email: 'candidate', detail: 'A profile lookup answered with their X handle, from a record carrying the LinkedIn address the account holds for them and their full name.', handle: 'ada_tied', next: 'none' });
+  // Grace's goes to the check like any other candidate, and with nothing independent it is used for nothing.
+  assert.deepEqual(result.people.find((person) => person.key === 'grace-hopper'), { key: 'grace-hopper', name: 'Grace Hopper', outcome: 'candidate_unconfirmed', email: 'candidate', detail: 'A profile lookup suggested an X profile, and nothing independent and public ties it to them, so it is not used.', next: 'none' });
+  assert.deepEqual(seen, ['grace-hopper grace_named']);
+  // What is saved for Ada is the handle, who it is for, and the address that tied it: the one already on her.
+  assert.deepEqual(xState(await readAccount(site)).handles.map((entry) => [entry.handle, entry.owner, entry.person, entry.evidence]), [['ada_tied', 'person', 'Ada Lovelace', { kind: 'lookup', person: 'ada-lovelace', linkedinUrl: linkedin('ada-lovelace'), name: 'Ada Lovelace', handle: 'ada_tied', match: TIE }]]);
+  for (const secret of [...PRIVATE, 'grace_named']) assert.ok(!JSON.stringify(result).includes(secret) && !(await saved(site)).includes(secret), secret);
+});
+
+// The lookup's own word that its record is the person's, in an answer with every field the server sends.
+const TIED = { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'current', email: 'matched' };
+const tying = (more = {}, handle = 'jane_doe') => outcome('found', 'x_profile_in_record', { candidates: [xAccount(handle)], identity: TIED, ...more });
+
+test('the lookup ties a handle by one account, the exact LinkedIn address, the full name and a stated, empty list of cautions: any of those missing, null, malformed or unknown is no tie, and what it says beside them is neutral unless it is a contradiction', () => {
+  assert.equal(lookupTie(tying()), true);
+  assert.deepEqual(readLookup(envelope('Found one professional X candidate.', tying())), { outcome: 'candidate', handle: 'jane_doe', hints: [], flags: [], anchored: true });
+
+  const less = (part) => Object.fromEntries(Object.entries(TIED).filter(([name]) => name !== part));
+  // Those four are sufficient. What the lookup says of the employer and of the address it was given
+  // does not make the tie: a record with no employer in it, a request that named none, a past one, an
+  // address it could not place or was not given, a word of either kind this server has not met, or no
+  // word at all. Nor does which identifiers it says it used.
+  const neutral = {
+    'a former employer': tying({ identity: { ...TIED, companyDomain: 'past' } }),
+    'a record that names no employer': tying({ identity: { ...TIED, companyDomain: 'not_in_record' } }),
+    'a request that gave no employer': tying({ identity: { ...TIED, companyDomain: 'not_provided' } }),
+    'an address it could not place': tying({ identity: { ...TIED, email: 'unknown' } }),
+    'no address given': tying({ identity: { ...TIED, email: 'not_provided' } }),
+    'all of those at once': tying({ identity: { ...TIED, companyDomain: 'not_in_record', email: 'unknown' } }),
+    'no word on the employer': tying({ identity: less('companyDomain') }),
+    'no word on the address it was given': tying({ identity: less('email') }),
+    'null for both': tying({ identity: { ...TIED, companyDomain: null, email: null } }),
+    'no word on what it used': tying({ identifiersUsed: undefined }),
+  };
+  for (const [why, payload] of Object.entries(neutral)) {
+    assert.equal(lookupTie(payload), true, why);
+    assert.deepEqual(readLookup(envelope('Found one professional X candidate: @jane_doe.', payload)), { outcome: 'candidate', handle: 'jane_doe', hints: [], flags: [], anchored: true }, why);
+  }
+
+  const short = {
+    // The cautions have to be stated, as a list, and there have to be none.
+    'no list of cautions': tying({ flags: undefined }),
+    'null for the cautions': tying({ flags: null }),
+    'a word for the cautions': tying({ flags: 'none' }),
+    'a record for the cautions': tying({ flags: {} }),
+    'a caution this server knows': tying({ flags: ['email_set_aside'] }),
+    'a caution this server does not know': tying({ flags: ['a_flag_this_server_does_not_know'] }),
+    'a list holding no caution’s name': tying({ flags: [null] }),
+    // One account, stated once.
+    'the same account listed twice': tying({ candidates: [xAccount('jane_doe'), xAccount('Jane_Doe')] }),
+    // The record has to be matched by the address and the full name, and say so.
+    'no word on the match': tying({ identity: null }),
+    'a list for the match': tying({ identity: [TIED] }),
+    'a word for the match': tying({ identity: 'linkedin_url' }),
+    'matched by name and company': tying({ identity: { ...TIED, anchor: 'name_and_company' } }),
+    'no word on what it was matched by': tying({ identity: less('anchor') }),
+    'an address the record does not carry': tying({ identity: { ...TIED, linkedin: 'not_in_record' } }),
+    'no word on the address': tying({ identity: less('linkedin') }),
+    'part of the name': tying({ identity: { ...TIED, name: 'partial' } }),
+    'no word on the name': tying({ identity: less('name') }),
+    'true for the name': tying({ identity: { ...TIED, name: true } }),
+    // A contradiction stops the tie, with the caution the lookup raises for one and without it.
+    'a different employer, with its caution': tying({ identity: { ...TIED, companyDomain: 'mismatch' }, flags: ['employer_conflict'] }),
+    'a different employer with no caution raised': tying({ identity: { ...TIED, companyDomain: 'mismatch' } }),
+    'an address that did not match, with its caution': tying({ identity: { ...TIED, email: 'not_matched' }, flags: ['email_not_matched'] }),
+    'an address that did not match with no caution raised': tying({ identity: { ...TIED, email: 'not_matched' } }),
+    // And the answer has to be “found”.
+    'an ambiguous answer': { ...tying(), status: 'ambiguous' },
+    'no match': { ...tying(), status: 'no_match' },
+  };
+  for (const [why, payload] of Object.entries(short)) {
+    assert.equal(lookupTie(payload), false, why);
+    // Read from the lookup's own envelope it is a candidate at most, never a tie.
+    const read = readLookup(envelope('Found one professional X candidate: @jane_doe. The index record was matched to the expected person by LinkedIn profile.', payload));
+    assert.ok(read.outcome !== 'candidate' || read.anchored === false, why);
+  }
+  for (const nothing of [null, undefined, 'found', [], [tying()]]) assert.equal(lookupTie(nothing), false);
+});
+
+test('the two optional words are held to the lookup’s contract when they are stated: an address it set aside, a word it does not have and a value that is no word are no tie, though the list of cautions is empty', () => {
+  const employer = (companyDomain) => tying({ identity: { ...TIED, companyDomain } });
+  const address = (email) => tying({ identity: { ...TIED, email } });
+  // Every word of the contract that agrees or says nothing leaves the tie, and so does no word at all.
+  for (const word of ['current', 'past', 'not_in_record', 'not_provided', null, undefined]) assert.equal(lookupTie(employer(word)), true, 'employer: ' + word);
+  for (const word of ['matched', 'unknown', 'not_provided', null, undefined]) assert.equal(lookupTie(address(word)), true, 'address: ' + word);
+  const refused = {
+    // The lookup that used the address did not lead to the person, so its answer came without it.
+    'an address it set aside, with no caution raised': address('set_aside'),
+    'an address it set aside, with its caution': tying({ identity: { ...TIED, email: 'set_aside' }, flags: ['email_set_aside'] }),
+    // A word the contract does not have, for either.
+    'an unknown word for the address': address('probably'),
+    'an unknown word for the employer': employer('somewhere'),
+    'a word of the other field': employer('matched'),
+    'a contract word in another case': address('Matched'),
+    // A value that is there and is not a word.
+    'true for the address': address(true),
+    'a number for the employer': employer(0),
+    'an empty word for the address': address(''),
+    'a list for the employer': employer(['current']),
+    'a record for the address': address({ status: 'matched' }),
+  };
+  for (const [why, payload] of Object.entries(refused)) {
+    assert.equal(lookupTie(payload), false, why);
+    // Each is still read as the one account it names: a candidate for the public check, and no tie.
+    assert.equal(readLookup(envelope('Found one professional X candidate: @jane_doe.', payload)).anchored, false, why);
+    assert.equal(readLookup(envelope('Found one professional X candidate: @jane_doe.', payload)).outcome, 'candidate', why);
+  }
+});
+
+test('a neutral word about the employer or the address does not stop a tie in the flow, also when a personal address was sent with the request', async () => {
+  const site = 'neutral.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  // A personal address is found for each and sent. Ada's record names no employer, and the lookup could
+  // not place the address. Grace's answer says no employer and no address were given it. Each matched
+  // the LinkedIn address and the full name, named one account and raised no caution.
+  const answers = {
+    'Ada Lovelace': () => envelope('Found.', tying({ identity: { ...TIED, companyDomain: 'not_in_record', email: 'unknown' } }, 'ada_neutral')),
+    'Grace Hopper': () => envelope('Found.', tying({ identity: { ...TIED, companyDomain: 'not_provided', email: 'not_provided' } }, 'grace_neutral')),
+  };
+  const seen = [];
+  const judge = async (candidate) => {
+    seen.push(candidate.person.key + ' ' + candidate.handle);
+    return { verified: false, reason: 'No public page ties this profile to them.' };
+  };
+  const calls = lookups.length;
+  const result = await discoverGroupProfiles(site, {}, { ...deps, http: server((name) => answers[name]()), corroborate: judge });
+  assert.deepEqual(lookups.slice(calls).map((call) => Boolean(call.arguments.email)), [true, true]);
+  // Both stand on the lookup, with the same evidence as any tie, and the public check was not asked.
+  assert.deepEqual([seen, result.people.map((person) => [person.key, person.outcome, person.next, person.handle])], [[], [['ada-lovelace', 'verified', 'none', 'ada_neutral'], ['grace-hopper', 'verified', 'none', 'grace_neutral']]]);
+  for (const person of result.people) assert.equal(person.detail, 'A profile lookup answered with their X handle, from a record carrying the LinkedIn address the account holds for them and their full name.');
+  assert.deepEqual(xState(await readAccount(site)).handles.map((entry) => [entry.handle, entry.evidence]), [
+    ['ada_neutral', { kind: 'lookup', person: 'ada-lovelace', linkedinUrl: linkedin('ada-lovelace'), name: 'Ada Lovelace', handle: 'ada_neutral', match: TIE }],
+    ['grace_neutral', { kind: 'lookup', person: 'grace-hopper', linkedinUrl: linkedin('grace-hopper'), name: 'Grace Hopper', handle: 'grace_neutral', match: TIE }],
+  ]);
+  assert.deepEqual(verifiedHandles(await readAccount(site)).map((record) => record.handle), ['ada_neutral', 'grace_neutral']);
+  for (const secret of PRIVATE) assert.ok(!JSON.stringify(result).includes(secret) && !(await saved(site)).includes(secret), secret);
+});
+
+test('an answer that falls short of a tie in the flow goes to the public check and is kept nowhere, and so does one that contradicts the person with no caution raised', async () => {
+  const site = 'strict.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  // Ada's answer says everything a tie says, and states no list of cautions at all. Grace's says a tie
+  // in every part and that the address sent for her did not match, with no caution raised for it.
+  const answers = { 'Ada Lovelace': () => envelope('Found.', tying({ flags: undefined }, 'ada_loose')), 'Grace Hopper': () => envelope('Found.', tying({ identity: { ...TIED, email: 'not_matched' } }, 'grace_loose')) };
+  const seen = [];
+  const judge = async (candidate) => {
+    seen.push(candidate.person.key + ' ' + candidate.handle);
+    return { verified: false, reason: 'No public page ties this profile to them.' };
+  };
+  const calls = lookups.length;
+  const result = await discoverGroupProfiles(site, {}, { ...deps, http: server((name) => answers[name]()), corroborate: judge });
+  assert.deepEqual(lookups.slice(calls).map((call) => Boolean(call.arguments.email)), [true, true]);
+  assert.deepEqual([...seen].sort(), ['ada-lovelace ada_loose', 'grace-hopper grace_loose']);
+  assert.deepEqual(result.people.map((person) => [person.key, person.outcome, person.next, person.handle, person.detail]), [
+    ['ada-lovelace', 'candidate_unconfirmed', 'none', undefined, 'A profile lookup suggested an X profile, and nothing independent and public ties it to them, so it is not used.'],
+    ['grace-hopper', 'candidate_unconfirmed', 'none', undefined, 'A profile lookup suggested an X profile, and nothing independent and public ties it to them, so it is not used.'],
+  ]);
+  assert.deepEqual(xState(await readAccount(site)).handles, []);
+  for (const secret of [...PRIVATE, 'ada_loose', 'grace_loose']) assert.ok(!JSON.stringify(result).includes(secret) && !(await saved(site)).includes(secret), secret);
+});
+
+test('a handle held on an earlier answer of the lookup is held to its later one: tied again it stands, any other finished answer withdraws it to a candidate, and one a public page confirms is never touched', async () => {
+  const site = 'again.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  let answers = { 'Ada Lovelace': () => envelope('Found.', tying({}, 'ada_tied')), 'Grace Hopper': () => envelope('Found.', tying({}, 'grace_tied')) };
+  let asking = server((name) => answers[name]());
+  const seen = [];
+  const judge = async (candidate) => {
+    seen.push(candidate.person.key + ' ' + candidate.handle);
+    return { verified: false, reason: 'No public page ties this profile to them.' };
+  };
+  const round = () => discoverGroupProfiles(site, {}, { ...deps, http: (address, init) => asking(address, init), corroborate: judge });
+  // A month on, in a new run: the outcomes that settled no longer stand, so the lookup is made again.
+  const aMonthOn = async () => {
+    await research.settleRun(site, 'completed');
+    assert.equal(await admit(site), 'refresh');
+    await updateAccount(site, (account) => void (account.x.discovery = account.x.discovery.map((entry) => ({ ...entry, at: new Date(Date.parse(entry.at) - 31 * 86_400_000).toISOString() }))));
+  };
+  const held = async () => {
+    const account = await readAccount(site);
+    return [verifiedHandles(account).map((record) => record.handle), candidateHandles(account).map((record) => record.handle), Object.fromEntries(xState(account).handles.map((record) => [record.handle, record.evidence.kind + (record.evidence.withdrawn ? ' withdrawn: ' + record.evidence.withdrawn.why : '')]))];
+  };
+  const ended = (result) => result.people.map((person) => [person.key, person.outcome, person.handle]);
+
+  // Both are tied by the lookup, and nothing public was read for either.
+  const first = await round();
+  assert.deepEqual([first.status, ended(first), seen, await held()], ['done', [['ada-lovelace', 'verified', 'ada_tied'], ['grace-hopper', 'verified', 'grace_tied']], [], [['ada_tied', 'grace_tied'], [], { ada_tied: 'lookup', grace_tied: 'lookup' }]]);
+  // A public page then confirms Grace's, as the public check saves one. The page becomes her evidence.
+  await updateAccount(site, (account) => void keepHandles(account, [{ handle: 'grace_tied', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'anchor', url: 'https://github.com/grace-hopper', anchor: 'GitHub profile', shown: 'Grace Hopper gives x.com/grace_tied as their X account.', person: 'grace-hopper' } }]));
+
+  // The lookup is made again and ties the same handle for Ada, spelled its own way. It is the same
+  // handle, so it stands on the new answer, under the spelling the account already holds it by: the
+  // record is the same record, as a handle a page confirms is when the lookup suggests it again. For
+  // Grace it now finds two accounts, which changes nothing: the page is what her handle stands on.
+  await aMonthOn();
+  answers = { 'Ada Lovelace': () => envelope('Found.', tying({}, 'Ada_Tied')), 'Grace Hopper': () => envelope('Ambiguous.', outcome('ambiguous', 'multiple_x_handles', { candidates: [xAccount('grace_tied'), xAccount('grace_other')] })) };
+  const before = xState(await readAccount(site)).handles[0];
+  const second = await round();
+  assert.deepEqual([ended(second), seen, await held()], [[['ada-lovelace', 'verified', 'ada_tied'], ['grace-hopper', 'kept_existing', 'grace_tied']], [], [['ada_tied', 'grace_tied'], [], { ada_tied: 'lookup', grace_tied: 'anchor' }]]);
+  assert.equal(second.people[1].detail, 'They already had a verified X handle, which stands. A separate profile lookup found more than one profile, and none is used.');
+  // What changed is when the tie was made and in which run. Nothing of the answer's own spelling is kept.
+  const again = xState(await readAccount(site)).handles[0];
+  assert.deepEqual([again.handle, again.evidence, again.verifiedAt >= before.verifiedAt, again.runId !== before.runId, again.runId === (await readAccount(site)).run.id], ['ada_tied', before.evidence, true, true, true]);
+  assert.ok(!(await saved(site)).includes('Ada_Tied') && !JSON.stringify(second).includes('Ada_Tied'));
+
+  // A lookup that does not finish says nothing. Her handle stays, and the lookup stays open.
+  await aMonthOn();
+  asking = async (address, init) => (JSON.parse(init.body).method === 'tools/call' ? new Response('down', { status: 503 }) : http(address, init));
+  const third = await round();
+  assert.deepEqual([ended(third), third.people.map((person) => person.next), (await held())[0]], [[['ada-lovelace', 'kept_existing', 'ada_tied'], ['grace-hopper', 'kept_existing', 'grace_tied']], ['retry_by_name', 'retry_by_name'], ['ada_tied', 'grace_tied']]);
+
+  // Then it answers with the same handle and a caution of its own. That is no longer a tie, so the tie
+  // is withdrawn. The handle goes to the public check, which does not confirm it: it is a candidate,
+  // kept on the record with where it came from, and shown to nobody.
+  asking = server((name) => answers[name]());
+  answers = { 'Ada Lovelace': () => envelope('Found.', tying({ identity: { ...TIED, companyDomain: 'mismatch' }, flags: ['employer_conflict'] }, 'Ada_Tied')), 'Grace Hopper': () => envelope('No match.', outcome('no_match', 'no_x_profile_in_record')) };
+  const fourth = await discoverGroupProfiles(site, { retry: ['ada-lovelace', 'grace-hopper'] }, { ...deps, http: (address, init) => asking(address, init), corroborate: judge });
+  assert.deepEqual([ended(fourth), seen, await held()], [[['ada-lovelace', 'candidate_unconfirmed', undefined], ['grace-hopper', 'kept_existing', 'grace_tied']], ['ada-lovelace Ada_Tied'], [['grace_tied'], ['ada_tied'], { ada_tied: 'lookup withdrawn: answer_changed', grace_tied: 'anchor' }]]);
+  assert.equal(
+    fourth.people[0].detail,
+    'A profile lookup suggested an X profile, and nothing independent and public ties it to them, so it is not used. The record names a different employer. A handle held for them on an earlier answer of this lookup is no longer tied to them by it. It is a candidate again, and is not used unless a public page confirms it.',
+  );
+  assert.ok(!/ada_tied/i.test(JSON.stringify(fourth)));
+  // The public check of candidates takes it up from there, at no provider's cost, and a page that ties
+  // it to her makes it hers again, on the page.
+  const paid = bought.length;
+  const checkedAgain = await checkCandidates(site, { read, corroborate: async () => ({ verified: true, anchor: { kind: 'personal site', url: 'https://ada.example.dev/', shown: 'Ada Lovelace is on X as @ada_tied.' } }) });
+  assert.deepEqual([checkedAgain.asked, checkedAgain.people.map((person) => [person.key, person.outcome, person.handle]), bought.length, await held()], [['ada-lovelace'], [['ada-lovelace', 'verified', 'ada_tied']], paid, [['ada_tied', 'grace_tied'], [], { ada_tied: 'anchor', grace_tied: 'anchor' }]]);
+  // Nothing private was kept through any of it.
+  for (const secret of [...PRIVATE, 'grace_other']) assert.ok(!(await saved(site)).includes(secret), secret);
+});
+
+test('a tie saved with less than is asked of one, and one whose person has changed since, is read as a candidate and is not paid for again', async () => {
+  const site = 'older.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  const result = await discoverGroupProfiles(site, {}, { ...deps, http: server((name) => envelope('Found.', tying({}, name === 'Ada Lovelace' ? 'ada_tied' : 'grace_tied'))) });
+  assert.deepEqual(result.people.map((person) => [person.key, person.outcome, person.handle]), [['ada-lovelace', 'verified', 'ada_tied'], ['grace-hopper', 'verified', 'grace_tied']]);
+  // Ada's is cut down to what was first saved for a tie: the word, her key and the address. Grace is
+  // given another LinkedIn address on the account, as a later people search can.
+  await updateAccount(site, (account) => {
+    account.x.handles[0].evidence = { kind: 'lookup', person: 'ada-lovelace', linkedinUrl: linkedin('ada-lovelace') };
+    account.people['grace-hopper'].linkedinUrl = linkedin('grace-hopper-2');
+  });
+  const account = await readAccount(site);
+  assert.deepEqual([verifiedHandles(account), candidateHandles(account).map((record) => record.handle)], [[], ['ada_tied', 'grace_tied']]);
+  // Nobody is asked or paid for again: the lookup was made. Each is said to hold a candidate, with no
+  // handle shown, and the public check is what can confirm it.
+  const [paid, calls] = [bought.length, lookups.length];
+  const again = await discoverGroupProfiles(site, {}, deps);
+  assert.deepEqual([again.status, bought.length, lookups.length], ['nothing_to_do', paid, calls]);
+  assert.deepEqual(again.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [['ada-lovelace', 'candidate_unconfirmed', 'none', undefined], ['grace-hopper', 'candidate_unconfirmed', 'none', undefined]]);
+  for (const person of again.people) assert.match(person.detail, /^A profile lookup answered with an X handle for them, and what tied it to them no longer holds: .* The handle is a candidate and is not used unless a public page confirms it\.$/);
+  assert.ok(!JSON.stringify(again).includes('ada_tied') && !JSON.stringify(again).includes('grace_tied'));
+  const waiting = await checkCandidates(site, { read, corroborate: async () => ({ verified: false, reason: 'No public page ties this profile to them.' }) });
+  assert.deepEqual([waiting.asked, waiting.people.map((person) => [person.key, person.outcome, person.handle])], [['ada-lovelace', 'grace-hopper'], [['ada-lovelace', 'unconfirmed', undefined], ['grace-hopper', 'unconfirmed', undefined]]]);
+});
+
+test('a caution of the lookup’s own, or an address it does not match, is not a tie: the candidate goes to the check', async () => {
+  const site = 'untied.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  // Both records carry the address the account holds. Ada's raises a caution of its own about the record
+  // it used, and Grace's carries only part of her name, which the lookup flags as well.
+  const answers = {
+    'Ada Lovelace': () => found('ada_flagged', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'mismatch', email: 'matched' }, flags: ['employer_conflict'] }),
+    'Grace Hopper': () => found('grace_partial', { identity: { anchor: 'linkedin_url', name: 'partial', linkedin: 'match', companyDomain: 'current', email: 'matched' }, flags: ['name_partial'] }),
+  };
+  const seen = [];
+  const judge = async (candidate) => {
+    seen.push(candidate.person.key + ' ' + candidate.handle);
+    return { verified: false, reason: 'No public page ties this profile to them.' };
+  };
+  const result = await discoverGroupProfiles(site, {}, { ...deps, http: server((name) => answers[name]()), corroborate: judge });
+
+  assert.deepEqual(result.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [['ada-lovelace', 'candidate_unconfirmed', 'none', undefined], ['grace-hopper', 'candidate_unconfirmed', 'none', undefined]]);
+  assert.deepEqual(seen, ['ada-lovelace ada_flagged', 'grace-hopper grace_partial']);
+  assert.deepEqual(xState(await readAccount(site)).handles, []);
+  // The cautions are kept in the server's own words, and nothing of what the lookup suggested is kept.
+  assert.deepEqual(xState(await readAccount(site)).discovery.map((entry) => entry.flags), [['employer_conflict'], ['name_partial']]);
+  for (const secret of [...PRIVATE, 'ada_flagged', 'grace_partial']) assert.ok(!JSON.stringify(result).includes(secret) && !(await saved(site)).includes(secret), secret);
 });
 
 test('a handle only a provider’s profile states is no check on the lookup: the same suggestion confirms nothing, and a saved outcome that said otherwise is read as unconfirmed', async () => {
