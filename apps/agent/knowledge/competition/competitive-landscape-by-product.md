@@ -1,35 +1,18 @@
 ---
 title: Competitive landscape by Devin product (deep dive)
 snapshot: 2026-12-09 (research cutoff 2026-12-08 UTC)
-owner: Karim (Cognition GTM take-home)
-companion_to: competitive-landscape.md (battlecards), products.md, intent-signals.md
-raw_research: research/competitive-raw/ (full Exa research runs + HN extract, with every source URL)
 ---
 
-# Competitive landscape by Devin product (snapshot 9 Dec 2026)
+# Competitive landscape by Devin product
 
-This file maps who competes with **each** Devin / Cognition product. `competitive-landscape.md` stays the short company-level battlecard. Use this file when an account signal points at one specific job, for example a review bot, an on-call pain, a pentest RFP, a COBOL estate or a Unity studio.
+Use this guide when an account signal points to a specific workflow. The [company battlecards](competitive-landscape.md) compare vendors across workflows.
 
 **Conventions**
 
 - Every figure has a date and a link.
 - **"Vendor-run"** means the vendor measured itself. Never repeat a vendor-run number as a fact; attribute it ("X says").
 - **UNVERIFIED** means the claim came from one secondary source or from a research agent and was not re-checked against a primary page.
-- Dates are UTC as published. A 2026 date without a year means 2026.
-- The full research runs, with their source registers, are in `research/competitive-raw/`:
-  - `exa_coding.md`: coding agents and Bots
-  - `exa_review.md`: code review and codebase understanding
-  - `exa_security.md`: security and pentest
-  - `exa_sre.md`: on-call and QA
-  - `exa_modern.md`: modernization, game development, build-your-own platforms and pricing
-  - `exa_sentiment.md`: X, HN and Reddit
-  - `hn_devin_out.txt`
-  - `longtail_cloud.json`, `longtail_ide_cli.json` and `longtail_specialists.json`: the structured long-tail sweep (2026-12-09)
-  - `longtail_hn_showlaunch.txt`: the Show/Launch HN sweep
-- **The long list** of about 430 tools, one row each, is in `competitor-roster.md`. §16a below summarizes the ones that matter.
-- **X caveat:** the X API daily read limit (1,000 reads) was hit during this research. It resets 2026-12-09 00:00 UTC, which is **11:00 AEDT**.
-  - The X quotes below came from an Exa crawl of public posts and were **not re-fetched through the X API**. Treat the X links as "found via web index, re-check before quoting".
-  - The HN quotes were re-verified against the HN API on 2026-12-09.
+- Dates follow the original publications in UTC. The [competitor roster](competitor-roster.md) lists tools by category and links to sources.
 
 ---
 
@@ -164,7 +147,7 @@ This file maps who competes with **each** Devin / Cognition product. `competitiv
 | **GitHub Copilot code review** | Max tier + approvals GA, 2026-10-28 ([changelog](https://blog.github.com/changelog/2026-10-28-copilot-code-review-merge-with-confidence-with-max-and-approvals/)). Multi-model rebuild of the tiers: Max runs 8 reviewers across 3 models, ~12 min ([Help Net Security, 2026-12-01](https://www.helpnetsecurity.com/2026/12/01/github-ai-code-review-agents/)). Dependency scans 2026-12-03 | GitHub-reported medians: Lite $0.19, Balanced $1.18, Max $7.90 per review | 60M+ reviews; more than 1 in 5 GitHub reviews ([GitHub](https://github.blog/ai-and-ml/github-copilot/60-million-copilot-code-reviews-and-counting/)). `copilot-pull-request-reviewer[bot]` commented on ~7.4M public PRs (GitHub search 2026-12-09) | **Very high** |
 | **CodeRabbit** | v2 harness + "Carrots" usage pricing, 2026-12-07 ([CodeRabbit](https://www.coderabbit.ai/blog/v2-review-harness-usage-based-pricing-model)). Verify beta (runs the app), 2026-11-18 | Usage-based ("Carrots", $1 each) | $100M ARR, 20k customers (2026-11-12) ([CodeRabbit](https://www.coderabbit.ai/blog/coderabbit-100-million-arr)). $143M at $1.5B (2026-08-12) ([BusinessWire](https://www.businesswire.com/news/home/20260812311754/en/CodeRabbit-Raises-%24143-Million-at-%241.5-Billion-Valuation-and-Introduces-Agentic-Change-Management)). ~11.3M public PRs with `coderabbitai[bot]` comments | **High** |
 | **Greptile** | Cloud Environments (TREX runs the whole app), 2026-11-30. Codex partner plugin ([OpenAI](https://openai.com/index/greptile-code-review-codex-astra/)) | Credits $1/$3/$10 per review | $50M Series B at $750M (2026-10-19) ([Greptile](https://www.greptile.com/blog/series-b)). Reviews more than 1% of GitHub PRs daily (vendor). Nvidia, Coinbase. Martian F1 #1 | **High** |
-| **Claude Code Review → Claude Ship** | Review GA 2026-10-15 ([Claude](https://claude.com/resources/articles/code-review-is-now-generally-available)). **Ship beta 2026-11-23**: Review + PR Steward + Claude Approvals (a policy file auto-approves) ([Claude](https://claude.com/resources/articles/introducing-claude-ship)) | Token-billed. Launched at ~$15–25 per review (per `exa_review.md`). Enterprise promo: at least $10k credits, claim by 2027-01-15 | `claude[bot]` commented on ~1.16M public PRs. **Not available under ZDR/HIPAA/CMK**; criticized on HN ([HN](https://news.ycombinator.com/item?id=50626520)) | **High** at Anthropic-standardized accounts |
+| **Claude Code Review → Claude Ship** | Review GA 2026-10-15 ([Claude](https://claude.com/resources/articles/code-review-is-now-generally-available)). **Ship beta 2026-11-23**: Review + PR Steward + Claude Approvals (a policy file auto-approves) ([Claude](https://claude.com/resources/articles/introducing-claude-ship)) | Token-billed. Launched at ~$15–25 per review (Exa estimate, unverified). Enterprise promo: at least $10k credits, claim by 2027-01-15 | `claude[bot]` commented on ~1.16M public PRs. **Not available under ZDR/HIPAA/CMK**; criticized on HN ([HN](https://news.ycombinator.com/item?id=50626520)) | **High** at Anthropic-standardized accounts |
 | **Codex review** (connector) | Custom review rules; Codex Security Review | ChatGPT plans | Datadog: 1,000+ engineers. `chatgpt-codex-connector[bot]` commented on ~7.3M public PRs | High |
 | **Grok Build Bugbot** | Usage billing since 2026-05-11 (~$1–1.50/run). Included in Premium and above for new X-subscription customers ([docs](https://docs.grok.com/build/agents-window/bugbot)). Graphite acquired (agreement 2025-12-19) | Bundled | 2M+ PRs/month (Jan 2026). `cursor[bot]` ~1.26M PRs | Medium–high |
 | **Qodo** | Auto-approval workflows + Agent Session Review, 2026-11-18 ([Qodo](https://www.qodo.ai/blog/introducing-auto-approval-workflows-and-agent-session-review/)) | $30 for 2,000 credits (~19 reviews) | $70M Series B. Walmart, NVIDIA, Red Hat, Packsize | Medium |
@@ -221,8 +204,8 @@ This file maps who competes with **each** Devin / Cognition product. `competitiv
 | **Grok Build** Automations + Projects | Automations with memory across runs (2026-03-05); multiplayer Projects (Nov) | Recurring + shared context | — |
 | **Factory** Missions + Droid Computers + Automations | Missions (2026-02-26) run for hours or days; Computers persist state | Long missions | No single "owner" bot persona |
 | **Replit Missions** | 2026-11-17: swarms with capped budgets + AI judge | Outcome + budget | App-builder audience |
-| **OpenHands Teams**, **Warp Factories / Blueprints**, **Harness Cosmos**, **Islo**, **Amp Spaces/Boxes**, **Zencoder Zenflow Work** | Nov–Dec 2026 | "Software factory" framing | Mostly schedule/event-triggered, not persistent ownership (per `exa_coding.md`) |
-| **OpenAI dots** (+ specialist dots) | Launched 2026-09-29 at DevDay; GPT-6.1 Terra added 2026-11-03 ([OpenAI](https://openai.com/index/introducing-dots/)). Always-on, own cloud computer, Slack/Teams, can start and manage Codex tasks. Specialist dots get their own identity; Microsoft Agent 365 integration planned | Persistent teammate that drives coding agents | General-purpose (not SWE-specific). One dot per user today; first dot included in Pro / Business Premium. Fortune (2026-11-17) frames Bots as competing with dots and Duet ([Fortune](https://fortune.com/2026/11/17/exclusive-cognition-bets-on-devin-bots-coding-agents-in-challenge-to-anthropics-duet-and-openais-dots)) |
+| **OpenHands Teams**, **Warp Factories / Blueprints**, **Harness Cosmos**, **Islo**, **Amp Spaces/Boxes**, **Zencoder Zenflow Work** | Nov–Dec 2026 | "Software factory" framing | Mostly schedule/event-triggered, not persistent ownership (Exa assessment, unverified) |
+| **OpenAI dots** (+ specialist dots) | Launched 2026-09-29 at DevDay; GPT-6.1 Terra added 2026-11-03 ([OpenAI](https://openai.com/index/introducing-dots/)). Always-on, own cloud computer, Slack/Teams, can start and manage Codex tasks. Specialist dots get their own identity; Microsoft Agent 365 integration planned | Persistent teammate that drives coding agents | General-purpose (not SWE-specific). One dot per user at the snapshot date; first dot included in Pro / Business Premium. Fortune (2026-11-17) frames Bots as competing with dots and Duet ([Fortune](https://fortune.com/2026/11/17/exclusive-cognition-bets-on-devin-bots-coding-agents-in-challenge-to-anthropics-duet-and-openais-dots)) |
 | **Claude Duet** (Anthropic) | Research preview 2026-10-21, waitlist ([Claude](https://claude.com/resources/articles/claude-duet)) | Proactive agent with VM + browser | Consumer/SMB; Pro/Max/Ultra only, Team/Enterprise not included yet |
 | **Capy Captains** | "One Captain orchestrates hundreds of agents… only tells you what needs you"; unified "Needs you" card 2026-12-04 ([capy.ai](https://capy.ai)) | Closest startup copy of Bots | Tiny team (~6, Aventure); targets Devin by name ([capy.ai/compare/capy-vs-devin](https://capy.ai/compare/capy-vs-devin)) |
 | **Viktor**, **Manus 2.0** (general "AI employees") | Viktor $100M Series B at $2B, 2026-12-07 ([Viktor](https://viktor.com/press/viktor-series-b)); Manus 2.0 2026-09-28 (Exa run) | Slack/Teams teammate budget | Not software engineers |
@@ -240,7 +223,7 @@ This file maps who competes with **each** Devin / Cognition product. `competitiv
 - At AWS-committed accounts, expect "Kiro Crew is included in our EDP".
 - Counter with: model-agnostic Fusion, the multi-surface teammate (Slack, Teams, text, calls) and non-AWS repos.
 - Also note that Devin is itself available inside AWS Transform (2026-12-02), so it is an AWS partner, not an enemy.
-- **At ChatGPT Enterprise accounts, expect "we'll just use dots".** Counter: dots are general-purpose and per-user today (specialist dots are in pilots). Bots are SWE-specific, team-owned and model-agnostic, with budgets per Bot. Devin also runs GPT models.
+- **At ChatGPT Enterprise accounts, expect "we'll just use dots".** Counter: dots are general-purpose and per-user at the snapshot date (specialist dots are in pilots). Bots are SWE-specific, team-owned and model-agnostic, with budgets per Bot. Devin also runs GPT models.
 
 ---
 
@@ -259,7 +242,7 @@ This file maps who competes with **each** Devin / Cognition product. `competitiv
 
 **Rep guidance**
 
-- DeepWiki is a **top-of-funnel asset**, not a revenue battle. 12,800 READMEs carry the DeepWiki badge (`intent-signals.md`).
+- DeepWiki is a **top-of-funnel asset**, not a revenue battle. The DeepWiki badge in a README can prompt a question about how the team explores unfamiliar code.
 - Use a prospect's public DeepWiki page as an opener, then sell Ask Devin Deep Mode or Devin sessions grounded in it.
 
 ---
@@ -329,7 +312,7 @@ This file maps who competes with **each** Devin / Cognition product. `competitiv
 **What Devin sells:**
 
 - Alert Responders and Support + Bug Responders. Customers: Reducto, RV Tech, AngelList, Modal.
-- The 100% claim was on the **17-fault SREGym-Lite** set, vendor-run. CloudThinker also reached 100% ([devin.ai](https://devin.ai/blog/introducing-devin-oncall); `exa_sre.md`).
+- The 100% claim was on the **17-fault SREGym-Lite** set, vendor-run. CloudThinker also reached 100% ([devin.ai](https://devin.ai/blog/introducing-devin-oncall); CloudThinker figure from Exa, unverified).
 - The TierZero team joined 2026-07-20.
 
 | Competitor | Dated move | Price | Traction |
@@ -508,9 +491,9 @@ This file maps who competes with **each** Devin / Cognition product. `competitiv
 | **Datafold** | Fixed price + guaranteed timeline |
 | **EXEKOVA / Koduo** | $19 per accepted task / bounty refund (small scale) |
 
-No public competitor matches an annual engineering-value test with a $10M credit cap (per `exa_modern.md` §4). That is a real differentiator, but competitors will call it "credits, not cash".
+Exa’s comparison identified no equivalent annual engineering-value test with a $10M credit cap among the vendors covered. That is a real differentiator, but competitors will call it "credits, not cash".
 
-**Pricing pain (public, recent)**
+**Public reports on pricing**
 
 - "I cancelled my subscription of max ($200) … ran through close to 25–30% weekly quota in just 3–4 prompts" ([Reddit, 2026-11-13](https://www.reddit.com/r/CognitionLabs/comments/1xv4krb/they_have_removed_auto_refresh_of_limit_usage_on/)).
 - "We have retired our org account due to the quotas, migrated all to Claude" ([Reddit, 2026-11-24](https://www.reddit.com/r/windsurf/comments/1y0w1or/what_happened_with_the_quota/19t4v723k2dts/)).
@@ -529,7 +512,7 @@ No public competitor matches an annual engineering-value test with a $10M credit
 | Devin product | Rivals |
 |---|---|
 | **Devin Apps** (2026-11-13; private internal apps) | Grok Build Apps (2026-11-05), Replit, Lovable (run-rate above $600M, 2026-09-24, [TechCrunch](https://techcrunch.com/2026/09/24/lovables-annualized-revenue-crosses-600m-as-vibe-coding-takes-off)), Bolt, Retool. Low priority for enterprise reps |
-| **DANA** (data analyst) | Hex, Databricks Genie, Snowflake Cortex (**not researched this pass; UNVERIFIED**) |
+| **DANA** (data analyst) | Hex, Databricks Genie, Snowflake Cortex (**UNVERIFIED**) |
 | **Databricks migrations** | Datafold (fixed price), Databricks partners, SIs |
 | **Outposts** (customer hardware) | Factory BYOM Droid Computers, Grok Build customer-hosted agent machines (2026-09-02), OpenHands self-hosted, Kiro Crew on customer infrastructure |
 | **Mobile / Teams / text surfaces** | Copilot (Teams/GitHub Mobile), Claude Tag (Slack), Kiro Crew (Slack/Teams), Codex Team Tasks |
@@ -542,15 +525,9 @@ No public competitor matches an annual engineering-value test with a $10M credit
 
 ---
 
-## 16a. Long-tail and emerging agents (added 2026-12-09)
+## 16a. Long-tail and emerging agents
 
-**Why this section exists**
-
-- The first pass over-indexed on incumbents. It missed Capy, which markets itself directly against Devin, and it missed the lab "general agents" (OpenAI dots, Claude Duet).
-- This pass enumerated tools first, then verified them:
-  - YC 2024–F26 lists, Show/Launch HN, Product Hunt, VC maps and awesome-lists.
-  - Funding news and three structured Exa sweeps.
-- The result is about 430 tools. **Full list: `competitor-roster.md`.** Below are the ones worth a rep's attention, all hand-checked on 2026-12-09.
+The examples below were checked against primary pages on 2026-12-09. See the [roster](competitor-roster.md) for other tools in each category.
 
 | Tool | Devin product hit | What's new (dated) | Price / funding (sourced) | Threat | Detect |
 |---|---|---|---|---|---|
@@ -581,7 +558,7 @@ No public competitor matches an annual engineering-value test with a $10M credit
 - Ona (ex-Gitpod) was acquired by OpenAI and folded into Codex (announced 2026-06-11, closed 2026-08-10).
 - Charlie Labs shut down; service ended 2026-10-05.
 - Conductor was acquired by Meta 2026-11-04.
-- Sources for each are in `research/competitor-roster-full.md`, Table B.
+- Check the [roster](competitor-roster.md) for individual vendor links.
 
 **Rep guidance**
 
@@ -622,10 +599,7 @@ Ranking blends four things: product overlap, distribution, momentum in the last 
 
 **Source and method**
 
-- The Exa sentiment run (`research/competitive-raw/exa_sentiment.md`) collected 85 posts: 46 X, 22 HN, 17 Reddit.
-- I added my own HN Algolia pull (`hn_devin_out.txt`, 298 lines).
-- HN items below were re-checked via the HN API on 2026-12-09.
-- **X posts were not re-fetched** because of the daily X read limit. Re-check before quoting.
+Exa indexed 85 public posts (46 on X, 22 on Hacker News and 17 on Reddit). Additional Hacker News items came from Algolia. The Hacker News API checks date to 2026-12-09. Open the original X posts before quoting them.
 
 **Devin launches (reaction)**
 
@@ -676,13 +650,13 @@ Ranking blends four things: product overlap, distribution, momentum in the last 
 
 ---
 
-## 19. How to detect each competitor at a prospect (feeds `intent-signals.md` TOOL-* / GH-AI-*)
+## 19. How to detect each competitor at a prospect
 
 **GitHub search conventions**
 
 - Counts are global public counts from unauthenticated GitHub search on 2026-12-08/09 (`is:pr author:` for agents, `is:pr commenter:` for review bots).
 - Use `org:{org}` per prospect.
-- Rule from the existing pack: require **≥3 PRs in ≥1 active repo in 90 days**, and logo ≠ adoption.
+- For a usage signal, require **≥3 PRs in ≥1 active repo in 90 days**, and logo ≠ adoption.
 
 | Competitor | GitHub bot / trailer | Config files committed | Other signals |
 |---|---|---|---|
@@ -745,45 +719,28 @@ Ranking blends four things: product overlap, distribution, momentum in the last 
 
 ---
 
-## 21. What changed vs earlier claims in this pack
+## 21. Product availability, licensing and benchmarks
 
-- **Added Claude Ship** (2026-11-23) as the most important new review/approval competitor. `competitive-landscape.md` previously listed only Claude Code Review.
-- **GitHub Copilot is included with GitHub Enterprise** (2026-11-03). The earlier battlecard said "Business $19 / Enterprise $39 plus credits", which is still listed, but inclusion changes the procurement objection.
+- **Claude Ship** entered beta on 2026-11-23, adding PR stewardship and approval policies to code review.
+- **GitHub Copilot is included with GitHub Enterprise** (2026-11-03). The listed standalone prices were $19 for Business and $39 for Enterprise, plus credits. Check the buyer’s existing entitlement.
 - **Amazon Q Developer:** IDE end of support 2027-04-30 is confirmed. Separately, **Q Developer for GitHub** stopped new installs 2026-11-18, with support ending 2027-01-30. Also, 2026-05-15 was the end of **new Free-tier IDE sign-ups**, which is narrower than "new subscriptions stopped".
 - **Gemini Code Assist:** Google stopped selling new Standard/Enterprise subscriptions 2026-10-09 and points buyers to Antigravity. The consumer review app had stopped 2026-07-17.
 - **Bugbot:** still ~$1–1.50/run usage billing for legacy Cursor plans. For new X-subscription customers it is **included in Premium and above** (docs 2026-11-23).
-- **Devin Review independent quality:** the Martian snapshot (Devin 55.3 F1, 11th of 13) is new and should temper "best review" language.
-- **Kiro Crew for Teams** (2026-11-30) is a direct Bots competitor. It was not in the earlier battlecard.
+- **Devin Review independent quality:** the Martian snapshot (Devin 55.3 F1, 11th of 13) should temper "best review" language.
+- **Kiro Crew for Teams** (2026-11-30) is a direct Bots competitor.
 - **AWS Continuum pentest GA** (2026-12-01) and **XBOW / Aikido** funding make Red Teaming a crowded category.
-- **Gartner placement** unchanged ("Challenger", 2026-05-20). The Forrester coding-platform Wave was still unpublished as of 2026-12-08.
-- **Long-tail sweep (2026-12-09):** added §16a and `competitor-roster.md`, about 430 tools.
-  - Newly covered: Capy, OpenAI dots, Claude Duet, Meta Muse Code, Tembo, Paradev, Kilo Code, GitLab Duo Agent Platform, Sentry Seer and others.
-  - **Ona (ex-Gitpod) is no longer independent.** OpenAI closed the acquisition 2026-08-10. Earlier text listing Ona as an "other" competitor is superseded.
+- **Gartner placement** ("Challenger", 2026-05-20). The Forrester coding-platform Wave was still unpublished as of 2026-12-08.
+- **Ona (ex-Gitpod)** joined OpenAI when its acquisition closed on 2026-08-10.
 - **Terminal-Bench:** the current leaderboard version is 4.1 (2026-11-09). The top submission is Copilot Fusion at 71.2%. Factory's "outperforms all others" (2026-10-29) was a vendor claim on an earlier version.
 
 ---
 
 ## 22. Method and gaps
 
-**Sources used**
-
-- Six Exa deep-research runs (ultra), ~$43 total; raw outputs are in `research/competitive-raw/`.
-- Context.dev news/answers (Nov–Dec 2026).
-- HN Algolia + the HN API.
-- Unauthenticated GitHub search counts.
-- Spot fetches of primary pages: Kiro, Resolve, Replit, OpenHands, Amp, Factory, Devin, Harness, Warp and Claude Ship pages all returned 200 on 2026-12-09.
-
-**Long-tail pass (2026-12-09)**
-
-- Three Exa ultra runs with structured output, about $37 total. They returned 435 rows, 391 after de-duplication.
-- HN Algolia Show/Launch HN sweep (12 queries).
-- Context.dev news search.
-- About 40 primary-page checks and 10 GitHub bot-login probes.
-- Method notes and why the first pass missed Capy are at the top of `competitor-roster.md`.
+Vendor pages, Context.dev news coverage, Exa, Hacker News and public GitHub search support the comparisons. Each roster row identifies its source.
 
 **Not covered or unverified**
 
-- An X API deep dive: the read limit was hit, and it resets 2026-12-09 11:00 AEDT.
 - DANA (data analyst) competitors.
 - Zed.
 - Exact Qodo, Factory and Greptile config-file names.

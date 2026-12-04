@@ -1,20 +1,17 @@
 ---
 title: Competitor roster (one row per tool)
 snapshot: 2026-12-09 (research cutoff 2026-12-08 UTC)
-owner: Karim (Cognition GTM take-home)
 companion_to: competitive-landscape-by-product.md (§16a long tail, §17 watchlist)
 ---
 
-# Competitor roster, 452 rows (snapshot 9 Dec 2026)
+# Competitor roster
 
 Scannable list: one table, sorted by **Category**, then threat. Paste into a sheet to filter.
 
 - **Threat:** H = can displace Devin in a deal now; M-H = targets Devin by name or copies a flagship product; M = credible in some segments; L-M = niche or regional; L = small or adjacent; — = exited or absorbed.
-- **Src:** `hand` = checked against primary pages 2026-12-09; `by-product` = detail is in `competitive-landscape-by-product.md`; `HN/news` = launch post only; `Exa` = Exa-reported, default threat L unless noted. **Re-open the link before quoting Exa or HN rows.** Cells are truncated (pricing is omitted here). Full text, pricing, detection hints, customers and every source: `research/competitor-roster-full.md` and `research/competitive-raw/longtail_*.json`.
-- Vendor-reported numbers are labelled by the source; "n/v" = not verified.
-- The three Exa sweeps returned 435 rows (391 after de-dup); with hand-checked, major-vendor and HN rows the roster has the count above. About 380 tools were not named in the pack before this pass.
-- **Why the first pass missed Capy:** prompts named incumbents; the coding run excluded the majors; no enumeration of YC/Show HN/awesome-lists; X reply threads were unread (API limit); lab "general agents" (dots, Duet) were filed as consumer. Gaps: private/stealth agents, Reddit and X reply trees.
-- Bot counts and detection signals are in `competitive-landscape-by-product.md` §19.
+- **Src:** `hand` = checked against primary pages 2026-12-09; `by-product` = detail is in `competitive-landscape-by-product.md`; `HN/news` = launch post only; `Exa` = Exa-reported, default threat L unless noted. **Re-open the link before quoting Exa or HN rows.** Cells are abbreviated. Use the linked source for full details.
+- Coverage is incomplete for private or stealth companies and for replies on Reddit and X.
+- Bot counts and detection signals are in section 19 of the [product guide](competitive-landscape-by-product.md).
 
 | Tool | Category | Devin overlap | What | Status / latest | Funding / traction | Threat | Src | Links |
 |---|---|---|---|---|---|---|---|---|

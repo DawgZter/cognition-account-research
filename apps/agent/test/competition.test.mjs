@@ -133,7 +133,7 @@ test('the documents are read as sections and rows, and the contents list them wi
   for (const line of ['Never trash a competitor', 'Pager Pal', 'Agent swarms']) assert.ok(!said.includes(line), line);
   assert.match(contents.note, /It is never evidence about an account/);
   assert.match(contents.note, /Snapshot 2026-12-08 and 2026-12-09, 2 days old\./);
-  assert.match(contents.note, /This agent does not hold those/);
+  assert.match(contents.note, /source linked in the passage or roster row/);
   // The roster's table is read as rows and is never part of its text.
   const intro = readCompetition(library, { section: 'roster/intro' }, SOON);
   assert.ok(intro.text.includes('Open the link before quoting Exa rows') && !intro.text.includes('| Tool |') && !intro.text.includes('Acme'));
@@ -298,7 +298,7 @@ test('the real reference answers for a tool, a product and a category, and dates
   const { tool, threat, checked, link, reverify } = capy.tools[0];
   assert.deepEqual([tool, threat, checked, link, reverify], ['Capy (ex-Scrapybara / Scout)', 'M-H', 'hand', 'https://capy.ai', undefined]);
   const named = [...capy.passages.map((passage) => passage.section), ...(capy.moreSections ?? [])];
-  for (const id of ['by-product/16a', 'by-product/17', 'by-product/19', 'landscape/2/others-to-recognise-one-line-each', 'roster/intro']) assert.ok(named.includes(id), id);
+  for (const id of ['by-product/16a', 'by-product/17', 'by-product/19', 'landscape/2/others-to-recognise-one-line-each']) assert.ok(named.includes(id), id);
   assert.ok(capy.passages.every((passage) => passage.shown.length && passage.shown.every((line) => /capy/i.test(line) && line.length <= 522)));
 
   // One product's rivals, and the studies with the label of whoever ran them.
