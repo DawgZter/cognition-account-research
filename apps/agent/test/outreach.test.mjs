@@ -95,7 +95,13 @@ test('a brief is read from the saved records, with no run open, and says when th
 
   await researched('example.com');
   assert.equal((await store.readAccount('example.com')).run.status, 'completed');
-  const brief = await outreach.outreachBrief('example.com');
+  // The finding is a record in the shape saved before any end was kept with one, so it is read by what it
+  // holds: its source's own passage says the work falls due on June 30. Read on 10 June 2026 it is the one
+  // to raise. Read a month on, with nothing saved in between, the day has passed and it no longer leads,
+  // though it is still in the brief to read.
+  const brief = await outreach.outreachBrief('example.com', undefined, Date.UTC(2026, 5, 10));
+  const monthOn = await outreach.outreachBrief('example.com', undefined, Date.UTC(2026, 6, 10));
+  assert.deepEqual([monthOn.findings.map((entry) => [entry.id, entry.strongest, entry.timing.stands]), typeof monthOn.nothingCurrent], [[[JAVA, undefined, 'aged']], 'string']);
   assert.equal(brief.ready, true);
   // The contact is the person the account recommends, addressed from the record.
   assert.deepEqual([brief.contact.key, brief.contact.firstName, brief.contact.title, brief.contact.email, brief.contact.linkedinUrl], ['ada-lovelace', 'Ada', 'VP Engineering', 'ada@example.com', 'https://www.linkedin.com/in/ada-lovelace']);

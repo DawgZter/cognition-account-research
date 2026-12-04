@@ -294,6 +294,25 @@ export type Finding = {
   strength: 'strong' | 'moderate' | 'weak';
   // When it happened or falls due, when the sources say. Otherwise the latest dated source stands for it.
   date?: string;
+  // How the finding stands in time, as the research judged it for this finding and no other. Both are
+  // absent on a record saved before they were asked, and on one the research gave no judgement for.
+  //   state       "resolved" once a source says the work is finished, shipped, cancelled or decided. A
+  //               resolved finding stays as a record, leads nothing and carries no reason to write now.
+  //               "open" says a source shows it still has to be carried.
+  //   usefulDays  how many days after the source that shows it open the finding is still worth raising:
+  //               a week or two for something that moves fast, about a month for most things, up to
+  //               about three months for slow engineering work. Never a rule by kind (findingTiming in
+  //               lib/signals.ts).
+  state?: 'open' | 'resolved';
+  usefulDays?: number;
+  // The moment the finding stops being one a rep can raise as it is recorded: its days run out, or the
+  // day a source says it falls due has passed. It is worked out when the finding is saved, from the two
+  // fields above and its sources' own dates, by the rule in lib/finding-end.ts, which the page holds word
+  // for word. Past it the finding stays as a record and no longer leads. Absent on a resolved finding and
+  // on one no source dates to a month or a day, which stand at no time. Absent too on every record saved
+  // before this was kept: such a record is read by the same rule from the dates it does hold, under the
+  // short default, so it stops leading as a new record would and never because of the day it was read.
+  currentUntil?: string;
   people: SignalPerson[];
   team?: string;
   sources: SignalSource[];
@@ -341,20 +360,24 @@ export type Signals = {
   orgs: GithubOrg[];
   // Provider results of the open run that a source can be confirmed against. Absent until one is saved.
   receipts?: SourceReceipt[];
-  // The finding the research names as the strongest current one. The rest are read by date.
+  // The finding the research names as the strongest current one. It is saved as named and leads only
+  // while it stands (leadFinding in lib/signals.ts). The rest are read by date.
   top?: string;
   stopReason?: string;
 };
 // Who to write to and what about, as the account agent put it together from the verified people and the
 // findings. One person, one or two sentences, and the findings they rest on. `whyNow` is optional, and
 // `whyNowBasis` is what it was recorded on: one cited finding, one source of it that a rep can open, and
-// that source's passage. Either the source was recent (`date`), or its passage states an event that had
-// not passed (`event`, at the precision the passage gives it). `until` is the moment that basis runs to:
-// a quarter from the source's date, or the end of the event. A reader shows the reason only before then
-// and never looks for another source to hold it up (presentBasis and standingOutreach in lib/signals.ts).
-// A record saved before this was checked has a reason and no basis, and its reason is not shown.
+// that source's passage. Either the source was recent enough for this reason (`date`, and `days`, the
+// number of days from that date the reason was given to stay useful), or its passage states an event that
+// had not passed (`event`, at the precision the passage gives it). `until` is the moment that basis runs
+// to: `days` after the source's date, or the end of the event. A reader shows the reason only before
+// then, never once its finding is recorded as resolved, and never looks for another source to hold it up
+// (presentBasis and standingOutreach in lib/signals.ts). A record saved while every recent source stood
+// for a quarter has a `date` and no `days`, and its `until` is honoured as it was saved. A record saved
+// before any of this was checked has a reason and no basis, and its reason is not shown.
 // Nothing here is a draft: the rep writes the message.
-export type WhyNowBasis = { finding: string; url: string; passage: string; date?: string; event?: string; until: string };
+export type WhyNowBasis = { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string };
 export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; at: string; runId: string };
 export type Identity = {
   status: 'pending' | 'resolved' | 'unresolved' | 'error';

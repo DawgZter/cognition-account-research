@@ -125,9 +125,11 @@ test('sources that disagree stay in one finding, and what has gone stale keeps i
   const lead = account.signals.findings.find((entry) => entry.kind === 'Migration').id;
 
   // The best supported present work leads, though the disputed rollout is the newer thing. The rest are
-  // read by date, so what went stale is last.
-  assert.deepEqual(signals.orderedFindings(account.signals).map((entry) => entry.id), [lead, behind.id, old.id]);
-  const done = await signals.finishSignals(domain, { top: lead, stopReason: 'Read the engineering pages, the roadmap, the status page and the job archive.' });
+  // read by date, so what went stale is last. Which finding leads is read on a day, and these pages are
+  // dated up to 7 December 2026, so the day is named: two days after the announcement.
+  const on = Date.UTC(2026, 11, 9);
+  assert.deepEqual(signals.orderedFindings(account.signals, on).map((entry) => entry.id), [lead, behind.id, old.id]);
+  const done = await signals.finishSignals(domain, { top: lead, stopReason: 'Read the engineering pages, the roadmap, the status page and the job archive.' }, on);
   assert.deepEqual(
     done.findings.map((entry) => [entry.id, entry.strength, entry.date, entry.sources.length, entry.strongest]),
     [
@@ -188,6 +190,27 @@ test('the specialist is told what makes a signal, what does not, and which one l
   const tools = read('../lib/signal-tools.ts');
   assert.match(tools, /Good sourcing alone does not make a finding strong/);
   assert.match(tools, /the one a rep should raise first/);
+  // Whether the work is still open, and how long it is worth raising, are judged for each finding and
+  // never read off its kind. The shorter length is the one to choose in doubt, and reading a page again
+  // does not make it newer. A finding a later source closes is published as resolved, not just dropped.
+  const timing = guide.indexOf('## Still open, and for how long');
+  assert.ok(timing > guide.indexOf('## What makes a signal') && timing < guide.indexOf('## Publishing'));
+  assert.match(guide, /Neither follows from its `kind`\. Judge the finding in front of you/);
+  assert.match(guide, /These describe pace, and are not a table to look a kind up in/);
+  assert.match(guide, /when you are unsure the shorter one is right/);
+  assert.match(guide, /Three months is the most a source’s date carries/);
+  assert.match(guide, /Reading an old page again today does not make it newer/);
+  assert.match(guide, /Publish it again as `resolved`, with that source/);
+  assert.match(tools, /Judge it for this finding, from how fast this particular thing moves, and never from its kind/);
+  // The account agent judges the reason itself, within the finding's days, and is told the length that
+  // stands when nobody judged: the one the code holds.
+  const root = read('../agent/instructions.md');
+  assert.match(root, /How long a reason stays a reason is case by case, and no length fits everything/);
+  assert.match(root, /a reason can stand for fewer days than its finding and never for more/);
+  assert.match(root, /When you are unsure, choose the shorter/);
+  assert.match(root, new RegExp(`and ${signals.USEFUL_DAYS.unjudged} days where \`timing\` says \`unjudged\``));
+  // And whoever drafts later is told to open on what is current on that day.
+  assert.match(read('../agent/subagents/outreach/instructions.md'), /Open on a finding that is `current` or `due`/);
   // These are tests of judgement, not a list of things to find. No company, product or person is named.
   for (const text of [guide, read('../agent/subagents/signals/subagents/scout/instructions.md')]) assert.doesNotMatch(text, /\bZed\b|GPUI|DeltaDB|\bDelta\b|Scandurra/);
 });

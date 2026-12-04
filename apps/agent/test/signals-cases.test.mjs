@@ -9,17 +9,25 @@
 // Each call goes through the tool's own input schema and then the library, as the tool files do. The first
 // three tests are a careful reading of each case, and end with what reaches Signals, Agentic tools and the
 // recommended outreach. The fourth is a refresh of the same accounts that labels the same pages
-// carelessly, and holds what the code then lets through. The last holds a reason to write now to the one
-// source it names. Between them they show where the line runs:
+// carelessly, and holds what the code then lets through. The fifth holds a reason to write now to the one
+// source it names. The last is a fourth company, for how long a finding stays worth raising and what
+// changes once it is resolved. Between them they show where the line runs:
 //
 //   held in code   a page cited as what the company sells supports no finding and no tool, a vendor's page
 //                  supports "reported" at most, a source cannot carry a date still to come, only a
 //                  published finding can be cited, and a reason to write now rests on one named source of
-//                  a cited finding that is recent, or whose passage states an event that has not passed,
-//                  and is withheld from a reader once that source no longer carries it
+//                  a cited finding that is recent enough for it, or whose passage states an event that has
+//                  not passed, and is withheld from a reader once that source no longer carries it. A
+//                  reason never outlasts the days its finding was judged worth raising, a source's date
+//                  carries nothing past 92 days, what nobody judged stands for 30, and a finding recorded
+//                  as resolved leads nothing and carries no reason. The finding named as strongest leads
+//                  only until the moment saved with it has passed, and then the best of what still
+//                  stands does. A saved reason is cut when its finding is confirmed for fewer days
 //   the caller's   the relation a page is cited under, the date a page is said to state, the strength of a
-//                  finding, which finding leads, whether anything is left to carry, and whether a source's
-//                  passage bears on the reason given with it. The code takes each as given
+//                  finding, which finding leads, whether anything is left to carry, how many days a
+//                  finding or a reason stays worth raising, whether a source says the work is resolved,
+//                  and whether a source's passage bears on the reason given with it. The code takes each
+//                  as given
 //
 // No test here can show that a model reads a page the careful way. That takes a research run.
 import test from 'node:test';
@@ -47,6 +55,9 @@ const [ROADMAPPED, DEADLINE] = [day(-210).slice(0, 7), day(3)];
 const inWords = (date) => new Date(date + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
 // The moment a day is over, which is when a reason resting on an event of that day stops standing.
 const endOf = (date) => new Date(Date.parse(date) + 864e5).toISOString();
+// The moment a source dated to a day stops carrying a reason judged useful for that many days: the days
+// are counted from the end of the source's own day.
+const daysAfter = (date, days) => new Date(Date.parse(date) + (days + 1) * 864e5).toISOString();
 const [A, B, C] = ['devtools.example.com', 'trial.example.com', 'oncall.example.com'];
 const LAUNCH = `https://${A}/blog/agent-2`;
 const BUILT = `https://${A}/engineering/built-with-the-agent`;
@@ -243,17 +254,26 @@ test('the labels are the caller’s word: on a refresh the same pages, carelessl
 
   // An incident the status page calls resolved, with nothing said to be left, and a role posted in an
   // earlier year and since archived. Both are published as strong, and the old role is named the
-  // strongest and leads the page. What it cannot do is date a reason to write now: see the next test.
+  // strongest. Both reach the page. What the old role cannot do is lead it, or date a reason to write now
+  // (see the next test). That much the code has taken over: a role dated May 2025 ran out of days long
+  // ago, so the name is saved as given, the answer says it does not lead, and the outage review, which is
+  // three weeks old and still stands, leads in its place. What is left out of the lead is still listed.
   await admit(C);
   const resolved = await finding(C, { title: 'Checkout outage has been resolved', summary: 'The status page says the checkout outage is resolved and checkout is operating normally.', kind: 'Incident', strength: 'strong', sources: [cite(STATUS, said.status, 'The status page says the checkout incident is resolved.')] });
   const old = await finding(C, { title: 'Hiring to retire the manual release checklist', summary: 'A release engineer role asks for help retiring the manual release checklist.', kind: 'Hiring', strength: 'strong', sources: [archived] });
   ids.old = old.id;
-  await finish(C, { top: old.id, stopReason: 'Read the status page and the careers archive.' });
+  assert.deepEqual([old.timing.stands, resolved.timing.stands], ['aged', 'undated']);
+  const named = await finish(C, { top: old.id, stopReason: 'Read the status page and the careers archive.' });
+  assert.match(named.topNote, new RegExp(`“${old.id}” is past the days it was judged worth raising.*“${ids.incident}” leads, as the best of what still stands`));
   await close(C);
+  const account = await readAccount(C);
+  assert.deepEqual([account.signals.top, signals.signalsReadback(account).findings.map((entry) => entry.strongest)], [old.id, [true, undefined, undefined]]);
   assert.deepEqual(await reaches(t, C), {
+    // After the lead, those that no longer stand by date. The status page states no date, so nothing shows
+    // when it was true: it stands at no time and is read last.
     signals: [
-      [old.id, 'Hiring', 'strong', '2025-05', []],
       [ids.incident, 'Incident', 'strong', REVIEWED, ['sofia-marin']],
+      [old.id, 'Hiring', 'strong', '2025-05', []],
       [resolved.id, 'Incident', 'strong', undefined, []],
     ],
     tools: [],
@@ -284,10 +304,11 @@ test('a reason to write now is tied to one source: an archived role carries none
   await assert.rejects(to({ reason: hiring, finding: ids.old, source: REVIEW }, [ids.old, ids.incident]), /names the finding and the source it rests on/);
 
   // The same work, which began in an earlier year, written about this month in the company's own voice.
-  // Named as the source, that page carries a reason, and its passage is saved beside it.
-  await finding(C, { id: ids.old, title: 'Half of the manual release checklist is still done by hand', summary: 'The engineering pages say half of the manual release checklist is automated and the rest still takes a release engineer a day. A role to retire it was posted in 2025.', kind: 'Engineering work', strength: 'moderate', sources: [update] });
+  // Named as the source, that page carries a reason, and its passage is saved beside it. The research
+  // judged this slow work worth raising for 90 days, so the reason runs that long from the page's date.
+  await finding(C, { id: ids.old, title: 'Half of the manual release checklist is still done by hand', summary: 'The engineering pages say half of the manual release checklist is automated and the rest still takes a release engineer a day. A role to retire it was posted in 2025.', kind: 'Engineering work', strength: 'moderate', state: 'open', usefulDays: 90, sources: [update] });
   const still = 'The engineering pages said this month that half of the release checklist is still done by hand.';
-  assert.deepEqual((await to({ reason: still, finding: ids.old, source: UPDATE })).whyNowRestsOn, { finding: ids.old, url: UPDATE, passage: said.update, date: UPDATED, until: new Date(Date.parse(UPDATED) + 93 * 864e5).toISOString() });
+  assert.deepEqual((await to({ reason: still, finding: ids.old, source: UPDATE })).whyNowRestsOn, { finding: ids.old, url: UPDATE, passage: said.update, date: UPDATED, days: 90, until: daysAfter(UPDATED, 90) });
 
   // An old roadmap with a deadline this week. The page is seven months old, so by itself it shows nothing
   // about today. Its passage states the day the checklist is switched off, and that day is still ahead.
@@ -307,11 +328,28 @@ test('a reason to write now is tied to one source: an archived role carries none
   const later = signals.standingOutreach(account, Date.now() + 7 * 864e5);
   assert.deepEqual([later.whyNow, later.whyNowBasis, later.findings, typeof later.whyNowWithheld], [undefined, undefined, [deadline.id, ids.old], 'string']);
 
-  // The policy by itself, read on 9 December 2026. A source is recent when its day reaches into the last
-  // quarter, which starts on 8 September, or when any day of its month could. A year alone shows nothing.
+  // The policy by itself, read on 9 December 2026. How long a source's date carries a reason is given
+  // with the reason, in days counted from the end of the day or the month the source states. The same
+  // sources are read under four lengths. Three months is the most any of them gets: a source reaches it
+  // when its day falls on or after 8 September, or when any day of its month could. A year alone shows
+  // nothing, at any length.
   const on = Date.UTC(2026, 11, 9);
-  const carries = (source, event) => !signals.presentBasis(source, event, on).error;
-  assert.deepEqual(['2026-09-08', '2026-09-07', '2026-09', '2026-08', '2026', '2025-05', undefined].map((date) => carries({ date, passage: '' })), [true, false, true, false, false, false, false]);
+  const carries = (source, event, days) => !signals.presentBasis(source, event, on, days ? { days, whose: 'reason' } : undefined).error;
+  const dated = ['2026-12-02', '2026-11-09', '2026-11-08', '2026-11', '2026-10', '2026-09-08', '2026-09-07', '2026-09', '2026-08', '2026', '2025-05', undefined];
+  const within = (days) => dated.map((date) => carries({ date, passage: '' }, undefined, days));
+  assert.deepEqual(within(7), [true, false, false, false, false, false, false, false, false, false, false, false]);
+  assert.deepEqual(within(14), [true, false, false, true, false, false, false, false, false, false, false, false]);
+  assert.deepEqual(within(30), [true, true, false, true, false, false, false, false, false, false, false, false]);
+  assert.deepEqual(within(92), [true, true, true, true, true, true, false, true, false, false, false, false]);
+  // A reason nobody gave a length to stands for the short one, not for the longest.
+  assert.deepEqual([signals.USEFUL_DAYS, within(undefined)], [{ most: 92, unjudged: 30 }, within(30)]);
+  // A refusal says whose number ran out and on which day, since what can be done about it differs: say
+  // how long when nobody had, and nothing when the research judged the finding itself that short.
+  const refused = (date, useful) => signals.presentBasis({ date, passage: '' }, undefined, on, useful).error;
+  assert.match(refused('2026-11-08'), /dated 2026-11-08, and the 30 days a reason stands for when nobody says how long ended on 2026-12-08\. If this is slower work that a rep could still raise today, say how long it stays useful in `usefulDays`, up to 92/);
+  assert.match(refused('2026-11-09', { days: 14, whose: 'finding' }), /the 14 days the research judged this finding worth raising for ended on 2026-11-23\. A reason cannot outlast the finding it rests on/);
+  assert.match(refused('2026-11-09', { days: 1, whose: 'reason' }), /the 1 day you gave this reason ended on 2026-11-10\. Otherwise leave whyNow out/);
+  assert.match(refused('2026-09-07', { days: 92, whose: 'reason' }), NOT_RECENT);
   // An event on an older source counts at the precision its passage states, until it is over: a day
   // through that day, a month through the month, a year through the year. A day the words do not give is
   // not made up for it. Words that name no year mean the next such date after the source was written.
@@ -333,4 +371,244 @@ test('a reason to write now is tied to one source: an archived role carries none
     ],
     [true, true, false, true, false, false, true, false, false, true],
   );
+
+  // How a finding stands on a later day, read from the record. Its days count from its latest source
+  // that states a month or a day, so a later source makes it current again and a page read again does
+  // not. A day it falls due that is still ahead keeps it current however old the source, and once that
+  // day has passed it has aged until a later source says what happened. That day counts only when a
+  // source's own passage states it: a date nobody's words state is the research's alone, and the finding
+  // is then read by its source like any other. A date at or before its source is when something happened,
+  // and adds nothing. A resolved finding is resolved whatever its dates.
+  const stands = (entry) => signals.findingTiming({ sources: [], ...entry }, on);
+  const sources = (...dates) => dates.map((date) => ({ date }));
+  const switchedOff = 'The old API is switched off on December 12.';
+  assert.deepEqual(
+    [
+      stands({ sources: sources('2026-11-20'), usefulDays: 14 }),
+      stands({ sources: sources('2026-11-20'), usefulDays: 90 }),
+      stands({ sources: sources('2026-11-20') }),
+      stands({ sources: sources('2026-08-01', '2026-12-01'), usefulDays: 14 }),
+      stands({ sources: [{ date: '2026-05', passage: switchedOff }], date: '2026-12-12', usefulDays: 14 }),
+      stands({ sources: sources('2026-05'), date: '2026-12-12', usefulDays: 14 }),
+      stands({ sources: [{ date: '2026-04-02', passage: 'We are retiring every Java 8 service by June 30.' }, { date: '2026-06-05' }], date: '2026-06-30', usefulDays: 90 }),
+      stands({ sources: sources('2026-12-03'), date: '2026-12-01', usefulDays: 7 }),
+      stands({ sources: sources('2026'), usefulDays: 90 }),
+      stands({ sources: [{ passage: 'The old API goes in March 2027.' }], date: '2027-03' }),
+      stands({ sources: sources(undefined), date: '2027-03' }),
+      stands({ sources: sources(undefined), date: '2026-11-01' }),
+      stands({ sources: sources('2026-12-01'), usefulDays: 90, state: 'resolved' }),
+    ],
+    [
+      { stands: 'aged', until: '2026-12-05T00:00:00.000Z', usefulDays: 14 },
+      { stands: 'current', until: '2027-02-19T00:00:00.000Z', usefulDays: 90 },
+      { stands: 'current', until: '2026-12-21T00:00:00.000Z', usefulDays: 30, unjudged: true },
+      { stands: 'current', until: '2026-12-16T00:00:00.000Z', usefulDays: 14 },
+      { stands: 'due', until: '2026-12-13T00:00:00.000Z' },
+      { stands: 'aged', until: '2026-06-15T00:00:00.000Z', usefulDays: 14 },
+      { stands: 'aged', until: '2026-07-01T00:00:00.000Z' },
+      { stands: 'current', until: '2026-12-11T00:00:00.000Z', usefulDays: 7 },
+      { stands: 'undated' },
+      { stands: 'due', until: '2027-04-01T00:00:00.000Z' },
+      { stands: 'undated' },
+      { stands: 'undated' },
+      { stands: 'resolved' },
+    ],
+  );
+});
+
+// ---------------------------------------------------------------- A fourth invented company: how long, and whether still open
+// Two things the research judges for each finding and the code then holds everyone to: how many days after
+// its source the finding is worth raising, and whether a source says the work is resolved. Neither comes
+// from the kind of finding. The dates are counted from the day the tests run, as above.
+const D = 'pace.example.com';
+const [SAME, QUEUED, CLOSED_ON, LATER] = [day(-15), day(-40), day(-2), day(-4)];
+const MOVE = `https://${D}/engineering/leaving-the-old-queue`;
+const OUTAGE = `https://${D}/engineering/ingest-outage-review`;
+const BACKLOG = `https://${D}/engineering/review-queue`;
+const CLOSED = `https://${D}/engineering/ingest-outage-closed`;
+const PROGRESS = `https://${D}/engineering/old-queue-progress`;
+const pace = {
+  move: 'Fourteen of sixty consumers have moved off the old queue, and the rest will take us most of next year.',
+  outage: 'Six follow-up actions from the ingest outage are still open, and two of them change how we page.',
+  backlog: 'Our review queue is at nine days and we have not found a way to bring it down.',
+  closed: 'All six follow-up actions from the ingest outage are closed, and paging has moved to the new rota.',
+  progress: 'Twenty-two of sixty consumers have moved off the old queue.',
+};
+for (const [url, text] of [[MOVE, pace.move], [OUTAGE, pace.outage], [BACKLOG, pace.backlog], [CLOSED, pace.closed], [PROGRESS, pace.progress]]) web.set(url, text);
+
+test('how long a finding is worth raising is judged for that finding: sources of one day end on different days, and a resolved finding carries no reason', async () => {
+  await open(D, 'Marlow Freight', person('Nadia Brandt', 'Director of Platform'), person('Owen Castell', 'VP of Engineering'));
+  const from = (url, passage, date, supports) => cite(url, passage, supports, { date });
+  const held = async () => Object.fromEntries((await readAccount(D)).signals.findings.map((entry) => [entry.id, [entry.state, entry.usefulDays]]));
+
+  // Two findings whose sources are dated the same day, fifteen days back. The research judged the
+  // migration, which its source says runs most of next year, worth raising for 90 days, and the follow-up
+  // to an outage for 21. Both are current today, and they run to different days.
+  const move = await finding(D, { title: 'Forty-six consumers are still on the old queue', summary: 'Fourteen of sixty consumers have moved off the old queue, and the engineering pages say the rest will take most of next year.', kind: 'Migration', strength: 'strong', state: 'open', usefulDays: 90, people: [{ name: 'Nadia Brandt' }], sources: [from(MOVE, pace.move, SAME, 'The engineering pages say most consumers are still on the old queue.')] });
+  const outage = await finding(D, { title: 'Six follow-up actions from the ingest outage are open', summary: 'The review of the ingest outage lists six follow-up actions as open, two of which change how the team pages.', kind: 'Incident', strength: 'moderate', state: 'open', usefulDays: 21, sources: [from(OUTAGE, pace.outage, SAME, 'The outage review lists six follow-up actions as open.')] });
+  assert.deepEqual([move.timing, outage.timing], [{ stands: 'current', until: daysAfter(SAME, 90), usefulDays: 90 }, { stands: 'current', until: daysAfter(SAME, 21), usefulDays: 21 }]);
+  // A third, from a page forty days back, published with no judgement. It is read under the short window,
+  // which has run out, and the answer says nobody judged it.
+  const queue = { title: 'The review queue is at nine days', summary: 'The engineering pages say the review queue is at nine days and the team has not found a way to bring it down.', kind: 'Workload', strength: 'moderate', sources: [from(BACKLOG, pace.backlog, QUEUED, 'The engineering pages say the review queue is at nine days.')] };
+  const backlog = await finding(D, queue);
+  assert.deepEqual(backlog.timing, { stands: 'aged', until: daysAfter(QUEUED, 30), usefulDays: 30, unjudged: true });
+  assert.deepEqual(await held(), { [move.id]: ['open', 90], [outage.id]: ['open', 21], [backlog.id]: [undefined, undefined] });
+  // Held in code: the number is whole days from 1 to 92, in the tool's schema and in the library behind it.
+  assert.deepEqual([1, 92, 0, 93, 7.5, '30'].map((usefulDays) => signalTools.publish_finding.inputSchema.safeParse({ domain: D, ...queue, usefulDays }).success), [true, true, false, false, false, false]);
+  await assert.rejects(signals.publishFinding(D, { ...queue, usefulDays: 120 }, deps), /whole number of days from 1 to 92/);
+  assert.deepEqual((await held())[backlog.id], [undefined, undefined]);
+
+  const message = 'Nadia Brandt runs the platform team that is moving consumers off the old queue. Ask her how the remaining consumers are staffed.';
+  const why = (whyNow, findings = [whyNow.finding]) => recommend(D, { person: 'nadia-brandt', message, whyNow, findings });
+  // Held in code: a reason takes its finding's days when it is given none, can be given fewer, and never
+  // gets more. Seven days from a source fifteen days old have already run out.
+  const moving = 'The engineering pages say the rest of the consumers will take most of next year.';
+  assert.deepEqual((await why({ reason: moving, finding: move.id, source: MOVE })).whyNowRestsOn, { finding: move.id, url: MOVE, passage: pace.move, date: SAME, days: 90, until: daysAfter(SAME, 90) });
+  assert.deepEqual((await why({ reason: moving, finding: move.id, source: MOVE, usefulDays: 30 })).whyNowRestsOn, { finding: move.id, url: MOVE, passage: pace.move, date: SAME, days: 30, until: daysAfter(SAME, 30) });
+  assert.equal((await why({ reason: moving, finding: move.id, source: MOVE, usefulDays: 92 })).whyNowRestsOn.days, 90);
+  await assert.rejects(why({ reason: moving, finding: move.id, source: MOVE, usefulDays: 7 }), /the 7 days you gave this reason ended on/);
+  assert.equal(signalTools.recommend_outreach.inputSchema.safeParse({ domain: D, person: 'nadia-brandt', message, whyNow: { reason: moving, finding: move.id, source: MOVE, usefulDays: 93 } }).success, false);
+  // The finding nobody judged: the short window has run out, and the refusal says a longer one can be
+  // given when the work is slow. Given 60 days for this reason, the same source carries it.
+  const queued = 'The engineering pages say the review queue is at nine days.';
+  await assert.rejects(why({ reason: queued, finding: backlog.id, source: BACKLOG }), /the 30 days a reason stands for when nobody says how long ended on .* say how long it stays useful in `usefulDays`/);
+  assert.deepEqual((await why({ reason: queued, finding: backlog.id, source: BACKLOG, usefulDays: 60 })).whyNowRestsOn, { finding: backlog.id, url: BACKLOG, passage: pace.backlog, date: QUEUED, days: 60, until: daysAfter(QUEUED, 60) });
+  // The outage's follow-up: asked for 60 days, the reason gets the finding's 21.
+  const stillOpen = 'The outage review lists six follow-up actions as still open.';
+  const rests = { finding: outage.id, url: OUTAGE, passage: pace.outage, date: SAME, days: 21, until: daysAfter(SAME, 21) };
+  assert.deepEqual((await why({ reason: stillOpen, finding: outage.id, source: OUTAGE, usefulDays: 60 }, [outage.id, move.id])).whyNowRestsOn, rests);
+
+  // Read today, that reason stands. Read ten days on it has run out, while the migration, whose source is
+  // dated the same day, is still current: the two were judged apart. In a hundred days neither is.
+  const tenDaysOn = Date.now() + 10 * 864e5;
+  let account = await readAccount(D);
+  const standsOn = (id, at) => signals.findingTiming(account.signals.findings.find((entry) => entry.id === id), at).stands;
+  assert.deepEqual([signals.standingOutreach(account).whyNow, signals.standingOutreach(account, tenDaysOn).whyNow, typeof signals.standingOutreach(account, tenDaysOn).whyNowWithheld], [stillOpen, undefined, 'string']);
+  assert.deepEqual([standsOn(move.id, tenDaysOn), standsOn(outage.id, tenDaysOn), standsOn(move.id, Date.now() + 100 * 864e5)], ['current', 'aged', 'aged']);
+
+  // Still open against resolved. A later page says all six actions are closed, and the research publishes
+  // the finding again as resolved. It stays as a record with both its sources, and keeps no days.
+  const closed = await finding(D, { id: outage.id, title: 'The ingest outage follow-up actions are closed', summary: 'A later page says all six follow-up actions from the ingest outage are closed and paging has moved to the new rota.', kind: 'Incident', strength: 'weak', state: 'resolved', usefulDays: 21, sources: [from(CLOSED, pace.closed, CLOSED_ON, 'A later page says all six follow-up actions are closed.')] });
+  assert.deepEqual([closed.id, closed.sources, closed.timing, (await held())[outage.id]], [outage.id, 2, { stands: 'resolved' }, ['resolved', undefined]]);
+  // Held in code: resolved is not undone by being left unsaid. Published again with days and no state, it
+  // is still resolved and keeps no days.
+  const again = await finding(D, { id: outage.id, title: 'The ingest outage follow-up actions are closed', summary: 'A later page says all six follow-up actions from the ingest outage are closed and paging has moved to the new rota.', kind: 'Incident', strength: 'weak', usefulDays: 21, sources: [from(CLOSED, pace.closed, CLOSED_ON, 'A later page says all six follow-up actions are closed.')] });
+  assert.deepEqual([again.timing, (await held())[outage.id]], [{ stands: 'resolved' }, ['resolved', undefined]]);
+  // Held in code: the reason saved on it is withheld from that moment, though its days had a week left to
+  // run. The saved record is not rewritten. The account agent on a refresh is told as the page is.
+  account = await readAccount(D);
+  const today = signals.standingOutreach(account);
+  assert.ok(Date.parse(rests.until) > Date.now());
+  assert.deepEqual([today.whyNow, today.whyNowBasis, /has since been recorded as resolved/.test(today.whyNowWithheld), account.outreach.whyNow, account.outreach.whyNowBasis], [undefined, undefined, true, stillOpen, rests]);
+  assert.equal(typeof (await research.reviewAccount(D)).outreach.whyNowWithheld, 'string');
+  // Held in code: nothing about a resolved finding is a reason to write now, not even the page dated two
+  // days ago that closes it, and it is not what a rep raises first.
+  await assert.rejects(why({ reason: 'A page this week says all six follow-up actions are closed.', finding: outage.id, source: CLOSED }), /is recorded as resolved, so nothing about it is a reason to write now/);
+  await assert.rejects(finish(D, { top: outage.id, stopReason: 'Read the engineering pages and the outage review.' }), /is recorded as resolved, so it is not what a rep should raise first/);
+
+  // The migration is still open, and a page from this week says how far it has got. The days count from
+  // that page now, and the research, knowing more, gives it 60.
+  const further = await finding(D, { id: move.id, title: 'Thirty-eight consumers are still on the old queue', summary: 'Twenty-two of sixty consumers have moved off the old queue, up from fourteen two weeks earlier.', kind: 'Migration', strength: 'strong', state: 'open', usefulDays: 60, people: [{ name: 'Nadia Brandt' }], sources: [from(PROGRESS, pace.progress, LATER, 'A later page says twenty-two consumers have moved.')] });
+  assert.deepEqual([further.id, further.sources, further.timing], [move.id, 2, { stands: 'current', until: daysAfter(LATER, 60), usefulDays: 60 }]);
+  const done = await finish(D, { top: move.id, stopReason: 'Read the engineering pages, the outage review and the page that closes it.' });
+  // Read back, the open findings come first and the resolved one last, also when an earlier pass named it.
+  const order = [[move.id, 'current', true], [backlog.id, 'aged', undefined], [outage.id, 'resolved', undefined]];
+  assert.deepEqual(done.findings.map((entry) => [entry.id, entry.timing.stands, entry.strongest]), order);
+  await updateAccount(D, (entry) => void (entry.signals.top = outage.id));
+  assert.deepEqual(signals.orderedFindings((await readAccount(D)).signals).map((entry) => entry.id), order.map(([id]) => id));
+  const moved = 'A page this week says twenty-two of sixty consumers have moved off the old queue.';
+  assert.deepEqual((await why({ reason: moved, finding: move.id, source: PROGRESS })).whyNowRestsOn, { finding: move.id, url: PROGRESS, passage: pace.progress, date: LATER, days: 60, until: daysAfter(LATER, 60) });
+  await close(D);
+
+  // The brief a draft is written from is read on any later day. Each finding comes with how it stands on
+  // that day. When none is current any more, the brief says the research needs a refresh, and the reason
+  // to write now is withheld with the rest.
+  const brief = await outreachBrief(D);
+  assert.deepEqual([brief.findings.map((entry) => [entry.id, entry.timing.stands, entry.strongest]), brief.recommended.whyNow, brief.nothingCurrent], [order, moved, undefined]);
+  assert.match(brief.timingGuide, /Open the message on a finding that is `current` or `due`/);
+  const muchLater = await outreachBrief(D, undefined, Date.now() + 200 * 864e5);
+  assert.deepEqual([muchLater.findings.map((entry) => entry.timing.stands), muchLater.recommended.whyNow, typeof muchLater.recommended.whyNowWithheld], [['aged', 'aged', 'resolved'], undefined, 'string']);
+  assert.match(muchLater.nothingCurrent, /needs a refresh before outreach/);
+});
+
+// ---------------------------------------------------------------- A fifth invented company: what a rep sees on return
+// Nothing is researched again here after the first pass. The clock is moved on by reading the saved record
+// as of a later day, which is all a rep's return visit does.
+const E = 'lead.example.com';
+const [RECENT, PLANNED, DUE] = [day(-5), day(-120), day(10)];
+const HOT = `https://${E}/engineering/new-head-of-platform`;
+const SLOW = `https://${E}/engineering/python-two`;
+const PLAN = `https://${E}/engineering/cutover-plan`;
+const lead = {
+  hot: 'Our new head of platform started on Monday and is reviewing every migration in flight this week.',
+  slow: 'Thirty of our ninety services still run on Python 2, and we expect the rest to take us through the summer.',
+  due: `The billing cutover is on ${inWords(DUE)}.`,
+  left: 'Eight services are left to move before the cutover.',
+};
+for (const [url, text] of [[HOT, lead.hot], [SLOW, lead.slow], [PLAN, `# Cutover plan\n\n${lead.due} ${lead.left}`]]) web.set(url, text);
+
+test('which finding leads is read on the day: a named one that has run out of days gives way to one that still stands, and a saved reason is held to its finding', async () => {
+  await open(E, 'Corvid Systems', person('Priya Nair', 'Head of Platform'));
+  const from = (url, passage, date, supports) => cite(url, passage, supports, { date });
+  const later = (days) => Date.now() + days * 864e5;
+  // Two findings from pages dated the same day, five days back. A new leader's first week was judged
+  // worth raising for 7 days, and a migration that runs through the summer for 90. The research names the
+  // first as the one to raise, which it is today.
+  const hot = await finding(E, { title: 'A new head of platform is reviewing every migration', summary: 'A new head of platform started this week and is reviewing every migration in flight.', kind: 'Leadership', strength: 'strong', state: 'open', usefulDays: 7, people: [{ name: 'Priya Nair' }], sources: [from(HOT, lead.hot, RECENT, 'The engineering pages say a new head of platform is reviewing the migrations.')] });
+  const slowWork = (usefulDays) => ({ title: 'Thirty services still run on Python 2', summary: 'Thirty of ninety services still run on Python 2, and the engineering pages expect the rest to take through the summer.', kind: 'Migration', strength: 'moderate', state: 'open', usefulDays, sources: [from(SLOW, lead.slow, RECENT, 'The engineering pages say thirty services still run on Python 2.')] });
+  const slow = await finding(E, slowWork(90));
+  // Held in code: the moment each stops standing is worked out once and saved with it.
+  const ends = async () => Object.fromEntries((await readAccount(E)).signals.findings.map((entry) => [entry.id, entry.currentUntil]));
+  assert.deepEqual(await ends(), { [hot.id]: daysAfter(RECENT, 7), [slow.id]: daysAfter(RECENT, 90) });
+  const named = await finish(E, { top: hot.id, stopReason: 'Read the engineering pages. Nothing else there bears on the work.' });
+  assert.deepEqual([named.topNote, named.findings.map((entry) => [entry.id, entry.strongest])], [undefined, [[hot.id, true], [slow.id, undefined]]]);
+
+  // Held in code: the same saved record, read today, on day 40 and on day 105 of those pages. Today the
+  // named finding leads. On day 40 its 7 days are long over and the migration, which still stands, leads
+  // in its place by itself. On day 105 neither stands and nothing leads. Both are listed on every one of
+  // those days, and what the research named is saved as it was.
+  const account = await readAccount(E);
+  const read = (days) => signals.signalsReadback(account, later(days)).findings.map((entry) => [entry.id, entry.timing.stands, entry.strongest]);
+  assert.deepEqual(read(0), [[hot.id, 'current', true], [slow.id, 'current', undefined]]);
+  assert.deepEqual(read(35), [[slow.id, 'current', true], [hot.id, 'aged', undefined]]);
+  assert.deepEqual(read(100), [[hot.id, 'aged', undefined], [slow.id, 'aged', undefined]]);
+  assert.deepEqual([account.signals.top, signals.leadFinding(account.signals, later(0)).id, signals.leadFinding(account.signals, later(35)).id, signals.leadFinding(account.signals, later(100))], [hot.id, hot.id, slow.id, undefined]);
+
+  // A reason to write now, recorded on the migration for its 90 days.
+  const message = 'Priya Nair leads the platform team. Ask her how the Python 2 services that are left are staffed.';
+  const why = (whyNow) => recommend(E, { person: 'priya-nair', message, whyNow, findings: [whyNow.finding] });
+  const left = 'The engineering pages say thirty services still run on Python 2.';
+  const first = (await why({ reason: left, finding: slow.id, source: SLOW })).whyNowRestsOn;
+  assert.deepEqual([first.days, first.until], [90, daysAfter(RECENT, 90)]);
+  // Held in code: the research then confirms the migration for 21 days. The saved reason is cut to the
+  // same 21 days from the same source, so the page and the brief stop showing it on the day the finding
+  // stops standing, with no new recommendation recorded. What was written is as it was.
+  await finding(E, slowWork(21));
+  let record = await readAccount(E);
+  assert.deepEqual([record.outreach.whyNow, record.outreach.whyNowBasis, (await ends())[slow.id]], [left, { ...first, days: 21, until: daysAfter(RECENT, 21) }, daysAfter(RECENT, 21)]);
+  assert.deepEqual([signals.standingOutreach(record).whyNow, signals.standingOutreach(record, later(20)).whyNow], [left, undefined]);
+  // Confirmed for 90 days again, the finding has them back. The reason is never lengthened by that.
+  await finding(E, slowWork(90));
+  record = await readAccount(E);
+  assert.deepEqual([record.outreach.whyNowBasis.days, record.outreach.whyNowBasis.until, (await ends())[slow.id]], [21, daysAfter(RECENT, 21), daysAfter(RECENT, 90)]);
+  // Confirmed for 3 days, which are already over, the reason ends in the past. It is withheld from the
+  // account agent as from the page, and stays on the record.
+  await finding(E, slowWork(3));
+  record = await readAccount(E);
+  const held = signals.standingOutreach(record);
+  assert.deepEqual([record.outreach.whyNow, record.outreach.whyNowBasis.until, held.whyNow, typeof held.whyNowWithheld, typeof (await research.reviewAccount(E)).outreach.whyNowWithheld], [left, daysAfter(RECENT, 3), undefined, 'string', 'string']);
+
+  // A reason resting on a day its source's passage states. The plan is four months old and sets the
+  // cutover ten days ahead, so the finding is current until that day and the reason runs to it.
+  const cut = (passage) => ({ id: 'billing-cutover', title: 'The billing cutover has a day', summary: 'The cutover plan sets the day billing moves, with eight services left to move before it.', kind: 'Deadline', strength: 'moderate', date: DUE, sources: [from(PLAN, passage, PLANNED, 'The cutover plan sets the day billing moves.')] });
+  const cutover = await finding(E, cut(lead.due));
+  assert.deepEqual([cutover.timing, (await ends())[cutover.id]], [{ stands: 'due', until: endOf(DUE) }, endOf(DUE)]);
+  const due = `The cutover plan sets billing to move on ${inWords(DUE)}.`;
+  assert.deepEqual((await why({ reason: due, finding: cutover.id, source: PLAN, event: DUE })).whyNowRestsOn, { finding: cutover.id, url: PLAN, passage: lead.due, date: PLANNED, until: endOf(DUE), event: DUE });
+  // Held in code: the research cites the same page again by other words of it, which state no day. The
+  // source no longer says what the reason was recorded on, so the reason ends there and then.
+  await finding(E, cut(lead.left));
+  record = await readAccount(E);
+  assert.deepEqual([record.outreach.whyNow, record.outreach.whyNowBasis.event, Date.parse(record.outreach.whyNowBasis.until) <= Date.now(), signals.standingOutreach(record).whyNow], [due, DUE, true, undefined]);
+  await close(E);
 });

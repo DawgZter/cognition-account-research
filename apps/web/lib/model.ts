@@ -269,12 +269,16 @@ export function createModel(data: Dataset) {
   const fallsDue = (k: string) => signals[k].due !== false && (signals[k].kind === 'Deadline' || parseDate(signals[k].date).time > today);
   // A signal can carry the words for its date itself (`when`): a year alone, or that its sources state none.
   const signalWhen = (k: string) => signals[k].when ?? (fallsDue(k) ? 'Due ' : '') + shortDate(signals[k].date);
-  const topKey = () => signalKeys()[0];
+  // The first signal leads and carries the top tag. An account can say that none of its signals leads
+  // (`account.noTopSignal`): a researched account does once every signal it holds has run out of the time
+  // it was worth raising for, or been resolved. Then no signal is the top one and all are listed by date.
+  const led = () => (account.noTopSignal ? 0 : 1);
+  const topKey = () => signalKeys().slice(0, led())[0];
   // A signal with no stated date follows the dated ones.
   const signalTime = (k: string) => (signals[k].undated ? -Infinity : parseDate(signals[k].date).time);
   const otherKeys = () =>
     signalKeys()
-      .slice(1)
+      .slice(led())
       .sort((a, b) => signalTime(b) - signalTime(a));
   // The words for a source's date where it carries its own, such as a year alone or "Undated".
   const sourceWhen = (k: string): string | undefined => evidence[k].when;
@@ -287,7 +291,7 @@ export function createModel(data: Dataset) {
     signalKeys().filter((o) => o !== k && signals[o].evidence.some((key: string) => signals[k].evidence.includes(key)));
   // The order signals appear in on the overview, on Intent and in the inspector's stepper: the strongest, then
   // the rest with the latest date first.
-  const intentKeys = () => signalKeys().slice(0, 1).concat(otherKeys());
+  const intentKeys = () => signalKeys().slice(0, led()).concat(otherKeys());
 
   // ---------------------------------------------------------------- Posts and tools
   const postChannel = (k: string) => {

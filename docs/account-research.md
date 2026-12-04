@@ -82,7 +82,34 @@ The buying group is published while the signals specialist works, so a person ca
 
 Cognition’s own guides are mounted for the specialist as skills, from the one copy under `agent/skills` (`lib/signal-guides.ts`): use cases and proof, the ICP fit signals, and the names of competing tools. They are ideas for what to search for. Nothing in them is evidence about an account, and nothing from them is published.
 
-The overview’s Recommended outreach is the account agent’s own reading of both results: one published person and one or two sentences on what to raise with them, with the findings it rests on linked. A reason to write now is recorded only when a dated finding supports it. The person need not be the author of any source. It is a note for the rep. Research drafts no message. Drafts are a separate request (below).
+The overview’s Recommended outreach is the account agent’s own reading of both results: one published person and one or two sentences on what to raise with them, with the findings it rests on linked. A reason to write now is recorded only when one named source of a cited finding supports it, and it is shown only for as long as that source carries it (below). The person need not be the author of any source. It is a note for the rep. Research drafts no message. Drafts are a separate request (below).
+
+### How long a finding stays worth raising
+
+Nothing stays timely for a fixed time. The first version let every recent source carry a reason to write now for 92 days. Karim’s note on it: “i guess its actually case by case for the signal but i imagine for quite a few things theres like a 3 month cutoff but yea even then certain things at 3 months are too stale and its like max 30 days or something”. So the length is a judgement made for each finding, by the agent that read its sources, and code holds only the edges of it (`apps/agent/lib/signals.ts`).
+
+| Question | Whose judgement | What code holds |
+| --- | --- | --- |
+| Is the work still open? (`state` on a finding) | The signals specialist, from the latest source it can find, on a first pass and again on every refresh. | A finding recorded as `resolved` stays as a record. It never leads the Signals list, where it keeps its place by date among the rest, cannot be named the strongest, is read after the open ones by the account agent and in the drafting brief, and no reason to write now can be recorded on it. A reason already saved on it is withheld from the page, the account agent and the drafting brief from that moment, whatever date it was saved to run to. |
+| How long is it worth raising? (`usefulDays` on a finding) | The signals specialist, for that finding: a week or two for what moves fast, about a month for most things, two to three months for slow work a source shows still open. There is no number per kind of finding. | Whole days from 1 to 92, counted from the date the source itself states, never from the day it was read. 92 is the most a source’s date alone carries. A finding nobody judged is read under 30 days, so what was not thought about ages early. |
+| How long does a reason to write now stand? (`whyNow.usefulDays`, or `whyNow.event`) | The account agent, for that reason: fewer days than the finding when the reason moves faster than the work behind it. | Never more days than its finding has. An event the source’s own passage states, such as a deadline, holds the reason until the event has passed, however old the source. The moment it runs to is worked out once and saved as `until`, and the page compares that one moment. |
+| How does a finding stand on a later day? (`timing`) | Nobody’s: it is read from the record on the day asked (`findingTiming`): `current`, `due`, `aged`, `resolved` or `undated`. | `review_account` gives it to the account agent and `read_brief` to the outreach specialist, with what it means for the copy. It refuses nothing. A draft whose cited findings have all aged is saved with a `timingNote` for the rep, and a brief with nothing current says the research needs a refresh. |
+| Which finding leads when the rep comes back? | The signals specialist names one when it finishes (`top`). | The named finding leads only while it stands. The rule for that is one file with no imports, `finding-end.ts`, kept word for word in `apps/agent/lib` and `apps/web/lib` because the apps deploy apart, with a test that holds the two copies identical. A finding stands until the moment saved with it (`currentUntil`, worked out by that rule when the finding is saved). Once the named finding no longer stands, the best of those that do leads in its place: no refresh, no provider. When nothing stands, nothing leads and no row carries the top tag. A finding that no longer stands stays in the list, by its date, and still opens with its sources. A finding no source dates to a month or a day stands at no time: it is listed and does not lead, whoever named it. |
+| What happens to a saved reason when its finding is confirmed again? | Nobody’s. | A reason cannot outlast its finding. Confirmed for fewer days, the saved reason is cut to those days from the same source’s date. If the finding no longer holds the source, or the source no longer states the date or the event the reason was recorded on, the reason ends at once. It is never lengthened and never moved to another source. Only its `until` changes, which is what the page and the brief compare: the words stay on the record. |
+
+Two things keep a finding current past its days: a later source, from whose date the days count again, or a day it falls due that is still ahead. A page read again on a refresh is not a later source.
+
+Records saved before this are read as they are and not rewritten. A reason saved under the earlier 92 days keeps the `until` it was saved with.
+
+A finding saved before `currentUntil` was kept has none, and is read by the same rule from what it does hold, so an old account does not go on leading with what it found long ago:
+
+| What the old record holds | How long it stands |
+| --- | --- |
+| A source dated to a day or a month | Thirty days from the end of that day or that month, taking its latest such source. Thirty is the default for a finding nobody judged, and no other number is chosen for it. |
+| A `date` later than every dated source, which a source’s own passage states | Until that day is over, however old the source. A date no passage states holds nothing up, and the finding is read by its sources. |
+| Only a source dated to a year, or no dated source | At no time. It is listed and can be opened, and it does not lead. |
+
+The day a record was read, confirmed or refreshed is never asked. The page, `review_account` and the brief all read an old record this way, so they agree on what leads and on how each finding stands.
 
 ## Outreach drafts and feedback, on request
 

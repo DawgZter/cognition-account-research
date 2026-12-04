@@ -33,7 +33,7 @@ import { dirname, join } from 'node:path';
 import { normalizeDomain } from './domain.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, type CopyKind, type ProseDeps } from './prose.ts';
-import { latestDate, orderedFindings, standingOutreach } from './signals.ts';
+import { findingTiming, latestDate, leadFinding, orderedFindings, standingOutreach, standsToday } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -276,9 +276,21 @@ const findingText = (finding: Finding) => [finding.title, finding.summary, findi
 const companyText = (account: Account) => [account.identity.name, account.identity.headcount, account.identity.foundedYear, account.identity.summary, account.identity.description].filter(Boolean).join(' ');
 const researched = (account: Account | null): account is Account => account?.identity.status === 'resolved';
 const NOT_RESEARCHED = (domain: string) => `No research is saved for ${domain}. Drafts are written from a researched account, so research it first.`;
+// A brief is read, and a draft written, on any day after the research. How each finding stands on that
+// day comes with it (findingTiming in lib/signals.ts), and these say what that means for the copy. They
+// advise and refuse nothing: whether a rep still wants a message about work that has aged is the rep's
+// call, made knowing that it has.
+const TIMING_GUIDE =
+  'Each finding’s `timing.stands` says how it stands today. `current`: a rep can raise it as it is, until `until`. `due`: it falls due on a date still ahead, and is current until then. `aged`: the days it was judged worth raising have run out, or the date it fell due on has passed, and no later source says where it stands. `resolved`: a source says the work is finished or decided. `undated`: no source states a month or a day. Open the message on a finding that is `current` or `due`. Never write of an `aged`, `resolved` or `undated` finding as work going on now: at most ask whether it still stands, and say so to the rep.';
+const NOTHING_CURRENT =
+  'No finding on this account is current today: each has aged past the days it was judged worth raising, is resolved, or is undated. Nothing here shows what the team is carrying now. Tell the rep the research needs a refresh before outreach. If the rep still wants a draft, write of nothing as present work, ask whether it still stands, and say in your reply which findings have aged.';
+const NOT_CURRENT = (ids: string[]) =>
+  `No finding this draft cites is current today (${ids.join(', ')}): each has aged past the days it was judged worth raising, is resolved, or is undated. Tell the rep, and say that a refresh would show where the work stands now.`;
 
 // What a draft is written from, read from the saved records. It asks no provider and needs no open run.
-export async function outreachBrief(domain: string, personKey?: string) {
+// `nowMs` is the day it is read on, which decides how each finding stands and whether a saved reason to
+// write now is still handed on.
+export async function outreachBrief(domain: string, personKey?: string, nowMs = Date.now()) {
   const account = await readAccount(domain);
   if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
   const group = published(account);
@@ -287,7 +299,10 @@ export async function outreachBrief(domain: string, personKey?: string) {
   const chosen = personKey ?? account.outreach?.person ?? account.recommendation?.person;
   const person = chosen ? account.people[chosen] : undefined;
   if (!person?.publishedAt) return { ready: false as const, note: 'No contact is recommended for this account. Name the person to write to by key.', contacts: group.map((entry) => ({ key: entry.key, name: entry.name, title: entry.title })) };
-  const findings = orderedFindings(account.signals);
+  // In the order the page lists them on the day the brief is read, with the same finding leading.
+  const findings = orderedFindings(account.signals, nowMs);
+  const lead = leadFinding(account.signals, nowMs);
+  const timings = findings.map((finding) => findingTiming(finding, nowMs));
   const [drafts, notes] = [await draftsOf(domain), await notesOf()];
   const current = await currentKnowledge({ topics: TOPICS });
   const last = latestFor(drafts, person.key);
@@ -298,7 +313,7 @@ export async function outreachBrief(domain: string, personKey?: string) {
     // The account agent's note to the rep on who to write to and what to raise. A brief is read on any
     // later day, so a saved reason to write now comes with it only while it still rests on current
     // evidence. Otherwise the brief says it is withheld, and a draft gives no reason of that kind.
-    recommended: standingOutreach(account),
+    recommended: standingOutreach(account, nowMs),
     findings: findings.map((finding, index) => ({
       id: finding.id,
       title: finding.title,
@@ -307,13 +322,18 @@ export async function outreachBrief(domain: string, personKey?: string) {
       kind: finding.kind,
       strength: finding.strength,
       date: findingDate(finding),
+      // How it stands on the day the brief is read, which may be long after the research.
+      timing: timings[index],
       team: finding.team,
       people: finding.people.map((entry) => entry.name),
-      strongest: index === 0 || undefined,
+      strongest: finding === lead || undefined,
       sources: finding.sources.map((source) => ({ url: source.url, date: source.date, publisher: source.publisher, author: source.author?.name, passage: source.passage })),
     })),
     tools: (account.signals?.tools ?? []).map((tool) => ({ name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use })),
     ...(findings.length ? {} : { noEvidence: 'The account holds no published finding, so there is nothing to open a message with. Do not draft. Tell the rep that no evidence supports outreach yet.' }),
+    // How to read each finding's `timing`, and what to tell the rep when none of them is current.
+    ...(findings.length ? { timingGuide: TIMING_GUIDE } : {}),
+    ...(findings.length && !timings.some(standsToday) ? { nothingCurrent: NOTHING_CURRENT } : {}),
     // What Cognition's own pages have changed since the skills were written. Each update replaces what
     // the skill in `amends` says on the same point, and `retired` means the claim is no longer made.
     knowledge: {
@@ -335,7 +355,9 @@ export type DraftInput = { person: string; email: { subject: string; body: strin
 const PLACEHOLDER = /\{[^{}\n]{1,40}\}|\[[A-Z][^\]\n]{0,40}\]|<[a-z][a-z _-]{1,30}>/;
 
 // Checks a draft against the records and saves it as the next version for that person. It sends nothing.
-export async function saveDraft(domain: string, input: DraftInput, deps: { knowledge: Knowledge[]; current?: CurrentKnowledge }) {
+// A draft whose cited findings have all aged, been resolved or carry no date is still saved, since the
+// rep may have asked for it knowing that. The answer says so in `timingNote`, for the rep to be told.
+export async function saveDraft(domain: string, input: DraftInput, deps: { knowledge: Knowledge[]; current?: CurrentKnowledge; nowMs?: number }) {
   const account = await readAccount(domain);
   if (!researched(account)) throw new Error(NOT_RESEARCHED(domain));
   const person = account.people[input.person];
@@ -400,6 +422,8 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
     feedbackFollowed: notes.filter((note) => followed.includes(note.id)).map((note) => ({ id: note.id, text: note.text })),
     // Said to the rep with the draft when the claims about Cognition could not be checked against its pages.
     ...(current.freshness === 'current' ? {} : { knowledgeNote: UNCHECKED[current.freshness] }),
+    // And when nothing the draft cites about the account is current on the day it is saved.
+    ...(held.some((finding) => cited.includes(finding.id) && standsToday(findingTiming(finding, deps.nowMs))) ? {} : { timingNote: NOT_CURRENT(cited) }),
     note: 'Saved for the rep to review. Nothing was sent.',
   };
 }

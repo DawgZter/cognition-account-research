@@ -76,13 +76,18 @@ export type SignalSource = {
   readAt: string;
 };
 export type SignalPerson = { name: string; key?: string };
-export type Finding = { id: string; title: string; summary: string; unknown?: string; kind: string; strength: 'strong' | 'moderate' | 'weak'; date?: string; people: SignalPerson[]; team?: string; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
+// `state` is "resolved" once a source says the work is finished or decided, and `usefulDays` is how long
+// after its source the research judged the finding worth raising. `currentUntil` is the moment the agent
+// worked out from those, when it saved the finding, at which it stops being one a rep can raise as it is.
+// All three are absent on older records.
+export type Finding = { id: string; title: string; summary: string; unknown?: string; kind: string; strength: 'strong' | 'moderate' | 'weak'; date?: string; state?: 'open' | 'resolved'; usefulDays?: number; currentUntil?: string; people: SignalPerson[]; team?: string; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
 // One tool at one team. `adoption` is as far as its sources go: in_use, pilot, evaluating, mentioned, reported or declined.
 export type AgenticTool = { id: string; name: string; vendor?: string; category: string; team: string; adoption: string; use: string; people: SignalPerson[]; questions: string[]; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
 export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; tools: AgenticTool[]; top?: string; stopReason?: string };
 // Who to write to and what about, as the account agent put it together. `findings` are the ones it rests on.
-// `whyNowBasis` is the one source the reason was recorded on, and `until` the moment that basis runs to.
-export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; event?: string; until: string }; findings: string[]; at: string; runId: string };
+// `whyNowBasis` is the one source the reason was recorded on, and `until` the moment that basis runs to:
+// `days` after the source's date, a number chosen for that reason, or the end of the `event` it states.
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string }; findings: string[]; at: string; runId: string };
 export type LiveAccount = {
   schema: number;
   domain: string;

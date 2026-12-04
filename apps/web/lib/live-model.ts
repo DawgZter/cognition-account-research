@@ -45,6 +45,8 @@ import {
   type SignalSource,
   type Signals,
 } from './live.ts';
+// When a finding stops standing and which one leads: the agent's own rule, word for word.
+import { leadOf } from './finding-end.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
 // The Logo Link service needs a public client id. Without one the account shows its monogram.
@@ -125,21 +127,38 @@ const hash = (text: string) => {
   for (let i = 0; i < text.length; i++) value = ((value << 5) + value + text.charCodeAt(i)) >>> 0;
   return value.toString(36);
 };
-const strengthRank: Record<string, number> = { strong: 0, moderate: 1, weak: 2 };
 const findingDate = (finding: Finding) => finding.date ?? finding.sources.map((source) => source.date).filter(Boolean).sort().at(-1) ?? '';
-// The strongest current finding first, then the rest by date, the latest first. The research names the
-// strongest when it finishes. Until then it is the best supported, and among equals the most recent.
-export function orderFindings(signals?: Signals): Finding[] {
-  const findings = signals?.findings ?? [];
-  if (!findings.length) return [];
-  const top = findings.find((finding) => finding.id === signals!.top) ?? [...findings].sort((a, b) => (strengthRank[a.strength] ?? 3) - (strengthRank[b.strength] ?? 3) || findingDate(b).localeCompare(findingDate(a)))[0];
-  return [top, ...findings.filter((finding) => finding !== top).sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title))];
+// Which finding leads the Signals list on the day the page is read, or none. The rule is not written
+// here: it is lib/finding-end.ts, the same file the agent reads a finding by, so the page and the agent
+// name the same one from the same record.
+//
+// The research names the strongest when it finishes, and that one leads for as long as it stands. A
+// finding stands until the moment the agent saved with it (`currentUntil`). A record saved before that
+// moment was kept is read by the same rule from what it does hold: the dates its own sources state, at the
+// precision they state them, and the short default number of days, or a day one of its passages says it
+// falls due. Never the day it was read or refreshed. So an account saved long ago does not go on leading
+// with what it found then. Once the named finding no longer stands, the best of those that do leads in
+// its place, with no new research. When nothing stands, nothing leads. A finding no source dates to a
+// month or a day stands at no time: it is listed, and it does not lead.
+const isResolved = (finding: Finding) => finding.state === 'resolved';
+const leadIn = (signals: Signals | undefined, nowMs: number): Finding | undefined => leadOf(signals?.findings ?? [], signals?.top, nowMs);
+// The finding that leads first, when one does, then the rest by date, the latest first. The page lists
+// everything after the lead by date itself (lib/model.ts), so only the lead is decided here, and a finding
+// that no longer stands keeps its place by date among the rest: it is still there to open.
+export function orderFindings(signals: Signals | undefined, nowMs: number): Finding[] {
+  const lead = leadIn(signals, nowMs);
+  const rest = (signals?.findings ?? []).filter((finding) => finding !== lead);
+  return [...(lead ? [lead] : []), ...rest.sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title))];
 }
 
-// `nowMs` is the moment the page is read. One thing depends on it: a saved reason to write now is shown
-// only until the moment its recorded basis runs to. The agent works that moment out when it records the
-// reason (presentBasis in apps/agent/lib/signals.ts) and saves it as `until`, so nothing is worked out
-// here. A reason with no basis, as records saved before that check have, is left out.
+// `nowMs` is the moment the page is read. Two things depend on it, and neither is decided by anything
+// written in this file. Which finding leads the Signals list (lib/finding-end.ts, above). And whether a
+// saved reason to write now is shown: only until the moment its recorded basis runs to. That moment
+// differs from one reason to the next: the agent judges how long each stays useful, works the moment out
+// when it records the reason (presentBasis in apps/agent/lib/signals.ts) and saves it as `until`, and
+// brings it forward if the finding is later confirmed for fewer days. A reason is also left out once the
+// finding it rests on is recorded as resolved, however far off that moment still is, and so is a reason
+// with no basis, as records saved before that check have.
 export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const id = account.identity;
   const name = displayName(account);
@@ -297,7 +316,10 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     return key;
   };
   const signalRecords: Dataset['signals'] = {};
-  for (const finding of orderFindings(held)) {
+  // Whether any finding leads today. When every one has lapsed or been resolved none does: the list is
+  // by date alone and no row is marked as the top signal, since none of them is.
+  const noTopSignal = Boolean(held?.findings.length) && !leadIn(held, nowMs);
+  for (const finding of orderFindings(held, nowMs)) {
     const when = stated(findingDate(finding) || undefined, finding.confirmedAt, readDay);
     const linked = [...new Set(finding.people.map(personKeyOf).filter((key): key is string => Boolean(key)))];
     const others = finding.people.filter((person) => !personKeyOf(person)).map((person) => person.name);
@@ -353,7 +375,9 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   ];
   // A section with nothing in it says why, in a few words: research is reading now, it stopped, or it found none.
   const readingSignals = held?.status === 'pending' && active;
-  const whyNow = Date.parse(account.outreach?.whyNowBasis?.until ?? '') > nowMs ? account.outreach?.whyNow : undefined;
+  const basis = account.outreach?.whyNowBasis;
+  const closed = Boolean(basis && held?.findings.some((finding) => finding.id === basis.finding && isResolved(finding)));
+  const whyNow = !closed && Date.parse(basis?.until ?? '') > nowMs ? account.outreach?.whyNow : undefined;
   const outreach = account.outreach && published.has(account.outreach.person) ? { person: account.outreach.person, text: account.outreach.message, whyNow, signals: account.outreach.findings.filter((key) => signalRecords[key]) } : null;
 
   // ---------------------------------------------------------------- Org chart
@@ -704,6 +728,8 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       // Researched and empty: reading now, stopped before it recorded anything, or nothing found.
       emptySignals: !held ? undefined : readingSignals ? 'Reading public sources.' : held.status === 'error' && held.detail ? held.detail : 'No signals found in public sources.',
       emptyTools: !held ? undefined : readingSignals ? 'Reading public sources.' : 'No agentic tool found in public sources.',
+      // Set only when the account holds signals and none of them still stands, so none is the top signal.
+      ...(noTopSignal ? { noTopSignal: true } : {}),
       // Who to write to and what about, as the account agent put it together, with the signals it rests on.
       outreach,
       emptyOutreach: active ? 'Research is still running.' : 'No recommendation yet.',

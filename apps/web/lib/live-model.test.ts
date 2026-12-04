@@ -313,14 +313,24 @@ const researched = (change: (account: any) => void = () => {}, now?: number) =>
   }, now);
 
 test('signals are listed strongest first and then by date, each with every source it rests on', () => {
-  const s = researched();
+  // Which signal leads is read on a day, from the dates the record holds. This record is read on 10 June
+  // 2026, when the retirement its page sets for June 30 is still ahead.
+  const JUNE = Date.UTC(2026, 5, 10);
+  const s = researched(() => {}, JUNE);
   const key = (path: string) => Object.keys(s.evidence).find((k) => s.evidence[k].path === path)!;
   // The finding the research named leads. The rest follow by date, and one with no stated date comes last.
   assert.deepEqual(s.intentKeys(), ['java-8', 'queue', 'agents']);
   assert.equal(s.topKey(), 'java-8');
-  // Left unnamed, the best supported and most recent one leads.
-  assert.deepEqual(researched((account) => void delete account.signals.top).intentKeys(), ['java-8', 'queue', 'agents']);
-  assert.deepEqual(researched((account) => void (account.signals.top = 'agents')).intentKeys(), ['agents', 'java-8', 'queue']);
+  // Left unnamed, the best supported of those that still stand leads.
+  assert.deepEqual(researched((account) => void delete account.signals.top, JUNE).intentKeys(), ['java-8', 'queue', 'agents']);
+  // The research can name another that stands: here the queue, once a source dates it to the month. A
+  // signal no source dates to a month or a day does not lead, whoever names it. It is listed all the same.
+  const queueDated = (account: any) => {
+    account.signals.top = 'queue';
+    account.signals.findings[0].sources = [{ ...talk, date: '2026-06' }];
+  };
+  assert.deepEqual(researched(queueDated, JUNE).intentKeys(), ['queue', 'java-8', 'agents']);
+  assert.deepEqual(researched((account) => void (account.signals.top = 'agents'), JUNE).intentKeys(), ['java-8', 'queue', 'agents']);
   // A deadline shows when it falls due. A year alone is shown as the year, and a signal whose sources
   // state no date says so and is never given the day it was read.
   assert.deepEqual(s.intentKeys().map((k) => s.signalWhen(k)), ['Due 30 Jun', '2026', 'Undated']);
@@ -399,6 +409,31 @@ test('the recommended outreach names one published person, with the signals it r
   const tied = (account: any) => void (account.outreach.whyNowBasis = { finding: 'java-8', url: blog.url, passage: blog.passage, date: '2026-04-02', event: '2026-06-30', until: '2026-07-01T00:00:00.000Z' });
   assert.deepEqual(researched(tied, Date.UTC(2026, 5, 30, 23)).outreach(), { ...note, whyNow: 'The retirement date is June 30.' });
   assert.deepEqual([researched(tied, Date.UTC(2026, 6, 1)).outreach(), researched(tied).outreach()], [{ ...note, whyNow: undefined }, { ...note, whyNow: undefined }]);
+  // How long a reason stands is judged for that reason and saved with it. Two reasons recorded on the
+  // same post of 5 June, one given 14 days and one 90, are shown up to different days.
+  const lasting = (days: number, until: string) => (account: any) => void (account.outreach.whyNowBasis = { finding: 'java-8', url: xPost.url, passage: xPost.passage, date: '2026-06-05', days, until });
+  const [fast, slow] = [lasting(14, '2026-06-20T00:00:00.000Z'), lasting(90, '2026-09-04T00:00:00.000Z')];
+  const shownOn = (change: (account: any) => void, at: number) => researched(change, at).outreach()!.whyNow;
+  assert.deepEqual(
+    [shownOn(fast, Date.UTC(2026, 5, 19)), shownOn(fast, Date.UTC(2026, 5, 25)), shownOn(slow, Date.UTC(2026, 5, 25)), shownOn(slow, Date.UTC(2026, 8, 4))],
+    ['The retirement date is June 30.', undefined, 'The retirement date is June 30.', undefined],
+  );
+  // Once the research records the finding as resolved, the reason on it is left out, though the moment
+  // it was saved to run to is still ahead. Recorded as still open, it is shown as before.
+  const stateOf = (state: string) => (account: any) => {
+    tied(account);
+    account.signals.findings[1].state = state;
+  };
+  assert.deepEqual(researched(stateOf('resolved'), Date.UTC(2026, 5, 10)).outreach(), { ...note, whyNow: undefined });
+  assert.deepEqual(researched(stateOf('open'), Date.UTC(2026, 5, 10)).outreach(), { ...note, whyNow: 'The retirement date is June 30.' });
+  // A resolved finding stays a record and does not lead the Signals list, though the research had named
+  // it: the queue, which a source dates to that month and which still stands, leads, and the rest keep
+  // their order by date.
+  const settled = researched((account) => {
+    stateOf('resolved')(account);
+    account.signals.findings[0].sources = [{ ...talk, date: '2026-06' }];
+  }, Date.UTC(2026, 5, 10));
+  assert.deepEqual([settled.topKey(), settled.intentKeys(), settled.hasRecord('signals', 'java-8')], ['queue', ['queue', 'java-8', 'agents'], true]);
   // The person recommended need not be the author of a source. Annie wrote none of them.
   const other = researched((account) => void (account.outreach.person = 'annie'));
   assert.equal(other.outreach()!.person, 'annie');
@@ -410,6 +445,91 @@ test('the recommended outreach names one published person, with the signals it r
   assert.deepEqual(s.signalKeys().filter((k) => s.signals[k].person === 'mae' || s.signals[k].evidence.some((source: string) => s.evidence[source].author === 'mae')), ['java-8']);
   // No account holds a draft, a subject line or a rep to sign one.
   assert.deepEqual([s.account.rep, Object.keys(s.people).some((k) => s.hasDraft(k))], [undefined, false]);
+});
+
+test('the signal that leads is read on the day the page is: a named one that has run out of days gives way to one that still stands, and when none stands none is marked', () => {
+  // The same saved record, opened on later days with nothing researched in between. The agent saved with
+  // each finding the moment it stops standing: the one it named, judged worth raising for a week, on
+  // 13 June, and the review queue, judged worth 90 days, on 4 September. The third rests on a file that
+  // states no date, so nothing was saved with it and it stands at no time.
+  const ends = (account: any) => {
+    account.signals.findings[1].currentUntil = '2026-06-13T00:00:00.000Z';
+    account.signals.findings[0].currentUntil = '2026-09-04T00:00:00.000Z';
+  };
+  const seen = (now: number, change: (account: any) => void = ends) => {
+    const page = researched(change, now);
+    return [page.topKey(), page.intentKeys(), page.account.noTopSignal];
+  };
+  // On 10 June the finding the research named leads and carries the top tag.
+  assert.deepEqual(seen(Date.UTC(2026, 5, 10)), ['java-8', ['java-8', 'queue', 'agents'], undefined]);
+  // On 15 July its days are over. The queue still stands, so it leads in its place by itself. The finding
+  // that led is still listed, by its date, and still opens with its sources.
+  assert.deepEqual(seen(Date.UTC(2026, 6, 15)), ['queue', ['queue', 'java-8', 'agents'], undefined]);
+  const july = researched(ends, Date.UTC(2026, 6, 15));
+  assert.deepEqual([july.hasRecord('signals', 'java-8'), july.outreach()!.signals, july.signals['java-8'].evidence.length], [true, ['java-8'], 2]);
+  // On 1 October the queue's days are over too, and the undated one never stood. Nothing leads: no row is
+  // the top signal, and all are listed by date, the latest first. The same when every finding is resolved.
+  assert.deepEqual(seen(Date.UTC(2026, 9, 1)), [undefined, ['java-8', 'queue', 'agents'], true]);
+  const allResolved = (account: any) => void account.signals.findings.forEach((finding: any) => (finding.state = 'resolved'));
+  assert.deepEqual(seen(Date.UTC(2026, 5, 10), allResolved), [undefined, ['java-8', 'queue', 'agents'], true]);
+  // The moment is compared to the instant: the named finding leads until 13 June begins, and not from then.
+  assert.deepEqual([seen(Date.UTC(2026, 5, 12, 23, 59))[0], seen(Date.UTC(2026, 5, 13))[0]], ['java-8', 'queue']);
+  // An account with no signals has nothing to lead, and says nothing about that.
+  assert.equal(researched((account) => void (account.signals.findings = []), Date.UTC(2026, 5, 10)).account.noTopSignal, undefined);
+});
+
+test('an account saved before any end was kept with its findings is read by their own sources’ dates: its sourced lead holds today and gives up the top slot later, with nothing researched', () => {
+  // The record as accounts were saved before: three findings with no `state`, no `usefulDays` and no
+  // `currentUntil`. Here the one the research named rests on a post of 5 June 2026 and a page of 2 April,
+  // and carries no day of its own. The second rests on a talk dated only to its year, the third on a file
+  // that states no date. The record is opened on 10 June, forty days on, and a hundred days on.
+  const TODAY = Date.UTC(2026, 5, 10);
+  const days = (n: number) => TODAY + n * 864e5;
+  const sourced = (account: any) => void delete account.signals.findings[1].date;
+  const seen = (now: number, change: (account: any) => void = sourced) => {
+    const page = researched(change, now);
+    return [page.topKey(), page.intentKeys(), page.account.noTopSignal];
+  };
+  // Today the named finding leads, on its own source: a post five days old, under the thirty days that
+  // stand when nobody judged otherwise.
+  assert.deepEqual(seen(TODAY), ['java-8', ['java-8', 'queue', 'agents'], undefined]);
+  // Those thirty days run from the end of 5 June to the start of 6 July, and the lead with them.
+  assert.deepEqual([seen(Date.UTC(2026, 6, 5, 23, 59))[0], seen(Date.UTC(2026, 6, 6))[0]], ['java-8', undefined]);
+  // Forty days on and a hundred days on, nothing leads. No row carries the top tag and the list is by
+  // date. The other two never stood: a year alone does not say when in it, and no date says nothing.
+  assert.deepEqual([seen(days(40)), seen(days(100))], [[undefined, ['java-8', 'queue', 'agents'], true], [undefined, ['java-8', 'queue', 'agents'], true]]);
+  // What it found is all still there to open: the record, its sources, and the recommendation's link to it.
+  const later = researched(sourced, days(40));
+  assert.deepEqual([later.hasRecord('signals', 'java-8'), later.signals['java-8'].evidence.length, later.outreach()!.signals, later.signalKeys().length], [true, 2, ['java-8'], 3]);
+  // The day the record was read, confirmed or refreshed is not asked. Stamped the day before, the same
+  // sources are as old as they were, and nothing leads.
+  const reread = (account: any) => {
+    sourced(account);
+    account.updatedAt = '2026-07-19T10:00:00.000Z';
+    for (const finding of account.signals.findings) {
+      Object.assign(finding, { recordedAt: '2026-07-19T10:00:00.000Z', confirmedAt: '2026-07-19T10:00:00.000Z' });
+      for (const source of finding.sources) source.readAt = '2026-07-19T10:00:00.000Z';
+    }
+  };
+  assert.deepEqual(seen(days(40), reread), [undefined, ['java-8', 'queue', 'agents'], true]);
+  // A date is the period it names and no finer. Dated only to the month, the same sources count from the
+  // end of June, so the lead holds through July and not into August.
+  const toTheMonth = (account: any) => {
+    sourced(account);
+    account.signals.findings[1].sources = [{ ...blog, date: '2026-05' }, { ...xPost, date: '2026-06' }];
+  };
+  assert.deepEqual([seen(days(40), toTheMonth)[0], seen(Date.UTC(2026, 6, 30, 23), toTheMonth)[0], seen(Date.UTC(2026, 6, 31), toTheMonth)[0]], ['java-8', 'java-8', undefined]);
+
+  // A day a source's own passage states. As saved, this finding carries June 30, and its page says “by
+  // June 30”: it stands until that day is over and no longer, though its latest source is younger than
+  // thirty days then. With only the page of 2 April behind it, the same stated day still holds it up.
+  const asSaved = () => {};
+  assert.deepEqual([seen(Date.UTC(2026, 5, 30, 23), asSaved)[0], seen(Date.UTC(2026, 6, 1), asSaved)[0]], ['java-8', undefined]);
+  const pageOnly = (account: any) => void (account.signals.findings[1].sources = [blog]);
+  assert.deepEqual([seen(TODAY, pageOnly)[0], seen(Date.UTC(2026, 6, 1), pageOnly)[0]], ['java-8', undefined]);
+  // A day no passage states is somebody's word and holds nothing up: the finding is read by its sources.
+  const unstated = (account: any) => void (account.signals.findings[1].date = '2026-08-31');
+  assert.deepEqual([seen(TODAY, unstated)[0], seen(days(40), unstated)[0]], ['java-8', undefined]);
 });
 
 test('a section that was researched and is empty says why, and only work in flight reads as that', () => {

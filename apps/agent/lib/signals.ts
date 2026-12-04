@@ -17,6 +17,8 @@
 //     allowance of reads, and nothing is read outside an open run.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
+// When a finding stops standing and which one leads: the rule the page reads a saved finding by too.
+import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, span, stands, statesDate as wordsState } from './finding-end.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type WhyNowBasis } from './store.ts';
 // The shape of a verified X handle on the record. Only the type is taken, so nothing of that module runs here.
 import type { XHandleRecord } from './x-signals.ts';
@@ -129,7 +131,6 @@ export const holdsPassage = (page: string, passage: string) => {
   const wanted = wordsOf(passage);
   return wanted.split(' ').length >= 4 && (' ' + wordsOf(page) + ' ').includes(' ' + wanted + ' ');
 };
-const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 // A date as a source states it: a year, a year and month, or a day. Not one that has not happened yet.
 export function sourceDate(input: unknown, nowMs = Date.now()): string | undefined {
   const text = clean(input);
@@ -378,7 +379,11 @@ function correctSaved(a: Account, stale: Stale): boolean {
     const sources = fix(finding.sources);
     if (!touched(finding.sources, sources)) return [finding];
     changed = true;
-    return sources.length ? [{ ...finding, sources, people: namesNobody(sources) ? [] : finding.people }] : [];
+    if (!sources.length) return [];
+    const next: Finding = { ...finding, sources, people: namesNobody(sources) ? [] : finding.people };
+    // The moment it stops standing was worked out from its sources, so it is worked out again from the
+    // ones it has left. A record saved before that moment was kept has none and gets none here.
+    return [finding.currentUntil ? withEnd(next) : next];
   });
   signals.tools = signals.tools.flatMap((tool): AgenticTool[] => {
     const sources = fix(tool.sources);
@@ -707,6 +712,60 @@ const refusal = (what: string, dropped: Dropped[]) => new Error(`${what} ${dropp
 // The latest date a record's sources carry.
 export const latestDate = (sources: SignalSource[]) => sources.map((source) => source.date).filter(Boolean).sort().at(-1);
 
+// ---------------------------------------------------------------- How long a finding is worth raising
+// Nothing stays a reason to reach out for a fixed time. How long depends on what the thing is, so the
+// research judges it for each finding and gives it as `usefulDays`: the number of days, counted from the
+// date of the source that shows it, for which it is still worth raising. An incident's follow-up, a
+// leader's first weeks or one person's post about their week goes stale within a week or two. Most things
+// are worth about a month. Slow engineering work, such as a migration that runs for a year, can be worth
+// raising for about three months, and that is the most a source's date alone carries: past it, only a
+// later source, or a date a source's own words set that is still to come, says anything about today.
+//
+// The number is the research's judgement of one finding. No kind of finding has a number of its own, and
+// nothing here works one out. Where nobody gave one, the short window stands, so that what was not
+// thought about ages early and not late.
+// The two numbers are the shared rule's (lib/finding-end.ts), so the page reads a finding by the same ones.
+export const USEFUL_DAYS = { most: MOST_DAYS, unjudged: UNJUDGED_DAYS } as const;
+const NOT_A_WINDOW = `Give usefulDays as a whole number of days from 1 to ${USEFUL_DAYS.most}: how long after its source this is still worth raising. A source’s date alone carries nothing past ${USEFUL_DAYS.most} days. For longer, cite a later source that shows where the work stands, or a date a passage sets that is still ahead.`;
+function usefulDaysOf(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > USEFUL_DAYS.most) throw new Error(NOT_A_WINDOW);
+  return value;
+}
+const resolved = (finding: Pick<Finding, 'state'>) => finding.state === 'resolved';
+// A finding with the moment it stops standing saved beside it, worked out once from what is being saved
+// (findingTiming). Every later reader compares that one moment, on the page as well, and none works a
+// date out again. A resolved finding, and one no source dates to a month or a day, has no such moment.
+function withEnd(finding: Finding): Finding {
+  const next: Finding = { ...finding };
+  delete next.currentUntil;
+  const end = resolved(next) ? undefined : endFromDates(next);
+  return end ? { ...next, currentUntil: new Date(end.until).toISOString() } : next;
+}
+// Holds a reason to write now that is already saved to the finding it rests on, when that finding is
+// published again. A reason cannot outlast its finding, so one saved for more days than the finding now
+// has is cut to those days, counted from the same source's date as before. One whose source the finding
+// no longer holds, or whose source no longer states the month or the day, or the event, it was recorded
+// on, ends at once. The reason is never lengthened and never moved to another source, and what was
+// written stays on the record: only the moment it runs to changes, which is the one thing readers compare.
+// A resolved finding is left to them, since they withhold its reason whatever that moment is.
+function holdReason(a: Account, finding: Finding) {
+  const basis = a.outreach?.whyNowBasis;
+  if (!a.outreach || !basis || basis.finding !== finding.id || resolved(finding)) return;
+  const ends = (ms: number, days?: number) => {
+    const was = Date.parse(basis.until);
+    const until = new Date(Number.isNaN(was) ? ms : Math.min(was, ms)).toISOString();
+    if (until !== basis.until || (days !== undefined && days !== basis.days)) a.outreach!.whyNowBasis = { ...basis, ...(days !== undefined ? { days } : {}), until };
+  };
+  const source = finding.sources.find((entry) => entry.url === basis.url);
+  if (!source) return ends(Date.now());
+  if (basis.event) return statesDate(source.passage, basis.event, source.date) ? undefined : ends(Date.now());
+  if (!source.date || source.date.length < 7) return ends(Date.now());
+  // A reason saved while every recent source stood for a quarter has no days of its own.
+  const days = Math.min(basis.days ?? USEFUL_DAYS.most, finding.usefulDays ?? USEFUL_DAYS.unjudged);
+  ends(span(source.date)[1] + days * DAY_MS, days);
+}
+
 // ---------------------------------------------------------------- Findings
 export type FindingInput = {
   id?: string;
@@ -716,6 +775,8 @@ export type FindingInput = {
   kind: string;
   strength: Finding['strength'];
   date?: string;
+  state?: Finding['state'];
+  usefulDays?: number;
   people?: PersonInput[];
   team?: string;
   sources: SourceInput[];
@@ -723,7 +784,12 @@ export type FindingInput = {
 // Publishes one finding with the sources that hold up. A finding the account already holds is updated,
 // not added twice: the same id, the same title, or one whose sources are all already cited by a finding
 // of the same kind. Sources read again keep the finding's first date and add this run's confirmation.
+// How long the finding is worth raising is saved as it was given with this publish: published again
+// without a number, it has none. One recorded as resolved stays resolved until a publish says it is open.
 export async function publishFinding(domain: string, input: FindingInput, deps: SignalDeps) {
+  const state = input.state === 'open' || input.state === 'resolved' ? input.state : undefined;
+  // A resolved finding is worth raising for no time at all, so it keeps no window.
+  const usefulDays = state === 'resolved' ? undefined : usefulDaysOf(input.usefulDays);
   const account = await openRun(domain);
   const done = await startStep(domain, `Check the sources for “${clean(input.title).slice(0, 70)}”`, 'Public sources');
   let checked: Awaited<ReturnType<typeof confirmSources>>;
@@ -757,7 +823,10 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
     const sources = mergeSources(known?.sources ?? [], kept);
     const people = peopleFor(a, input.people);
     out.unnamed = people.length > 0 && namesNobody(sources);
-    const saved: Finding = {
+    // Resolved is not undone by being left unsaid: a finding recorded as resolved stays so until a
+    // publish says it is open. The days are never carried over, so each publish judges them again.
+    const standing = state ?? (known && resolved(known) ? ('resolved' as const) : undefined);
+    const saved: Finding = withEnd({
       id: known?.id ?? id,
       title: clean(input.title).slice(0, 140),
       summary: clean(input.summary).slice(0, 420),
@@ -765,14 +834,18 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
       kind: clean(input.kind).slice(0, 32),
       strength: input.strength,
       date,
+      ...(standing ? { state: standing } : {}),
+      ...(usefulDays && standing !== 'resolved' ? { usefulDays } : {}),
       people: out.unnamed ? [] : people,
       team: clean(input.team).slice(0, 80) || undefined,
       sources,
       recordedAt: known?.recordedAt ?? at,
       confirmedAt: at,
       runId: a.run.id,
-    };
+    });
     signals.findings = [...signals.findings.filter((finding) => finding !== known), saved];
+    // A reason to write now already saved on this finding is held to what the finding now says.
+    holdReason(a, saved);
     out.saved = saved;
   });
   return {
@@ -780,6 +853,9 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
     id: out.saved!.id,
     ...(out.merged ? { updated: 'The account already held this finding. It was updated, not added again.' } : {}),
     sources: out.saved!.sources.length,
+    // How the finding now stands in time, worked out from what was saved, so the judgement can be seen
+    // against the dates the server confirmed and corrected in the same pass.
+    timing: findingTiming(out.saved!),
     ...(dropped.length ? { leftOut: dropped } : {}),
     ...(adjusted.length ? { adjusted } : {}),
     ...(out.unnamed ? { peopleLeftOut: NAMES_NOBODY } : {}),
@@ -874,48 +950,75 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
 }
 
 // ---------------------------------------------------------------- Outcome and readback
-const STRENGTH = { strong: 0, moderate: 1, weak: 2 } as const;
 const findingDate = (finding: Finding) => finding.date ?? latestDate(finding.sources) ?? '';
-// The strongest current finding first, then the rest by date, the latest first. The research may name
-// the strongest itself. Otherwise it is the best supported, and among equals the most recent.
-export function orderedFindings(signals?: Signals): Finding[] {
-  const findings = signals?.findings ?? [];
-  if (!findings.length) return [];
-  const top = findings.find((finding) => finding.id === signals!.top) ?? [...findings].sort((a, b) => STRENGTH[a.strength] - STRENGTH[b.strength] || findingDate(b).localeCompare(findingDate(a)))[0];
-  return [top, ...findings.filter((finding) => finding !== top).sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title))];
+// The finding that leads on the day asked, or none. It is the shared rule's (leadOf in
+// lib/finding-end.ts), so the page names the same one from the same record. The one the research named
+// leads for as long as it stands. Once it does not, the best of those that still stand takes its place by
+// itself, with no new research. When nothing stands any more, nothing leads.
+//
+// A finding stands until the moment saved with it. A record saved before that moment was kept is read by
+// its own sources' dates and the short default instead, never by the day it was read or refreshed, so an
+// old account does not go on leading with what it found long ago. A finding no source dates to a month or
+// a day stands at no time: it is still listed, and it does not lead, whoever named it.
+export function leadFinding(signals: Signals | undefined, nowMs = Date.now()): Finding | undefined {
+  return leadOf(signals?.findings ?? [], signals?.top, nowMs);
+}
+// The finding that leads first, when one does. Then the rest by date, the latest first: those that still
+// stand, then those that do not, then the resolved ones.
+export function orderedFindings(signals?: Signals, nowMs = Date.now()): Finding[] {
+  const lead = leadFinding(signals, nowMs);
+  const rest = (signals?.findings ?? []).filter((finding) => finding !== lead);
+  const byDate = (list: Finding[]) => [...list].sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title));
+  return [...(lead ? [lead] : []), ...byDate(rest.filter((finding) => stands(finding, nowMs))), ...byDate(rest.filter((finding) => !stands(finding, nowMs) && !resolved(finding))), ...byDate(rest.filter(resolved))];
 }
 export type SignalsOutcome = { top?: string; stopReason: string };
-// Records how the signals research ended. It looks nothing up.
-export async function finishSignals(domain: string, outcome: SignalsOutcome) {
+// Records how the signals research ended. It looks nothing up. The finding named is the research's choice
+// and is saved as given. Whether it leads is read on each later day (leadFinding), so the answer says when
+// the one named has already run out of days and another leads in its place.
+export async function finishSignals(domain: string, outcome: SignalsOutcome, nowMs = Date.now()) {
   const account = await updateAccount(domain, (a) => {
     if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
     const signals = ensure(a);
-    if (outcome.top && !signals.findings.some((finding) => finding.id === outcome.top)) throw new Error(`“${outcome.top}” is not a published finding. Give the id publish_finding returned, or leave it out.`);
+    const named = outcome.top ? signals.findings.find((finding) => finding.id === outcome.top) : undefined;
+    if (outcome.top && !named) throw new Error(`“${outcome.top}” is not a published finding. Give the id publish_finding returned, or leave it out.`);
+    if (named && resolved(named)) throw new Error(`“${outcome.top}” is recorded as resolved, so it is not what a rep should raise first. Name a finding that is still open, or leave it out.`);
     Object.assign(signals, { status: 'available', finishedAt: now(), top: outcome.top ?? signals.top, stopReason: clean(outcome.stopReason).slice(0, 400), detail: undefined });
   });
-  return { recorded: true, ...signalsReadback(account) };
+  const lead = leadFinding(account.signals, nowMs);
+  const named = outcome.top ? account.signals?.findings.find((finding) => finding.id === outcome.top) : undefined;
+  const why = named && findingTiming(named, nowMs).stands === 'undated' ? 'has no source that states a month or a day, so nothing shows it is current, and it' : 'is past the days it was judged worth raising, or the day it fell due, so it';
+  return {
+    recorded: true,
+    ...signalsReadback(account, nowMs),
+    ...(named && lead !== named ? { topNote: `“${named.id}” ${why} does not lead the page. ${lead ? `“${lead.id}” leads, as the best of what still stands.` : 'Nothing the account holds still stands, so nothing leads.'} A later dated source that shows it open makes it current again.` } : {}),
+  };
 }
-// Where the signals stand, read from the record. It asks nothing and spends nothing.
-export function signalsReadback(account: Account) {
+// Where the signals stand on the day asked, read from the record. It asks nothing and spends nothing.
+export function signalsReadback(account: Account, nowMs = Date.now()) {
   const signals = account.signals;
   const used = account.run.lookups;
   const allowance = { pageReads: { allowed: sourceAllowance(), used: used.sourceReads ?? 0 }, githubRequests: { allowed: githubAllowance(), used: used.githubReads ?? 0 } };
   if (!signals) return { status: 'not_run' as const, findings: [], tools: [], githubOrganisations: [], allowance, note: 'No signals research has been recorded for this account.' };
   const inRun = (at: string) => at >= account.run.startedAt;
+  const lead = leadFinding(signals, nowMs);
   return {
     status: signals.runId === account.run.id ? signals.status : ('from_an_earlier_run' as const),
-    findings: orderedFindings(signals).map((finding, index) => ({
+    findings: orderedFindings(signals, nowMs).map((finding) => ({
       id: finding.id,
       title: finding.title,
       summary: finding.summary,
       kind: finding.kind,
       strength: finding.strength,
       date: findingDate(finding) || undefined,
+      // How it stands today: still within the time it was judged worth raising, aged past it, due on a
+      // day still ahead, resolved, or resting on nothing that states a month or a day (findingTiming).
+      timing: findingTiming(finding, nowMs),
       people: finding.people.map((person) => person.key ?? person.name),
       team: finding.team,
       // With the passage, so a reason to write now can be rested on the one source whose words say it.
       sources: finding.sources.map((source) => ({ url: source.url, date: source.date, relation: source.relation, author: source.author?.name, passage: source.passage })),
-      strongest: index === 0 || undefined,
+      // The one that leads the page on this day, when one does.
+      strongest: finding === lead || undefined,
       confirmedInThisRun: inRun(finding.confirmedAt),
     })),
     tools: signals.tools.map((tool) => ({ id: tool.id, name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use, sources: tool.sources.length, confirmedInThisRun: inRun(tool.confirmedAt) })),
@@ -947,37 +1050,63 @@ export function settleSignals(account: Account, detail: string) {
 // (span). A source is recent when its day or month reaches into the window. A year alone does not say
 // when in it, so it shows nothing recent. An event has passed once its period is over: a day at the end
 // of that day, a month at the end of the month, a year at the end of the year.
-export const WHY_NOW_DAYS = 92;
-const DAY_MS = 864e5;
-const span = (date: string): [number, number] => {
-  const [year, month, dayOfMonth] = date.split('-').map(Number);
-  return [Date.UTC(year, (month || 1) - 1, dayOfMonth || 1), dayOfMonth ? Date.UTC(year, month - 1, dayOfMonth + 1) : month ? Date.UTC(year, month, 1) : Date.UTC(year + 1, 0, 1)];
-};
+//
+// The window is not one length for everything (USEFUL_DAYS, above). It is the number of days this reason
+// stays useful after its source's date, chosen for the reason in hand: by the research when it published
+// the finding, and by the account agent for the reason itself, which may be shorter than the finding's
+// and never longer. A reason nobody gave a window to stands for the short one.
+//
+// What a date's period is (`span`), and how words state a date, are the shared rule's (lib/finding-end.ts).
 // Whether a passage states a date in its own words, at the precision given and no finer: the year, the
 // month by its English name, the day by its number, or the whole day written as YYYY-MM-DD. A passage
 // that names no year takes it from its source's date: the date meant is the next one after the source
-// was written. So “by December 11” in a post from an earlier year is not this December.
-function statesDate(passage: string, date: string, written?: string) {
-  const words = ' ' + wordsOf(passage) + ' ';
-  const has = (pattern: string) => new RegExp(` (${pattern}) `).test(words);
-  const [year, month, dayOfMonth] = date.split('-');
-  if (!month) return has(year);
-  if (dayOfMonth && has(`${year} ${month} ${dayOfMonth}`)) return true;
-  const name = MONTHS[Number(month) - 1];
-  const yearKnown = has(year) || (Boolean(written) && span(date)[0] >= span(written!)[0] && span(date)[0] < span(written!)[0] + 366 * DAY_MS);
-  return yearKnown && has(`${name}|${name.slice(0, 3)}`) && (!dayOfMonth || has(`${Number(dayOfMonth)}(st|nd|rd|th)?`));
-}
+// was written. So “by December 11” in a post from an earlier year is not this December. The passage is
+// read as a page's words are, without markup, and then by the shared rule.
+const statesDate = (passage: string, date: string, written?: string) => wordsState(plainText(passage), date, written || undefined);
 const NOT_RECENT =
   'This source is not dated, to the month or the day, within the last three months, so by itself it shows nothing about today. If its passage states an event that is still ahead, give that date in `event`. Otherwise leave whyNow out: a recommendation needs none.';
+// The last whole day before a moment, as a date, for saying when a window ended.
+const lastDayBefore = (ms: number) => new Date(ms - 1).toISOString().slice(0, 10);
+// How long a reason may stand on its source's date, and whose judgement that is.
+//   finding   the research's, for the finding. The account agent may ask for less, never for more
+//   reason    the account agent's, for this reason, where it asked for less or the finding has none
+//   unjudged  nobody's, so the short window
+export type Useful = { days: number; whose: 'finding' | 'reason' | 'unjudged' };
+const usefulFor = (finding: Pick<Finding, 'usefulDays'>, asked: number | undefined): Useful => {
+  const judged = finding.usefulDays;
+  if (asked !== undefined && (judged === undefined || asked < judged)) return { days: asked, whose: 'reason' };
+  return judged !== undefined ? { days: judged, whose: 'finding' } : { days: USEFUL_DAYS.unjudged, whose: 'unjudged' };
+};
+// Why a source that is recent on the calendar still carries no reason: the days this reason was given have
+// run out. It says whose number that was, since what can be done about it differs.
+const RAN_OUT = (date: string, useful: Useful, until: number) =>
+  `This source is dated ${date}, and the ${useful.days} ${useful.days === 1 ? 'day' : 'days'} ${
+    useful.whose === 'finding' ? 'the research judged this finding worth raising for' : useful.whose === 'reason' ? 'you gave this reason' : 'a reason stands for when nobody says how long'
+  } ended on ${lastDayBefore(until)}. ${
+    useful.whose === 'unjudged'
+      ? `If this is slower work that a rep could still raise today, say how long it stays useful in \`usefulDays\`, up to ${USEFUL_DAYS.most}. Do not stretch it to fit: for anything that moves fast the short window is the right one. `
+      : useful.whose === 'finding'
+        ? 'A reason cannot outlast the finding it rests on. '
+        : ''
+  }Otherwise leave whyNow out, rest it on a later source of the finding that shows where things stand today, or give in \`event\` a date the passage states that is still ahead.`;
 // What one source can carry as a reason to write now, on the day asked, and until when. There are two ways
-// and no third. The source itself is recent: then the reason stands for a quarter from the source's date.
-// Or the source is older and its passage states an event that has not passed: then the reason stands
-// until the event has. This is the whole policy. It is worked out once, when a reason is recorded, and
-// `until` is saved with it, so a reader compares one date and works nothing out again.
-export function presentBasis(source: Pick<SignalSource, 'date' | 'passage'>, event: string | undefined, nowMs = Date.now()): { until: string; event?: string } | { error: string } {
+// and no third. The source itself is recent enough for this reason: then the reason stands for its window
+// from the source's date, however many days that was judged to be, and three months at the very most.
+// Or its passage states an event that has not passed: then the reason stands until the event has, however
+// old the source. This is the whole policy. It is worked out once, when a reason is recorded, and `until`
+// is saved with it, so a reader compares one date and works nothing out again.
+export function presentBasis(
+  source: Pick<SignalSource, 'date' | 'passage'>,
+  event: string | undefined,
+  nowMs = Date.now(),
+  useful: Useful = { days: USEFUL_DAYS.unjudged, whose: 'unjudged' },
+): { until: string; days?: number; event?: string } | { error: string } {
   if (event === undefined) {
-    const until = source.date && source.date.length >= 7 ? span(source.date)[1] + WHY_NOW_DAYS * DAY_MS : 0;
-    return until > nowMs ? { until: new Date(until).toISOString() } : { error: NOT_RECENT };
+    // To the month or the day, or it shows nothing recent. Past three months no window reaches it.
+    const from = source.date && source.date.length >= 7 ? span(source.date)[1] : undefined;
+    if (from === undefined || from + USEFUL_DAYS.most * DAY_MS <= nowMs) return { error: NOT_RECENT };
+    const until = from + useful.days * DAY_MS;
+    return until > nowMs ? { until: new Date(until).toISOString(), days: useful.days } : { error: RAN_OUT(source.date!, useful, until) };
   }
   const stated = sourceDate(event, nowMs + 366 * DAY_MS);
   if (!stated) return { error: `“${clean(event).slice(0, 40)}” is not a date an event could fall on here. Give YYYY-MM-DD, YYYY-MM or YYYY as the passage states it, no more than a year ahead, or leave whyNow out.` };
@@ -986,28 +1115,61 @@ export function presentBasis(source: Pick<SignalSource, 'date' | 'passage'>, eve
   const until = span(stated)[1];
   return until > nowMs ? { until: new Date(until).toISOString(), event: stated } : { error: `${stated} has passed, so it is not a reason to write now. Leave whyNow out, or rest it on a source that says where things stand today.` };
 }
+// How a finding stands on the day asked, for whoever reads the record: the account agent choosing what to
+// recommend, and the specialist drafting from the brief. It is a reading of the record and decides
+// nothing by itself. What a reason to write now may rest on is checked against that reason's own source
+// (presentBasis), and this takes the finding's `date`, the research's word, as presentBasis does not.
+//   resolved  the research recorded it as resolved
+//   due       it falls due on a date still ahead, and is current until that date has passed
+//   current   its latest dated source is within the days the finding was judged worth raising, or within
+//             the short window when nobody judged (`unjudged`)
+//   aged      those days have run out, or the date it fell due on has passed with no later source. Only
+//             a later source makes it current again
+//   undated   no source states a month or a day, so nothing shows when it was true
+// `until` is the moment the standing runs to, or ran to. The moment itself is the shared rule's
+// (endFromDates in lib/finding-end.ts), which the page reads a finding by as well: a finding's `date` is
+// the day it falls due only when it is later than every dated source and a source's own passage states
+// it. A date at or before its source is when something happened, and one no passage states is the
+// research's word alone. Neither says how long the finding stays worth raising. This puts the words to
+// that moment for a reader, and tells an unjudged finding from a judged one.
+export type FindingTiming = { stands: 'resolved' | 'due' | 'current' | 'aged' | 'undated'; until?: string; usefulDays?: number; unjudged?: true };
+export function findingTiming(finding: Pick<Finding, 'state' | 'usefulDays' | 'date' | 'sources'>, nowMs = Date.now()): FindingTiming {
+  if (resolved(finding)) return { stands: 'resolved' };
+  const end = endFromDates(finding);
+  if (!end) return { stands: 'undated' };
+  const until = new Date(end.until).toISOString();
+  if (end.by === 'due') return { stands: end.until > nowMs ? 'due' : 'aged', until };
+  return { stands: end.until > nowMs ? 'current' : 'aged', until, usefulDays: daysOf(finding), ...(finding.usefulDays ? {} : { unjudged: true as const }) };
+}
+// Whether a finding is one a rep could raise today as it is recorded.
+export const standsToday = (timing: FindingTiming) => timing.stands === 'current' || timing.stands === 'due';
 const NOT_TIED =
   'A reason to write now names the finding and the source it rests on: `finding` is the id of a finding you cite, and `source` is the address of one of that finding’s own sources, as review_account lists it. A recent source of another finding does not carry it. Name them, or leave whyNow out.';
+const RESOLVED_NO_REASON = (id: string) =>
+  `“${id}” is recorded as resolved, so nothing about it is a reason to write now. Leave whyNow out, or rest it on a finding that is still open. If a source shows this work is open again, the research publishes it again as open first.`;
 const REASON_WITHHELD =
-  'A reason to write now was saved with this recommendation and is withheld. The source it was recorded on no longer carries it: it has aged, the event it stated has passed, or the reason was saved before this was checked. Do not use it or restate it, and do not rest it on another source yourself. A research run records a current one.';
+  'A reason to write now was saved with this recommendation and is withheld. The source it was recorded on no longer carries it: the days it was given to stay useful have run out, the event it stated has passed, the finding it rests on has since been recorded as resolved, or the reason was saved before this was checked. Do not use it or restate it, and do not rest it on another source yourself. A research run records a current one.';
 // The recommendation as a reader may use it on the day it reads. The saved record is left as it was
 // written. Its reason is handed on only until the day its recorded basis runs to, with that basis beside
-// it. Nothing else is looked for to hold it up: a reason whose own source has gone stale is withheld even
+// it, and not once the finding it rests on is recorded as resolved, however far off that day still is.
+// Nothing else is looked for to hold it up: a reason whose own source has gone stale is withheld even
 // if the account holds a newer source, since that is not what it was recorded on. A reason saved with no
 // basis, as it was before this was checked, is withheld too. The reader is told when one is.
 export function standingOutreach(account: Account, nowMs = Date.now()) {
   const saved = account.outreach;
   if (!saved) return undefined;
   const basis = saved.whyNowBasis;
-  const stands = Boolean(saved.whyNow && basis?.until && Date.parse(basis.until) > nowMs);
+  const closed = Boolean(basis && account.signals?.findings.some((finding) => finding.id === basis.finding && resolved(finding)));
+  const stands = Boolean(saved.whyNow && basis?.until && Date.parse(basis.until) > nowMs && !closed);
   return { person: saved.person, message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
 }
 
 // ---------------------------------------------------------------- Recommended outreach
 // A reason to write now, tied to what it rests on: one finding among those cited, one source of that
-// finding by its address, and, when the source is not recent, the date of the event its passage states.
-// A bare sentence, as an earlier form of the tool took it, names no source and is refused.
-export type WhyNowInput = { reason: string; finding: string; source: string; event?: string };
+// finding by its address, and either how many days from that source's date the reason stays useful, or
+// the date of an event its passage states. A bare sentence, as an earlier form of the tool took it, names
+// no source and is refused.
+export type WhyNowInput = { reason: string; finding: string; source: string; usefulDays?: number; event?: string };
 export type OutreachInput = { person: string; message: string; whyNow?: WhyNowInput | string; findings?: string[] };
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[\p{Lu}“"‘'(])/u).filter(Boolean).length;
 function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, nowMs: number): WhyNowBasis {
@@ -1016,7 +1178,8 @@ function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, n
   const address = publicUrl(named?.source);
   const source = finding && address.ok ? finding.sources.find((entry) => entry.canonical === canonicalUrl(address.url)) : undefined;
   if (!finding || !source) throw new Error(NOT_TIED);
-  const basis = presentBasis(source, named!.event, nowMs);
+  if (resolved(finding)) throw new Error(RESOLVED_NO_REASON(finding.id));
+  const basis = presentBasis(source, named!.event, nowMs, usefulFor(finding, usefulDaysOf(named!.usefulDays)));
   if ('error' in basis) throw new Error(basis.error);
   return { finding: finding.id, url: source.url, passage: source.passage, date: source.date, ...basis };
 }

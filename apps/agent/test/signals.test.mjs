@@ -297,19 +297,40 @@ test('what a company sells is never recorded as what its engineers use, and adop
 });
 
 test('the strongest current finding leads and the rest follow by date, the latest first', async () => {
-  const finding = (id, strength, date, sourceDate) => ({ id, title: id, strength, date, sources: [{ date: sourceDate }] });
-  const held = { findings: [finding('old-strong', 'strong', '2025-03-01'), finding('new-weak', 'weak', undefined, '2026-11-20'), finding('mid', 'moderate', '2026-06-30'), finding('new-strong', 'strong', '2026-09-01'), finding('undated', 'moderate')] };
-  // Left to itself, the best supported and most recent one leads.
-  assert.deepEqual(signals.orderedFindings(held).map((entry) => entry.id), ['new-strong', 'new-weak', 'mid', 'old-strong', 'undated']);
+  // Records in the shape saved before any end was kept with a finding: each is read by the date its own
+  // source states. Read on 9 December 2026, three of them still stand under the thirty days nobody judged
+  // otherwise, one is from the year before, and one has no dated source at all.
+  const finding = (id, strength, sourceDate) => ({ id, title: id, strength, sources: [{ date: sourceDate }] });
+  const held = { findings: [finding('old-strong', 'strong', '2025-03-01'), finding('new-weak', 'weak', '2026-12-01'), finding('mid', 'moderate', '2026-11-15'), finding('new-strong', 'strong', '2026-11-20'), finding('undated', 'moderate')] };
+  const on = Date.UTC(2026, 11, 9);
+  const order = (signalsHeld, at = on) => signals.orderedFindings(signalsHeld, at).map((entry) => entry.id);
+  // Left to itself, the best supported of those that stand leads, and among equals the most recent. The
+  // rest follow by date: those that stand, then those that do not.
+  assert.deepEqual(order(held), ['new-strong', 'new-weak', 'mid', 'old-strong', 'undated']);
   // The research can name the strongest itself. An id it does not hold changes nothing.
-  assert.deepEqual(signals.orderedFindings({ ...held, top: 'mid' }).map((entry) => entry.id), ['mid', 'new-weak', 'new-strong', 'old-strong', 'undated']);
-  assert.equal(signals.orderedFindings({ ...held, top: 'gone' })[0].id, 'new-strong');
+  assert.deepEqual(order({ ...held, top: 'mid' }), ['mid', 'new-weak', 'new-strong', 'old-strong', 'undated']);
+  assert.equal(order({ ...held, top: 'gone' })[0], 'new-strong');
+  // Naming one that no longer stands, or one no source dates, does not make it lead.
+  assert.deepEqual([order({ ...held, top: 'old-strong' })[0], order({ ...held, top: 'undated' })[0]], ['new-strong', 'new-strong']);
+  // Read on later days with nothing saved in between, the lead passes to whatever still stands, and then
+  // to nothing: the list is by date alone. On 18 December only the two from late November and December do.
+  assert.deepEqual([order({ ...held, top: 'mid' }, Date.UTC(2026, 11, 18)), signals.leadFinding({ ...held, top: 'mid' }, Date.UTC(2026, 11, 18)).id], [['new-strong', 'new-weak', 'mid', 'old-strong', 'undated'], 'new-strong']);
+  assert.deepEqual([order(held, Date.UTC(2027, 1, 1)), signals.leadFinding(held, Date.UTC(2027, 1, 1))], [['new-weak', 'new-strong', 'mid', 'old-strong', 'undated'], undefined]);
   assert.deepEqual(signals.orderedFindings(undefined), []);
 
   const domain = 'example.com';
   await assert.rejects(signals.finishSignals(domain, { top: 'not-a-finding', stopReason: 'Searched the blog and the repositories.' }), /is not a published finding/);
-  const done = await signals.finishSignals(domain, { top: 'platform-is-retiring-its-java-8-services-by-june-30', stopReason: 'Searched the blog, the repositories and the leaders’ posts. Another search was unlikely to add a source.' });
-  assert.deepEqual([done.recorded, done.status, done.findings[0].strongest, done.findings[0].confirmedInThisRun, done.tools.length], [true, 'available', true, true, 5]);
+  // Read in June 2026, while the finding's latest source, a post of 5 June, still carries it. Which
+  // finding leads is read on the day asked, so the day is named here as it is for the reason below.
+  const june = Date.UTC(2026, 5, 10);
+  const stop = { top: 'platform-is-retiring-its-java-8-services-by-june-30', stopReason: 'Searched the blog, the repositories and the leaders’ posts. Another search was unlikely to add a source.' };
+  const done = await signals.finishSignals(domain, stop, june);
+  assert.deepEqual([done.recorded, done.status, done.findings[0].strongest, done.findings[0].confirmedInThisRun, done.tools.length, done.topNote], [true, 'available', true, true, 5, undefined]);
+  // Read in December the same finding has run out of days. It is still named and still listed, and it
+  // no longer leads: with nothing else on the account, nothing does, and the answer says so.
+  const later = await signals.finishSignals(domain, stop, Date.UTC(2026, 11, 9));
+  assert.deepEqual([later.findings.length, later.findings[0].strongest, later.findings[0].timing.stands], [1, undefined, 'aged']);
+  assert.match(later.topNote, /does not lead the page\. Nothing the account holds still stands, so nothing leads/);
   // What the run read is counted, and the readback says what is left.
   assert.ok(done.allowance.pageReads.used >= 4 && done.allowance.pageReads.used <= done.allowance.pageReads.allowed);
   assert.ok(done.allowance.githubRequests.used > 0);

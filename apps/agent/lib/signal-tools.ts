@@ -2,7 +2,7 @@
 // files, as eve requires, and those files take their wording and input from here, so two agents are told
 // the same thing about the same operation. The operations themselves are in lib/signals.ts.
 import { z } from 'zod';
-import { RELATIONS, TOOL_CATEGORIES } from './signals.ts';
+import { RELATIONS, TOOL_CATEGORIES, USEFUL_DAYS } from './signals.ts';
 import { domainInput } from './tool-input.ts';
 
 const personInput = z.object({
@@ -53,7 +53,7 @@ export const signalTools = {
   },
   publish_finding: {
     description:
-      'Publish one finding to the account’s Signals: something public sources show about the company’s engineering work that bears on whether and when a rep should reach out. A migration under way, a deadline, a hiring freeze or a hiring push in engineering, an incident and its follow-up, a new engineering leader, a stated bottleneck, a public ask. Give every source it rests on. One finding can have several sources, and a source can support more than one finding. Publishing a finding the account already holds updates it and adds no duplicate: pass its `id` to be sure. Refused when no source can be confirmed, and when the only sources are about what the company sells.',
+      'Publish one finding to the account’s Signals: something public sources show about the company’s engineering work that bears on whether and when a rep should reach out. A migration under way, a deadline, a hiring freeze or a hiring push in engineering, an incident and its follow-up, a new engineering leader, a stated bottleneck, a public ask. Give every source it rests on. One finding can have several sources, and a source can support more than one finding. Publishing a finding the account already holds updates it and adds no duplicate: pass its `id` to be sure. Refused when no source can be confirmed, and when the only sources are about what the company sells. Say how the finding stands in time, judged for this finding: `usefulDays` is how long after its source a rep could still raise it, and `state` says whether a source shows the work still open or says it is resolved. The answer hands back `timing`, which is how the finding stands today on the dates the server confirmed: `current` or `due` while a rep can raise it, `aged` once its days have run out, `resolved`, or `undated` when no source states a month or a day. `unjudged` there means you gave no `usefulDays`.',
     inputSchema: z.object({
       domain: domainInput,
       id: z.string().max(64).optional().describe('The id of a finding already published, to update it. Leave out for a new finding.'),
@@ -62,7 +62,22 @@ export const signalTools = {
       unknown: z.string().max(240).optional().describe('The one thing the sources leave open that matters most.'),
       kind: z.enum(['Migration', 'Deadline', 'Hiring', 'Workload', 'Incident', 'Leadership', 'Public ask', 'Engineering work', 'Tooling', 'Funding']).describe('The kind of signal. “Tooling” is a change in how engineering works that is not one team’s use of an agentic tool, which belongs in publish_tool.'),
       strength: z.enum(['strong', 'moderate', 'weak']).describe('How far a rep can lean on it. strong: present work that could be handed off, stated plainly by a dated first-party source, still current, and a source says it presses or names who carries it. moderate: real and current, but the source is indirect, or nothing says it presses and nobody is named. weak: one indirect source, a third party only, or sources that disagree or have aged. Good sourcing alone does not make a finding strong.'),
-      date: z.string().optional().describe('When it happened or falls due, when a source states it: YYYY-MM-DD, YYYY-MM or YYYY. Leave out otherwise, and the latest dated source stands for it.'),
+      date: z.string().optional().describe('When it happened or falls due, when a source states it: YYYY-MM-DD, YYYY-MM or YYYY. Leave out otherwise, and the latest dated source stands for it. A day it falls due that is still ahead keeps the finding current until that day has passed, however old the source, when the passage you quote from one of its sources states that day. A day no quoted passage states holds nothing up.'),
+      state: z
+        .enum(['open', 'resolved'])
+        .optional()
+        .describe(
+          'How the work stands by its latest source. open: a source shows it still has to be carried. resolved: a source says it is finished, shipped, cancelled or decided, and you cite that source here. Use resolved for a finding the account already holds that a later source closes: it stays on the account as a record, never leads the page, cannot be named the strongest, and carries no reason to write now. A finding recorded as resolved stays resolved when you publish it again without `state`, and is open again only when you say open, with a source that shows it. Something that was already resolved when you first read about it is not a finding: leave it out.',
+        ),
+      usefulDays: z
+        .number()
+        .int()
+        .min(1)
+        .max(USEFUL_DAYS.most)
+        .optional()
+        .describe(
+          `How many days after its source a rep could still raise this without sounding out of date, counted from the date of the latest source that shows it open. Judge it for this finding, from how fast this particular thing moves, and never from its kind: two migrations can differ by months. Something that moves fast is stale within one to three weeks: the follow-up to an incident, a new leader’s first weeks, a role being filled, a trial about to be decided, one person’s post about their week. Most things are worth about ${USEFUL_DAYS.unjudged} days. Only slow work that a source shows running for months with most of it left, such as a long migration, is worth 60 to ${USEFUL_DAYS.most}, and ${USEFUL_DAYS.most} is the most a source’s date alone carries. For longer, cite a later source that shows where the work stands, or give in \`date\` the day it falls due. Left out, ${USEFUL_DAYS.unjudged} stands. Leave it out for a resolved finding.`,
+        ),
       people: z.array(personInput).max(6).optional().describe('The people the finding is about, by name. It may be about nobody in particular.'),
       team: z.string().max(80).optional().describe('The team it concerns, in the company’s own words, when a source names one.'),
       sources: sourcesInput,
@@ -89,13 +104,13 @@ export const signalTools = {
       'Record how the signals research ended: which published finding is the strongest current one, and why you stopped. It records and looks nothing up. Call it after your last publish, on a first pass and on a refresh, also when nothing was found. Its answer includes `buyingGroupOnX`: every published person, with three things kept apart. `handleLookup` is whether they have a verified X handle or a provider was asked for one. `discovery` is whether they have been through the separate professional profile lookup that `discover_x_profiles` makes, which every published person is owed, also one who already has a verified handle: a handle never stands in for it. `postsRead` is whether a survey of this run read their posts. The buying group is published while you work, so its lists can name people published after your last lookup or survey: `handleNotLookedUp`, `discoveryNotMade` (the next `discover_x_profiles` call makes it by itself), `discoveryRetryable` (it did not finish, and is tried again when you give the key in `retry`) and `postsNotRead`. When any of them names someone, reach them with the tool its `note` names, publish what their posts warrant, and call this again. `discoveryStillOpen` names people whose lookup cannot be finished in this run, because it has been tried as often as it will be or the run has no lookups left: report it as open, never as made and never as a sign that they have no profile. `discoveryPass` says whether this server makes that lookup at all. Where it does not, nobody is owed it. Calling this again replaces what it recorded.',
     inputSchema: z.object({
       domain: domainInput,
-      top: z.string().max(64).optional().describe('The id of the strongest current finding: the one a rep should raise first. Present work that fits, the most firmly sourced, with a named owner when there is one, and among equals the most recent. Leave out when nothing was published.'),
+      top: z.string().max(64).optional().describe('The id of the strongest current finding: the one a rep should raise first. Present work that fits, the most firmly sourced, with a named owner when there is one, and among equals the most recent. One whose `timing` is `current` or `due` when there is such a finding, and never one recorded as resolved, which is refused. It leads the page only while it stands: once its days run out, the best finding that still stands leads in its place without a refresh, and `topNote` in the answer says when the one you named has already lapsed. Leave out when nothing was published.'),
       stopReason: z.string().min(12).max(400).describe('What you searched and why another search was unlikely to change the picture.'),
     }),
   },
   recommend_outreach: {
     description:
-      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, put together from the verified buying group and the published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation.',
+      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, put together from the verified buying group and the published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today and works out the day it stops carrying it. No reason lasts a fixed time: each stands for the days it was judged useful for, or until the event it names has passed. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason, with `until`, the moment the page stops showing it. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation.',
     inputSchema: z.object({
       domain: domainInput,
       person: z.string().describe('Key of a published person, from review_account’s buying group.'),
@@ -105,16 +120,25 @@ export const signalTools = {
           reason: z.string().min(12).max(200).describe('One sentence on why this is timely today, saying no more than the source’s passage does.'),
           finding: z.string().max(64).describe('The id of the one finding, among those you cite, that the reason rests on.'),
           source: z.string().min(12).describe('The address of the one source of that finding whose passage says it, as review_account lists it. A recent source of another finding does not carry the reason.'),
+          usefulDays: z
+            .number()
+            .int()
+            .min(1)
+            .max(USEFUL_DAYS.most)
+            .optional()
+            .describe(
+              `How many days from that source’s date this reason is still a reason, judged for this reason and not by the finding’s kind. review_account gives each finding’s \`timing\`, with the days the research judged the finding worth raising: a reason can stand for fewer days than its finding and never for more. Give fewer when the reason moves faster than the work behind it: “she wrote about it this week” is stale in a week or two, though the migration she wrote about runs for months. Left out, the finding’s own number stands, and ${USEFUL_DAYS.unjudged} where the research gave none. Not used with \`event\`.`,
+            ),
           event: z
             .string()
             .optional()
             .describe(
-              'Only when the source is older than three months and its passage states something that falls today or is still ahead, such as a deadline: that date, as the passage’s own words give it and no finer. YYYY-MM-DD when it names the day, YYYY-MM when it names only the month, YYYY when only the year. Leave out when the source itself is recent.',
+              'When the reason is something the source’s passage states that falls today or is still ahead, such as a deadline or the day a decision is made: that date, as the passage’s own words give it and no finer. YYYY-MM-DD when it names the day, YYYY-MM when it names only the month, YYYY when only the year. The reason then stands until that date has passed, however old the source. Leave out when the reason rests on the source being recent.',
             ),
         })
         .optional()
         .describe(
-          'Optional. Leave it out unless one source shows a reason to write today: most recommendations have none, and nothing is lost by that. It is accepted in two cases. The source you name is dated, to the month or the day, within the last three months. Or the source is older and its passage states an event that has not passed, which you give in `event`. Anything else is refused: an old source with no such event, such as a job post from an earlier year, a date the passage does not state, or one that has passed. Put such a matter to the rep as something to ask.',
+          'Optional. Leave it out unless one source shows a reason to write today: most recommendations have none, and nothing is lost by that. It is accepted in two cases. The source you name is dated, to the month or the day, and today is still within the days this reason stays useful after that date: a week or two for something that moves fast, about a month for most things, up to three months for slow work. Or its passage states an event that has not passed, which you give in `event`. Anything else is refused: a source whose days have run out, an old source with no such event, such as a job post from an earlier year, a finding recorded as resolved, a date the passage does not state, or one that has passed. Put such a matter to the rep as something to ask.',
         ),
       findings: z.array(z.string()).max(4).optional().describe('Ids of the published findings this rests on. They are linked beside the recommendation.'),
     }),
