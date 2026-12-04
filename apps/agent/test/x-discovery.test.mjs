@@ -21,7 +21,7 @@ const research = await import('../lib/research.ts');
 const { ProviderError } = await import('../lib/deepline.ts');
 const { attachProfileHandle, xState } = await import('../lib/x-signals.ts');
 const { xTools } = await import('../lib/x-tools.ts');
-const { aboutSomeoneElse, discoverGroupProfiles, discoveryLabel, EMAIL_STAGES, personalEmailsIn, PROFILE_MCP, profileLookupStatus, readLookup } = await import('../lib/x-discovery.ts');
+const { aboutSomeoneElse, discoverGroupProfiles, discoveryLabel, EMAIL_STAGES, personalEmailsFor, personalEmailsIn, PROFILE_MCP, profileLookupStatus, readLookup } = await import('../lib/x-discovery.ts');
 
 // A made-up token, built so it is not a literal anywhere.
 const TOKEN = ['lookup', 'value', 'for', 'this', 'test'].join('-');
@@ -142,6 +142,64 @@ test('a personal address is read only where an answer marks it personal, and the
   assert.deepEqual([aboutSomeoneElse({ profile: { url: linkedin('jane-doe-2') } }, 'jane-doe'), aboutSomeoneElse({ profile: { url: linkedin('Jane-Doe') + '/?trk=x' } }, 'jane-doe'), aboutSomeoneElse({ data: { email: 'x@mailbox.example' } }, 'jane-doe')], [true, false, false]);
   assert.equal(aboutSomeoneElse({ results: [{ linkedin: linkedin('someone') }, { linkedin: linkedin('jane-doe') }] }, 'jane-doe'), false);
 
+});
+
+test('an address is taken only from the part of an answer that is about the profile asked for', () => {
+  const [mine, other] = [linkedin('expected-engineer'), linkedin('other-engineer')];
+  const taken = (answer) => personalEmailsFor(answer, 'expected-engineer');
+  const [hers, his] = ['expected@mailbox.example', 'other@mailbox.example'];
+
+  // Two rows, the other person's first. The answer names the asked profile, so it is not about somebody
+  // else, and read with no regard to whose they are it holds both addresses. Only hers is taken.
+  const rows = { results: [{ linkedin: 'https://linkedin.com/in/other-engineer', personal_email: 'other@example.invalid' }, { linkedin: 'https://linkedin.com/in/expected-engineer', personal_email: 'expected@example.invalid' }] };
+  assert.deepEqual([aboutSomeoneElse(rows, 'expected-engineer'), personalEmailsIn(rows), taken(rows)], [false, ['other@example.invalid', 'expected@example.invalid'], ['expected@example.invalid']]);
+  // The same whichever way round the rows come, with the rows as the whole answer, and with rows kept
+  // under each profile's address.
+  assert.deepEqual(taken({ results: [...rows.results].reverse() }), ['expected@example.invalid']);
+  assert.deepEqual(taken(rows.results), ['expected@example.invalid']);
+  assert.deepEqual(taken({ data: { [other]: { personal_email: his }, [mine]: { personal_email: hers } } }), [hers]);
+  // Two rows that are both hers are both hers. A row that names nobody, beside one that names somebody,
+  // is nobody's.
+  assert.deepEqual(taken({ data: [{ linkedin_url: mine, personal_emails: [hers] }, { linkedin_url: mine + '/', personal_emails: ['second@mailbox.example'] }] }), [hers, 'second@mailbox.example']);
+  assert.deepEqual(taken({ data: [{ linkedin_url: mine, personal_emails: [hers] }, { personal_emails: [his] }] }), [hers]);
+  assert.deepEqual(taken({ query: { linkedin_url: mine }, data: [{ linkedin_url: other, personal_emails: [his] }, { personal_emails: ['nobodys@mailbox.example'] }] }), []);
+
+  // ContactOut's shape: one profile with its address and its lists. The profile is matched exactly, by
+  // the name in its address and nothing looser.
+  const contactout = (url, more = {}) => ({ status_code: 200, profile: { ...(url ? { url } : {}), email: ['work@acme.example', hers], work_email: ['work@acme.example'], personal_email: [hers], phone: [], github: [] }, ...more });
+  assert.deepEqual([taken(contactout(mine)), taken(contactout(linkedin('Expected-Engineer') + '/?trk=x')), taken(contactout())], [[hers], [hers], [hers]]);
+  assert.deepEqual([taken(contactout(other)), taken(contactout(mine + '-2')), taken(contactout(linkedin('expected')))], [[], [], []]);
+  // A receipt that repeats what was asked names the right person whoever the record is about. The
+  // record's own profile decides, and the repeated question vouches for nothing.
+  const asked = { profile: mine, email_type: 'personal', include_phone: false };
+  assert.deepEqual([taken(contactout(other, { input: asked })), taken({ result: { input: asked, ...contactout(other) } })], [[], []]);
+  assert.deepEqual([taken(contactout(mine, { input: asked })), taken(contactout(undefined, { input: asked }))], [[hers], [hers]]);
+
+  // Wiza's shape: one flat record, with the address it found, that address's type, and a list of them.
+  const wiza = (record) => ({ status: { code: 200, message: 'ok' }, type: 'individual_reveal', data: { id: 7, name: 'An Engineer', ...record, email: hers, email_type: 'personal', emails: [{ email: hers, email_type: 'personal', email_status: 'valid' }, { email: 'work@acme.example', email_type: 'work', email_status: 'valid' }] } });
+  assert.deepEqual([taken(wiza({ linkedin_profile_url: mine })), taken(wiza({})), taken(wiza({ linkedin_profile_url: other }))], [[hers], [hers], []]);
+  // One record that carries the address asked with and another profile's beside it does not say whose
+  // the address is. Nothing is taken, wherever in the record the two sit.
+  assert.deepEqual([taken(wiza({ linkedin_profile_url: mine, linkedin: other })), taken(wiza({ request: { linkedin_url: mine }, linkedin: other })), taken(wiza({ linkedin_profile_url: mine, similar: [{ linkedin: other }] }))], [[], [], []]);
+
+  // Lima's shape: the address by itself, or a record with a list of them. With no profile named anywhere,
+  // the answer is the one person's it was asked for.
+  assert.deepEqual([taken({ personal_email: hers }), taken({ data: { personal_emails: [hers, 'second@mailbox.example'] } }), taken({ results: [{ personal_email: hers }] })], [[hers], [hers, 'second@mailbox.example'], [hers]]);
+  assert.deepEqual([taken({ data: { linkedin_url: mine, personal_emails: [hers] } }), taken({ input: { linkedin_url: mine }, data: { personal_emails: [hers] } }), taken({ data: { linkedin_url: other, personal_emails: [his] } })], [[hers], [hers], []]);
+  // The profile and the address can sit in different parts of one record. The record is still the part
+  // the address belongs to.
+  assert.deepEqual([taken({ input: { linkedin_url: mine }, result: { profile: { url: other }, contact: { personal_email: his } } }), taken({ input: { linkedin_url: other }, result: { profile: { url: mine }, contact: { personal_email: hers } } })], [[], [hers]]);
+  // An address still has to be marked personal, and an entry's own word about whose it is counts.
+  assert.deepEqual([taken({ profile: { url: mine, email: [hers] } }), taken({ profile: { url: mine, personal_email: [{ email: his, source: other }] } })], [[], []]);
+
+  // A profile named deeper than the answer is read is still a profile named, and an answer that cannot
+  // be read at all gives nothing.
+  let deep = { linkedin: other };
+  for (let level = 0; level < 10; level++) deep = { inner: deep };
+  assert.deepEqual([taken({ input: { linkedin_url: mine }, record: { personal_email: his, deep } }), taken({ input: { linkedin_url: mine }, record: { personal_email: hers } })], [[], [hers]]);
+  const loop = { personal_email: hers };
+  loop.self = loop;
+  assert.deepEqual(taken(loop), []);
 });
 
 test('the lookup’s real answer is read from its JSON, never from its summary, and anything that does not fit is no answer', () => {
@@ -443,6 +501,38 @@ test('one person’s result is only ever theirs: a profile suggested for two peo
   assert.deepEqual([bought.length, xState(await readAccount(shared)).handles], [paid + 3, []]);
   for (const result of [waiting, resumed]) assert.ok(!JSON.stringify(result).includes('shared_handle'));
   assert.ok(!(await saved(shared)).includes('shared_handle'));
+});
+
+test('a provider’s answer about several people gives a person only their own address, and one that does not say whose it is goes on to the next provider', async () => {
+  const mixed = 'rows.example.com';
+  assert.equal(await admit(mixed), 'first');
+  await research.findPeople(mixed, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(mixed, key);
+  const paid = [];
+  const answering = async (action, input) => {
+    const asked = String(input.profile ?? input.linkedin_url);
+    const person = asked.split('/').at(-1);
+    const provider = EMAIL_STAGES.find((stage) => stage.action === action).provider;
+    paid.push(`${person} ${provider}`);
+    // Ada: two rows, and the first is somebody else's. Hers is the second.
+    if (person === 'ada-lovelace') return { results: [{ linkedin: linkedin('unrelated-engineer'), personal_email: 'unrelated@mailbox.example' }, { linkedin: asked, personal_email: 'ada.private@mailbox.example' }] };
+    // Grace: a receipt that repeats her address over a record of somebody else, then one record that
+    // carries her address and another profile's together, then her own address by itself.
+    if (provider === 'contactout') return { result: { input, status_code: 200, profile: { url: linkedin('unrelated-engineer'), personal_email: ['unrelated@mailbox.example'] } } };
+    if (provider === 'wiza') return { data: { linkedin_profile_url: asked, linkedin: linkedin('unrelated-engineer'), email: 'unrelated.two@mailbox.example', email_type: 'personal' } };
+    return { personal_email: 'grace.h@mailbox.example' };
+  };
+  const calls = lookups.length;
+  const result = await discoverGroupProfiles(mixed, {}, { ...deps, emails: answering, http: server(() => envelope('No match: the professional index has no record for these identifiers.', outcome('no_match', 'no_index_record'))) });
+
+  // Ada's first provider is the only one asked for her. All three are asked for Grace.
+  assert.deepEqual([paid.filter((entry) => entry.startsWith('ada-lovelace ')), paid.filter((entry) => entry.startsWith('grace-hopper '))], [['ada-lovelace contactout'], ['grace-hopper contactout', 'grace-hopper wiza', 'grace-hopper limadata']]);
+  // Each is looked up with her own address, and never with the one that sat beside it.
+  assert.deepEqual(Object.fromEntries(lookups.slice(calls).map((call) => [call.arguments.expected_name, call.arguments.email])), { 'Ada Lovelace': 'ada.private@mailbox.example', 'Grace Hopper': 'grace.h@mailbox.example' });
+  assert.deepEqual(result.people.map((person) => [person.key, person.outcome, person.email, person.next, person.handle]), [['ada-lovelace', 'no_match', 'candidate', 'none', undefined], ['grace-hopper', 'no_match', 'candidate', 'none', undefined]]);
+  // The record keeps how each provider ended, in the same fixed words, and nothing of what any of them said.
+  assert.deepEqual(xState(await readAccount(mixed)).discovery.map((entry) => [entry.key, entry.tried, entry.settled]), [['ada-lovelace', ['contactout: candidate'], true], ['grace-hopper', ['contactout: none', 'wiza: none', 'limadata: candidate'], true]]);
+  for (const secret of [...PRIVATE, 'unrelated']) assert.ok(!JSON.stringify(result).includes(secret) && !(await saved(mixed)).includes(secret), secret);
 });
 
 test('the specialist has one tool for this, which takes no name, address or handle from a model', () => {

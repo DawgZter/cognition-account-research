@@ -36,6 +36,22 @@
 // address or with none, is never asked about them again, in this run or a later one. A lookup that
 // settled stands for a month. One that did not finish is tried again by itself in the next run, and
 // within a run only when the caller names the person, three times at most.
+//
+// One round at a time asks for an account, and calls can overlap: a model calls tools side by side, and
+// more than one server can work a run. So a round takes its place on the record before anybody is asked,
+// under a name of its own, and three things follow from the place and never from a copy of the record
+// read earlier:
+//   who is asked   decided on the record as it is when the place is taken. A round that finished a moment
+//                  before has answered for its people, and they are not asked about again.
+//   the place      renewed on a timer while the round works, since a provider can be slow for longer than
+//                  a place lasts. A round still at work is then never taken for one that died. A round
+//                  that died stops renewing, and past `claimMs` another takes the place over.
+//   what is saved  only by the round that still holds the place. One that lost it, because it was held up
+//                  for longer than a place lasts, asks about nobody else, saves no handle and no outcome,
+//                  and leaves the place to whoever holds it: the later round's answers are the record.
+// Taking a place over is the one case where a person can be paid for twice, and the earlier round had
+// by then been silent for five minutes.
+import { randomUUID } from 'node:crypto';
 import { deeplineStatus, ProviderError, runPlay } from './deepline.ts';
 import { publicUrl, type SignalDeps } from './signals.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type Person, type Run } from './store.ts';
@@ -54,8 +70,11 @@ export const EMAIL_STAGES = [
   { provider: 'limadata', action: 'limadata_find_personal_email', input: (linkedin: string) => ({ linkedin_url: linkedin }) },
 ] as const;
 // How many people at once, how many tries a person gets in one run, how long an outcome stands, how long
-// private values are held in memory, and how long a round under way holds its place.
-export const discoveryLimits = { together: 3, attempts: 3, staleMs: 30 * 86_400_000, heldMs: 30 * 60_000, claimMs: 5 * 60_000, emailTimeoutSeconds: 60 };
+// private values are held in memory, how long a round under way holds its place without renewing it, and
+// how often it renews it. One batch can outlast `claimMs` by itself: three providers at a minute each, a
+// lookup tried twice, and a check that reads public pages. So the place is kept by renewing it every
+// `beatMs`, and `claimMs` is only how long a round that has gone silent is waited for.
+export const discoveryLimits = { together: 3, attempts: 3, staleMs: 30 * 86_400_000, heldMs: 30 * 60_000, claimMs: 5 * 60_000, beatMs: 30_000, emailTimeoutSeconds: 60 };
 const setting = (name: string, fallback: number, env: NodeJS.ProcessEnv = process.env) => {
   const value = Number(env[name]);
   return env[name] !== undefined && env[name] !== '' && Number.isInteger(value) && value >= 0 ? value : fallback;
@@ -126,32 +145,67 @@ const likelyEmail = (value: unknown): string | undefined => {
   const [local, host] = email.split('@');
   return local.startsWith('.') || local.endsWith('.') || local.includes('..') || host.startsWith('.') || host.includes('..') ? undefined : email;
 };
-// The addresses an answer marks as personal, wherever they sit in it: under a field named for personal
-// addresses, or in an entry whose own type says personal. An address with no such mark may be a work
-// address, and is not taken.
-export function personalEmailsIn(answer: unknown): string[] {
-  const found = new Set<string>();
-  const take = (value: unknown) => {
-    for (const entry of Array.isArray(value) ? value : [value]) {
+// The LinkedIn profiles a piece of text names.
+const profilesIn = (text: string) => [...text.matchAll(/linkedin\.com\/in\/[^/?#"\\\s]+/gi)].flatMap((match) => linkedinOf(match[0]) ?? []);
+// The profiles one part of an answer names, in a field's name or a value, however deep. A part that
+// cannot be read names somebody unknown, who is never the person asked about.
+const namedIn = (part: unknown): string[] => {
+  try {
+    return profilesIn(JSON.stringify(part) ?? '');
+  } catch {
+    return [''];
+  }
+};
+// One part of an answer as it is read: the personal addresses in it that no profile has been named
+// around yet, and the profiles it names.
+type Part = { loose: string[]; named: string[] };
+// Reads the addresses an answer marks as personal. With `theirs`, an address is also tied to the profiles
+// named around it: the smallest part of the answer that holds the address and names any profile is the
+// part the address belongs to, and `theirs` says whether those profiles are the person asked about. An
+// address that belongs to a part that fails it is dropped, and no wider part can claim it back. In a
+// list where some entry names a profile, an entry that names none is nobody's. An address with no
+// profile named anywhere around it, in an answer that names nobody at all, is read as before.
+function personalEmails(answer: unknown, theirs?: (named: string[]) => boolean): string[] {
+  const [met, kept] = [new Set<string>(), new Set<string>()];
+  const take = (value: unknown): string[] =>
+    (Array.isArray(value) ? value : [value]).flatMap((entry) => {
       const record = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : undefined;
       const email = likelyEmail(record ? (record.email ?? record.value ?? record.address) : entry);
-      if (email) found.add(email);
-      else if (record && Array.isArray(record.values)) take(record.values);
-    }
+      if (email) met.add(email);
+      return email ? [email] : record && Array.isArray(record.values) ? take(record.values) : [];
+    });
+  // Decides the addresses of a part that names profiles, and hands back the ones still to be decided.
+  const settle = (loose: string[], named: string[], rows = false): string[] => {
+    if (!theirs || !named.length) return loose;
+    if (!rows && theirs(named)) for (const email of loose) kept.add(email);
+    return [];
   };
   let seen = 0;
-  const walk = (node: unknown, depth: number) => {
-    if (!node || typeof node !== 'object' || depth > 8 || ++seen > 3000) return;
-    if (Array.isArray(node)) return void node.forEach((entry) => walk(entry, depth + 1));
+  const walk = (node: unknown, depth: number): Part => {
+    // A part too deep or too large to be read is still asked which profiles it names, so that what it
+    // says about whose it is counts for the addresses beside it.
+    if (!node || typeof node !== 'object' || depth > 8 || ++seen > 3000) return { loose: [], named: namedIn(node) };
     const record = node as Record<string, unknown>;
-    if (/^personal$/i.test(clean(record.type ?? record.email_type))) take(record);
+    const loose: string[] = /^personal$/i.test(clean(record.type ?? record.email_type)) ? take(record) : [];
+    const named: string[] = [];
     for (const [name, value] of Object.entries(record)) {
-      if (/^personal_?emails?$/i.test(name)) take(value);
-      else walk(value, depth + 1);
+      const inner = /^personal_?emails?$/i.test(name) ? { loose: take(value), named: namedIn(value) } : walk(value, depth + 1);
+      // A field named for a profile is about that profile, as an entry that states one is.
+      const around = [...profilesIn(name), ...inner.named];
+      loose.push(...settle(inner.loose, around));
+      named.push(...around);
     }
+    return { loose: settle(loose, named, Array.isArray(node)), named };
   };
-  walk(answer, 0);
-  return [...found];
+  for (const email of walk(answer, 0).loose) kept.add(email);
+  // In the order they were met.
+  return [...met].filter((email) => kept.has(email));
+}
+// The addresses an answer marks as personal, wherever they sit in it: under a field named for personal
+// addresses, or in an entry whose own type says personal. An address with no such mark may be a work
+// address, and is not taken. This says nothing of whose they are.
+export function personalEmailsIn(answer: unknown): string[] {
+  return personalEmails(answer);
 }
 // An address that is the person's known work address, or on the company's own domain, belongs on the
 // contact card and is no personal address.
@@ -168,8 +222,18 @@ export function aboutSomeoneElse(answer: unknown, linkedin: string | undefined):
   } catch {
     return true;
   }
-  const named = [...text.matchAll(/linkedin\.com\/in\/[^/?#"\\\s]+/gi)].map((match) => linkedinOf(match[0]));
-  return named.length > 0 && !named.includes(linkedin);
+  const named = profilesIn(text);
+  return named.length > 0 && !named.some((one) => one === linkedin);
+}
+// The personal addresses in an answer that are the asked person's to look up by. An answer can hold more
+// than one person: several rows, or a receipt that repeats the address it was asked with beside a record
+// of somebody else. That the asked profile is named somewhere in it is then no reason to take an address
+// from anywhere in it. So an address is taken only when every profile named in the part of the answer it
+// belongs to is the one asked about. A part that names the asked profile and another beside it does not
+// say whose the address is, and nothing is taken from it. An answer that names no profile at all is the
+// one person's it was asked for, as the providers' plain answers are.
+export function personalEmailsFor(answer: unknown, linkedin: string | undefined): string[] {
+  return aboutSomeoneElse(answer, linkedin) ? [] : personalEmails(answer, (named) => named.every((one) => one === linkedin));
 }
 
 type Tried = { provider: string; outcome: 'candidate' | 'none' | 'error' | 'unavailable' };
@@ -200,7 +264,9 @@ async function candidateEmail(person: Person, domain: string, deps: DiscoveryDep
     }
     try {
       const answer = await run(stage.action, stage.input(person.linkedinUrl!), deps.signal);
-      const email = aboutSomeoneElse(answer, linkedinOf(person.linkedinUrl)) ? undefined : personalEmailsIn(answer).find((candidate) => !isWorkAddress(candidate, person, domain));
+      // Only an address the answer ties to this person's own profile is theirs. One it leaves unsettled
+      // is a miss for this provider, and the next is asked.
+      const email = personalEmailsFor(answer, linkedinOf(person.linkedinUrl)).find((candidate) => !isWorkAddress(candidate, person, domain));
       tried.push({ provider: stage.provider, outcome: email ? 'candidate' : 'none' });
       if (email) return { state: 'candidate', email, tried };
     } catch (error) {
@@ -513,40 +579,73 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
     note,
     ...more,
   });
-  const wanted = everyone(account).filter((person) => due(account, person, latest(account).get(person.key)));
-  if (!wanted.length) return report(account, 'nothing_to_do', 'Everybody published has been looked up, and nothing was asked or paid for by this call. A person marked `retry_by_name` is tried again only when their key is given in `retry`.');
+  const who = (record: Account) => everyone(record).filter((person) => due(record, person, latest(record).get(person.key)));
+  const NOBODY_LEFT = 'Everybody published has been looked up, and nothing was asked or paid for by this call. A person marked `retry_by_name` is tried again only when their key is given in `retry`.';
+  // With nobody due on the record as it was read, or no lookup to ask, the call ends here and writes nothing.
+  if (!who(account).length) return report(account, 'nothing_to_do', NOBODY_LEFT);
   const status = profileLookupStatus(env);
   if (!status.ready) return report(account, 'unavailable', `The profile lookup is not set up on this server: ${status.via}. Nobody was looked up, which says nothing about whether they are on X.`);
 
-  // One round at a time for an account, and only as many people as the run allows.
-  const out: { claim: 'taken' | 'running' | 'spent'; room: number } = { claim: 'taken', room: 0 };
-  await updateAccount(domain, (a) => {
-    if (!open(a) || a.run.id !== account.run.id) throw noRun(domain);
+  // One round at a time for an account, and only as many people as the run allows. The round takes its
+  // place under a name of its own, and who it asks about is decided there, on the record as it is at that
+  // moment: the copy read above can be older than a round that has finished since.
+  const runId = account.run.id;
+  const by = randomUUID();
+  // Set afresh each time the change is applied, as any change that reports to its caller must be.
+  const out: { claim: 'taken' | 'running' | 'spent' | 'nobody'; asked: string[] } = { claim: 'nobody', asked: [] };
+  const claimed = await updateAccount(domain, (a) => {
+    if (!open(a) || a.run.id !== runId) throw noRun(domain);
     const state = ensureXState(a);
     const lookups = a.run.lookups as Lookups;
-    out.room = Math.min(wanted.length, allowed - (lookups.xProfileLookups ?? 0));
-    out.claim = state.discovering && Date.now() - Date.parse(state.discovering.at) < discoveryLimits.claimMs ? 'running' : out.room <= 0 ? 'spent' : 'taken';
+    const wanted = who(a);
+    const room = Math.min(wanted.length, allowed - (lookups.xProfileLookups ?? 0));
+    out.asked = [];
+    out.claim = !wanted.length ? 'nobody' : state.discovering && Date.now() - Date.parse(state.discovering.at) < discoveryLimits.claimMs ? 'running' : room <= 0 ? 'spent' : 'taken';
     if (out.claim !== 'taken') return false;
-    lookups.xProfileLookups = (lookups.xProfileLookups ?? 0) + out.room;
-    state.discovering = { runId: a.run.id, at: now() };
+    out.asked = wanted.slice(0, room).map((person) => person.key);
+    lookups.xProfileLookups = (lookups.xProfileLookups ?? 0) + room;
+    state.discovering = { runId, at: now(), by };
   });
-  if (out.claim === 'running') return report(account, 'in_progress', 'A round of lookups is already under way for this account. Call again in a few minutes for how it ended.');
-  if (out.claim === 'spent') return report(account, 'nothing_to_do', `This run allows lookups for ${plural(allowed, 'person', 'people')} and has made them. The rest wait for the next run.`);
-  const asked = wanted.slice(0, out.room);
+  if (out.claim === 'nobody') return report(claimed, 'nothing_to_do', NOBODY_LEFT);
+  if (out.claim === 'running') return report(claimed, 'in_progress', 'A round of lookups is already under way for this account. Call again in a few minutes for how it ended.');
+  if (out.claim === 'spent') return report(claimed, 'nothing_to_do', `This run allows lookups for ${plural(allowed, 'person', 'people')} and has made them. The rest wait for the next run.`);
+  const asked = out.asked.flatMap((key) => claimed.people[key] ?? []);
+  // Gives the place up, when it is still this round's. A place another round took over is that round's,
+  // and clearing it would let a third round start beside the one at work.
   const release = () =>
     updateAccount(domain, (a) => {
       const state = ensureXState(a);
-      if (!state.discovering) return false;
+      if (state.discovering?.by !== by) return false;
       state.discovering = undefined;
     });
-  const done = await startStep(domain, `Look up ${plural(asked.length, 'buying-group person', 'buying-group people')} for a professional X profile`, DISCOVERY_SOURCE);
+  // Renews the place, and says whether this round still holds it.
+  const renew = async () => {
+    // Set afresh each time the change is applied.
+    const still = { mine: false };
+    await updateAccount(domain, (a) => {
+      const place = ensureXState(a).discovering;
+      still.mine = place?.by === by;
+      if (!place || !still.mine) return false;
+      place.at = now();
+    });
+    return still.mine;
+  };
+  const done = await startStep(domain, `Look up ${plural(asked.length, 'buying-group person', 'buying-group people')} for a professional X profile`, DISCOVERY_SOURCE).catch(async (error) => {
+    await release().catch(() => {});
+    throw error;
+  });
+  // A batch can take longer than a place lasts, so the place is also renewed on a timer while the round
+  // works. A renewal that fails is left to the next one.
+  const beat = setInterval(() => void renew().catch(() => undefined), discoveryLimits.beatMs);
   try {
     const session: Session = { url: PROFILE_MCP.url, token: env.PROFILE_LOOKUP_MCP_TOKEN!.trim(), http: deps.http ?? fetch, signal: deps.signal };
     const hello = await openSession(session);
-    const own = holdings(account);
+    // Whose handles stand, and what each person's last lookup left, as the record had them when the
+    // place was taken.
+    const own = holdings(claimed);
     // What a person's last lookup left to build on. One that settled and went stale starts afresh.
     const earlier = (person: Person) => {
-      const prior = latest(account).get(person.key);
+      const prior = latest(claimed).get(person.key);
       return prior && !stale(prior) ? prior : undefined;
     };
     const results: Settled[] = [];
@@ -558,8 +657,12 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
         results.push({ key: person.key, outcome: holds ? 'kept_existing' : 'lookup_error', email: prior?.email ?? 'not_asked', tried: prior?.tried ?? [], settled: false, detail: (holds ? SENTENCES.kept_existing + ' The separate profile lookup did not finish.' : SENTENCES.lookup_error) + why });
       }
     } else {
-      for (let start = 0; start < asked.length; start += discoveryLimits.together)
-        results.push(...(await Promise.all(asked.slice(start, start + discoveryLimits.together).map((person, index) => discoverOne(account, person, own.get(person.key) ?? [], earlier(person), session, start + index + 1, deps)))));
+      for (let start = 0; start < asked.length; start += discoveryLimits.together) {
+        // Before each further batch the round makes sure the place is still its own. One that lost it
+        // asks about nobody else: whoever took the place is asking about the same people.
+        if (start > 0 && !(await renew())) break;
+        results.push(...(await Promise.all(asked.slice(start, start + discoveryLimits.together).map((person, index) => discoverOne(claimed, person, own.get(person.key) ?? [], earlier(person), session, start + index + 1, deps)))));
+      }
     }
     // A profile suggested for more than one person is nobody's: a result can only ever be its own member's.
     const suggested = results.flatMap((result) => (result.candidate ? [result.candidate.handle.toLowerCase()] : []));
@@ -567,24 +670,40 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
       if (result.candidate && suggested.filter((handle) => handle === result.candidate!.handle.toLowerCase()).length > 1)
         Object.assign(result, { candidate: undefined, handle: undefined, outcome: 'candidate_unconfirmed', settled: true, detail: SENTENCES.candidate_unconfirmed + ' The same profile was suggested for more than one person.' });
     // Set afresh each time the change is applied, as any change that reports to its caller must be.
-    const kept: { refused: { handle: string; reason: string }[] } = { refused: [] };
+    const kept: { refused: { handle: string; reason: string }[]; mine: boolean } = { refused: [], mine: false };
     const after = await updateAccount(domain, (a) => {
       const state = ensureXState(a);
+      kept.refused = [];
+      kept.mine = state.discovering?.by === by;
+      // Only the round that still holds the place writes. One that lost it was held up for longer than a
+      // place lasts, and the round that took it over asked about the same people: its handles and
+      // outcomes are the later ones, and its place is its own to give up.
+      if (!kept.mine) return false;
       kept.refused = keepHandles(a, results.flatMap((result) => (result.candidate ? [result.candidate] : []))).refused;
       const at = now();
       const before = new Map((state.discovery ?? []).map((entry) => [entry.key, entry]));
+      // An outcome belongs to the run the round was made in, whichever run the account is on by now.
       const fresh: XDiscovery[] = results.map(({ candidate, ...result }) => {
         // A handle already verified as somebody else's stays theirs.
         const refused = candidate && kept.refused.some((one) => one.handle === candidate.handle);
         const last = before.get(result.key);
-        const attempts = last && last.runId === a.run.id ? last.attempts + 1 : 1;
+        const attempts = last && last.runId === runId ? last.attempts + 1 : 1;
         return refused
-          ? { ...result, handle: undefined, outcome: 'candidate_unconfirmed', detail: SENTENCES.candidate_unconfirmed + ' The handle is already verified as somebody else’s.', settled: true, runId: a.run.id, at, attempts }
-          : { ...result, runId: a.run.id, at, attempts };
+          ? { ...result, handle: undefined, outcome: 'candidate_unconfirmed', detail: SENTENCES.candidate_unconfirmed + ' The handle is already verified as somebody else’s.', settled: true, runId, at, attempts }
+          : { ...result, runId, at, attempts };
       });
       state.discovery = [...(state.discovery ?? []).filter((entry) => !fresh.some((one) => one.key === entry.key)), ...fresh].slice(-200);
       state.discovering = undefined;
     });
+    if (!kept.mine) {
+      // Nothing of this round is on the record. The caller is told how the record stands.
+      await done('skipped', 'A later round took this one’s place before it had saved, so nothing it found was kept.');
+      return report(
+        after,
+        'in_progress',
+        'This round was held up for longer than a round keeps its place, and a later round took the place over before this one had saved. Nothing this round found was kept: the later round asked about the same people, and its answers are the record. `people` is the record as it stands now. Call again in a few minutes for anyone still to be looked up.',
+      );
+    }
     const ended = (xState(after).discovery ?? []).filter((entry) => asked.some((person) => person.key === entry.key));
     const withHandle = asked.filter((person) => holdings(after).has(person.key)).length;
     await done(hello.ok ? 'done' : 'failed', `${withHandle} with a verified handle, ${asked.length - withHandle} without, ${ended.filter((entry) => !entry.settled).length} left open`);
@@ -598,6 +717,8 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
     await release().catch(() => {});
     await done('failed', 'The round of lookups was stopped.').catch(() => {});
     throw error;
+  } finally {
+    clearInterval(beat);
   }
 }
 

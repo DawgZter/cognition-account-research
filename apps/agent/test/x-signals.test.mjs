@@ -14,7 +14,7 @@ Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 
 
 const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
-const { attachGroupProfiles, attachProfileHandle, findXHandles, PAGE_COPY, PROFILE_SEARCH, searchAccountPosts, verifyPageHandles, xLimits, xSearchAllowance, xState } = await import('../lib/x-signals.ts');
+const { attachGroupProfiles, attachProfileHandle, findXHandles, keepHandles, PAGE_COPY, PROFILE_SEARCH, searchAccountPosts, verifyPageHandles, xLabel, xLimits, xSearchAllowance, xState } = await import('../lib/x-signals.ts');
 const { groupOnX } = await import('../lib/x-coverage.ts');
 const { discoverGroupProfiles, discoveryLimits, PROFILE_MCP } = await import('../lib/x-discovery.ts');
 const { xSearchSettings } = await import('../lib/x-search.ts');
@@ -323,6 +323,8 @@ test('a survey asks for no topic and reads each person by themselves, and a late
     discoveryRetryable: [],
     discoveryStillOpen: [],
     postsNotRead: [],
+    // Both empty surveys here showed a search behind them, so nobody is unconfirmed.
+    postsUnconfirmed: [],
     discoveryPass: { configured: false, allowance: { allowed: 12, used: 0, left: 12 } },
   });
 
@@ -552,6 +554,112 @@ test('a profile gives a handle only when it is that person’s own, and a group 
   );
   assert.deepEqual(xState(record).profiles.map((lookup) => [lookup.key, lookup.runId === record.run.id, lookup.handle]), [['ada-lovelace', true, 'Ada_Codes'], ['grace-hopper', true, undefined]]);
   assert.equal(asked.length, 2);
+});
+
+// A fresh account. Ada, Grace and Edsger are published, each with a verified handle, and the company's own
+// account is verified too. The stand-in for xAI answers for Ada with a cited post, for Grace with an empty
+// list behind which it counts its searches, and for Edsger and the company with an empty list and nothing
+// else: no count of searches, no search among its steps, no cited post.
+test('an empty answer that shows no search behind it is unconfirmed: kept, not asked twice, and never counted as read', async () => {
+  const account = 'unsure.example.com';
+  assert.equal((await research.admitRun(account, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).admitted, true);
+  await research.resolveAccount(account);
+  await research.findPeople(account, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  await research.findPeople(account, { question: 'Who runs developer productivity?', roles: ['Head of Developer Productivity'] });
+  for (const key of ['ada-lovelace', 'grace-hopper', 'edsger-dijkstra']) await research.publishPerson(account, { key, relevance: 'Returned by a role search for engineering.' });
+  for (const [person, handle] of [['ada-lovelace', 'ada_builds'], ['grace-hopper', 'gracehopper'], ['edsger-dijkstra', 'edsger_d']]) assert.equal((await attachProfileHandle(account, { person, handle, provider: 'A provider' })).attached, true);
+  await updateAccount(account, (record) => void keepHandles(record, [{ handle: 'unsurehq', owner: 'account', evidence: { kind: 'page', url: `https://${account}/`, tie: 'site_link', shown: 'X' } }]));
+
+  const adas = idAt('2026-12-05T10:00:00Z');
+  posts.set(adas, { handle: 'ada_builds', name: 'Ada L.', text: 'Halfway through moving the billing jobs to the new queue.' });
+  const withPost = answering(said([{ handle: 'ada_builds', post_url: `https://x.com/ada_builds/status/${adas}`, posted_on: '2026-12-05', is_reply: false, passage: 'moving the billing jobs to the new queue', reading: 'What the search makes of it.' }]), cite(adas));
+  const silent = () => Response.json({ status: 'completed', error: null, output: said([]), citations: [] });
+  xai.answer = (body, init) => {
+    const asked = body.tools[0].allowed_x_handles;
+    return (asked.includes('ada_builds') ? withPost : asked.includes('gracehopper') ? answering(said([]), []) : silent)(body, init);
+  };
+  // Everybody has a handle, so the provider's index is not asked about anybody.
+  const profiles = async () => assert.fail('nobody is left to look up');
+  const env = { XAI_API_KEY: KEY };
+  const ask = (input = {}) => searchAccountPosts(account, input, { read, http, profiles, env, now: NOW, sleep: async () => {} });
+  const reached = async () => groupOnX(await readAccount(account), env);
+  const edsgers = (record) => xState(record).searches.find((search) => search.survey && search.handles[0] === 'edsger_d');
+
+  // The survey asks for each person once. Ada was read and wrote about her work. Grace was read and wrote
+  // nothing about hers. Edsger was asked for, and nothing shows that X was searched: he is neither.
+  let mark = xai.calls.length;
+  const first = await ask();
+  assert.deepEqual(xai.calls.slice(mark).map((handles) => handles.join()).sort(), ['ada_builds', 'edsger_d', 'gracehopper']);
+  assert.deepEqual(first.accounts.map((one) => [one.handle, one.status, one.posts, one.saved]), [['ada_builds', 'found', 1, undefined], ['gracehopper', 'no_hits', 0, undefined], ['edsger_d', 'unconfirmed', 0, undefined]]);
+  assert.deepEqual([first.status, first.allowance, xLabel(first)], ['found', { allowed: 12, used: 3 }, '1 post about their work, from 2 of 3 accounts']);
+  assert.match(first.detail, /^2 accounts read: 1 with posts about their own work and 1 with none in the window\. 1 asked for and not confirmed as read: xAI answered with no post and nothing in its answer shows that X was searched\./);
+  assert.doesNotMatch(first.detail, /not read, for the reason/);
+  // A search that ran and found nothing is said as it always was. The other is never said to have run.
+  assert.match(first.accounts[1].detail, /^The search ran and found no post by @gracehopper, written on or after 2026-09-08 and before 2026-12-09, about their own work\.$/);
+  assert.match(first.accounts[2].detail, /^xAI answered with no post by @edsger_d, written on or after 2026-09-08 and before 2026-12-09, about their own work\. Nothing in its answer shows that X was searched\. So this is an attempt that could not be confirmed, not a search that found nothing/);
+  assert.doesNotMatch(first.accounts[2].detail, /The search ran/);
+  // He is not among the handles that were searched.
+  assert.deepEqual([first.coverage.searched.map((entry) => entry.handle), first.coverage.unconfirmed, first.coverage.notAsked.map((entry) => entry.handle)], [['ada_builds', 'gracehopper'], [{ handle: 'edsger_d', whose: 'Edsger Dijkstra' }], ['unsurehq']]);
+
+  // What is known is kept on the record as it is: asked, answered, and no search shown. Activity says so.
+  let record = await readAccount(account);
+  const held = edsgers(record).outcome;
+  assert.deepEqual([held.status, held.lookup, held.unconfirmed.handles, held.leftOut], ['unconfirmed', 'unknown', ['edsger_d'], []]);
+  const step = record.run.steps.find((one) => one.label === 'Read what @edsger_d posted about their work');
+  assert.equal(step.status, 'done');
+  assert.match(step.detail, /^xAI answered with no post and showed no search behind it in \d+ seconds/);
+
+  // Who the run reached: Edsger's posts are not read, and he is not somebody another survey would read.
+  const standing = await reached();
+  assert.deepEqual(standing.people.map((person) => [person.key, person.postsRead, person.postsUnconfirmed]), [['ada-lovelace', true, undefined], ['grace-hopper', true, undefined], ['edsger-dijkstra', false, true]]);
+  assert.deepEqual([standing.postsNotRead, standing.postsUnconfirmed], [[], ['Edsger Dijkstra']]);
+  assert.match(standing.note, /^Asked for in a survey of this run, where xAI answered with no post and nothing in its answer showed that X was searched: Edsger Dijkstra\. .* there is nothing to call for them: say so by name\.$/);
+
+  // The survey made again asks xAI nothing and spends nothing. Edsger is handed back as he was kept.
+  mark = xai.calls.length;
+  const second = await ask();
+  assert.deepEqual([xai.calls.length, second.allowance.used, second.accounts.map((one) => [one.handle, one.status, one.saved])], [mark, 3, [['ada_builds', 'found', true], ['gracehopper', 'no_hits', true], ['edsger_d', 'unconfirmed', true]]]);
+  assert.equal(second.accounts[2].detail, first.accounts[2].detail);
+
+  // A question is held to the same rule, and the same question again is the saved answer.
+  const question = { query: 'which coding agents does the team use day to day', handles: ['edsger_d'] };
+  const asked = await ask(question);
+  assert.deepEqual([asked.status, asked.lookup, asked.unconfirmed.handles, asked.allowance.used, 'code' in asked, xLabel(asked)], ['unconfirmed', 'unknown', ['edsger_d'], 4, false, 'The search could not be confirmed']);
+  assert.match(asked.detail, /^xAI answered with no post by @edsger_d, written on or after 2026-09-08 and before 2026-12-09, that bears on this\. Nothing in its answer shows that X was searched\./);
+  assert.deepEqual([asked.coverage.searched, asked.coverage.unconfirmed], [[], [{ handle: 'edsger_d', whose: 'Edsger Dijkstra' }]]);
+  mark = xai.calls.length;
+  const again = await ask(question);
+  assert.deepEqual([again.status, xai.calls.length, again.allowance.used], ['unconfirmed', mark, 4]);
+  assert.match(again.repeated, /^This was already asked of xAI over these handles in this run, and its answer showed no search behind it\./);
+
+  // One request of a question returns a cited post and the other an answer with no search behind it.
+  // The post is handed on as ever, and the handles the other request was for are named apart.
+  const both = await ask({ query: 'moving the billing jobs, what is left' });
+  assert.deepEqual(xai.calls.slice(-2), [['ada_builds', 'gracehopper', 'edsger_d'], ['unsurehq']]);
+  assert.deepEqual([both.status, both.lookup, both.sources.map((post) => [post.author.handle, post.link]), both.unconfirmed.handles, both.allowance.used], ['found', 'unknown', [['ada_builds', 'cited']], ['unsurehq'], 6]);
+  assert.deepEqual([both.coverage.searched.map((entry) => entry.handle), both.coverage.unconfirmed], [['ada_builds', 'gracehopper', 'edsger_d'], [{ handle: 'unsurehq', whose: 'the company’s own account' }]]);
+
+  // When the only account asked for comes back that way, the survey says so and is not “nothing found”.
+  const company = await ask({ scope: 'company' });
+  assert.deepEqual([company.status, company.accounts.map((one) => [one.handle, one.status]), 'window' in company, xLabel(company), company.allowance.used], ['unconfirmed', [['unsurehq', 'unconfirmed']], false, 'Nobody’s posts were confirmed as read', 7]);
+  assert.match(company.detail, /^0 accounts read: 0 with posts about their own work and 0 with none in the window\. 1 asked for and not confirmed as read: /);
+
+  // A survey saved before this had a status of its own, as “no hits” with a lookup nobody could confirm,
+  // is the same evidence and is read the same way. Nothing is asked again for it.
+  await updateAccount(account, (saved) => {
+    const one = edsgers(saved);
+    const { unconfirmed, ...rest } = one.outcome;
+    one.outcome = { ...rest, status: 'no_hits', detail: 'The search ran and found no post by @edsger_d. xAI’s answer did not say whether a search ran behind it, so read this as unconfirmed.' };
+  });
+  mark = xai.calls.length;
+  const earlier = await ask();
+  assert.deepEqual([earlier.accounts[2].status, earlier.accounts[2].saved, xai.calls.length, (await reached()).postsUnconfirmed], ['unconfirmed', true, mark, ['Edsger Dijkstra']]);
+  assert.doesNotMatch(earlier.accounts[2].detail, /The search ran/);
+  // One saved with no word on the lookup at all is older than the check. It stays as it was saved.
+  await updateAccount(account, (saved) => void delete edsgers(saved).outcome.lookup);
+  const oldest = await ask();
+  const then = await reached();
+  assert.deepEqual([oldest.accounts[2].status, then.people[2].postsRead, then.postsUnconfirmed, xai.calls.length], ['no_hits', true, [], mark]);
 });
 
 test('the copy is one fixed provider action, asked the way that was verified to keep the links', () => {

@@ -26,7 +26,10 @@
 // research checks both against X itself before it hands a post on (lib/x-signals.ts).
 //
 // "No hits" is said only of an answer that completed, and it carries whether a search is known to have run
-// behind it. An answer that shows no search ran is an error, never "no hits" (see lookupOf).
+// behind it. An answer that shows no search ran is an error, never "no hits" (see lookupOf). An answer
+// that completed with nothing to show either way is returned with `lookup: "unknown"` and the handles it
+// was for under `unconfirmed`: it was asked and paid for, and it is not proof that anything was searched.
+// Whoever reads the result must keep that apart from a search that ran and found nothing.
 //
 // The key is XAI_API_KEY, sent in the Authorization header from this server only. It is never logged,
 // returned, put in a URL or followed through a redirect. Without it nothing is searched: the AI Gateway
@@ -83,10 +86,13 @@ export type XLookup = 'confirmed' | 'not_run' | 'unknown';
 //   unavailable  this server has no key
 //   error        the search did not complete, so it says nothing about what these accounts posted.
 //                The code `no_lookup` is an answer that came back without X having been searched
+// `unconfirmed` are the handles of the requests that completed with an answer showing no search behind it.
+// It is empty exactly when `lookup` is "confirmed". With `no_hits` it is the part of the result that is an
+// attempt nobody can vouch for, and not a search that found nothing.
 export type XSearchResult = Asked &
   (
-    | { status: 'found'; lookup: 'confirmed' | 'unknown'; sources: XPostSource[]; selfReported: XPostSource[]; rejected: XSearchRejected; failed: { handles: string[]; code: string; detail: string }[] }
-    | { status: 'no_hits'; lookup: 'confirmed' | 'unknown'; detail: string; selfReported: XPostSource[]; rejected: XSearchRejected }
+    | { status: 'found'; lookup: 'confirmed' | 'unknown'; unconfirmed: string[]; sources: XPostSource[]; selfReported: XPostSource[]; rejected: XSearchRejected; failed: { handles: string[]; code: string; detail: string }[] }
+    | { status: 'no_hits'; lookup: 'confirmed' | 'unknown'; unconfirmed: string[]; detail: string; selfReported: XPostSource[]; rejected: XSearchRejected }
     | { status: 'unavailable' | 'error'; code: string; detail: string }
   );
 // `perRequest` is how many handles one request covers, ten at most. Fewer handles make a shorter search.
@@ -437,8 +443,10 @@ export async function searchXPosts(input: XSearchInput, options: SearchOptions =
   const within = (id: string) => postTime(id) >= Date.parse(window.from) && postTime(id) < Date.parse(window.to);
   asked.retrieved = [...new Set(answers.flatMap((answer) => (answer.ok ? [] : [...(answer.cited ?? [])])))].filter((id) => within(id) && !seen.has(id) && !selfReported.some((post) => post.postId === id));
 
-  const lookup = answers.every((answer) => !answer.ok || answer.lookup === 'confirmed') ? 'confirmed' : 'unknown';
-  if (sources.length) return { ...asked, status: 'found', lookup, sources, selfReported, rejected, failed };
+  // The handles of each request whose answer completed and showed no search behind it.
+  const unconfirmed = answers.flatMap((answer, index) => (answer.ok && answer.lookup !== 'confirmed' ? groups[index] : []));
+  const lookup = unconfirmed.length ? 'unknown' : 'confirmed';
+  if (sources.length) return { ...asked, status: 'found', lookup, unconfirmed, sources, selfReported, rejected, failed };
   // A request that did not complete says nothing about what its accounts posted, so this is not "no hits".
   // Every way a request failed is said, since two requests of one search can fail for different reasons.
   if (failed.length) {
@@ -447,15 +455,18 @@ export async function searchXPosts(input: XSearchInput, options: SearchOptions =
     return { ...asked, status: 'error', code: failed[0].code, detail: groups.length > 1 ? `The search of ${at(failed.flatMap((one) => one.handles))} did not complete${rest}. ${said}` : said };
   }
   const leftOut = Object.entries(rejected).map(([why, count]) => `${count} ${REJECTED_FOR[why as RejectReason]}`);
+  // Only an answer that showed its search is said to be what X Search returned. One that did not is said
+  // to be xAI's answer, with the handles it could not be told for when they are not all of them.
   return {
     ...asked,
     status: 'no_hits',
     lookup,
+    unconfirmed,
     selfReported,
     rejected,
     detail:
-      `X Search returned no post by ${at(handles)}, written on or after ${window.from} and before ${window.to}, ${survey ? 'about their own work' : 'that bears on this'}.` +
-      (lookup === 'unknown' ? ' xAI’s answer did not say whether a search ran behind it.' : '') +
+      `${lookup === 'unknown' ? 'xAI answered with' : 'X Search returned'} no post by ${at(handles)}, written on or after ${window.from} and before ${window.to}, ${survey ? 'about their own work' : 'that bears on this'}.` +
+      (lookup === 'unknown' ? `${unconfirmed.length < handles.length ? ` For ${at(unconfirmed)}, x` : ' x'}AI’s answer did not say whether a search ran behind it.` : '') +
       (leftOut.length ? ` Posts the model named that were left out: ${leftOut.join(', ')}.` : '') +
       (selfReported.length ? ` ${selfReported.length} more ${selfReported.length === 1 ? 'has a link' : 'have links'} xAI did not cite, so ${selfReported.length === 1 ? 'it is' : 'they are'} not kept as ${selfReported.length === 1 ? 'a source' : 'sources'}.` : ''),
   };
