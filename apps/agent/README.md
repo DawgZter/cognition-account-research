@@ -57,7 +57,7 @@ What Cognition knows about other vendors is in two layers, and neither is ever e
 | The condensed playbook | `agent/skills/cognition-competition/SKILL.md` | Loaded whole as a skill by the account agent, and mounted for `signals` as search terms (`lib/signal-guides.ts`). |
 | The research behind it | `knowledge/competition/`: `competitive-landscape.md`, `competitive-landscape-by-product.md`, `competitor-roster.md` | A part at a time through the `competitive_reference` tool (`lib/competition.ts`). The account agent and `signals` have it. Scouts, drafting, the buying group and the daily check do not. |
 
-The three documents are kept as they were written, about 220 KB together, and are embedded at build time with `?raw` imports. A build fails when one is missing, empty or has lost its frontmatter `snapshot`. The tool never returns them whole. With no input it returns the contents. Then it takes one of:
+The three documents are embedded at build time with `?raw` imports. A build fails when one is missing, empty or has lost its frontmatter `snapshot`. The tool never returns them whole. With no input it returns the contents. Then it takes one of:
 
 | Input | Returns |
 | --- | --- |
@@ -67,7 +67,7 @@ The three documents are kept as they were written, about 220 KB together, and ar
 
 Every answer carries the snapshot date and its age, and says the reference is stale once the snapshot is more than 30 days old. It lists any day the text treats as ahead that has since passed, such as a shutdown date, and the cautions the returned text is marked with: unverified, a vendor's own figure, or the authors' judgement. It reads text held on the server, so a call asks no page and is never a search.
 
-Nothing refreshes these documents: the daily check reads Cognition's own pages only. To move them forward, replace the three files and the skill together and set the skill's `snapshot`. The skill points into the reference by section id, and `test/competition.test.mjs` fails when an id it names no longer exists.
+Nothing refreshes these documents: the daily check reads Cognition's own pages only. To move them forward, update each document’s frontmatter `snapshot` to its evidence date and match the skill’s `snapshot` to the product guide. The skill points into the reference by section id, and `test/competition.test.mjs` fails when an id it names no longer exists.
 
 ## Settings
 

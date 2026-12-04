@@ -249,7 +249,7 @@ function contentsView(library: CompetitionLibrary, today: string) {
       categories: [...count((row) => row.category)].map(([category, rows]) => ({ category, rows })),
       threats: THREATS.map((threat) => ({ threat, rows: threats.get(threat) ?? 0 })),
     },
-    note: `${RULE} ${age(stamps)} Ask for one part at a time: \`section\` with an id above, \`query\` with a tool’s or a vendor’s name, or \`category\` and \`threat\` for the roster’s rows. The documents name other files of the pack they were written in (under research/, intent-signals.md, products.md). This agent does not hold those: the link on a line or a row is the source to open.`,
+    note: `${RULE} ${age(stamps)} Ask for one part at a time: \`section\` with an id above, \`query\` with a tool’s or a vendor’s name, or \`category\` and \`threat\` for the roster’s rows. Open the source linked in the passage or roster row to verify a claim.`,
   };
 }
 

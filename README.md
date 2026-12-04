@@ -42,7 +42,7 @@ curl -sS http://127.0.0.1:4317/eve/v1/research \
 curl -sS 'http://127.0.0.1:4317/eve/v1/outreach?domain=example.com'
 ```
 
-The first call starts asynchronous work. Follow the run on the account’s Activity page, then repeat the second call. A saved version contains the email and LinkedIn note under `drafts[].copy`, along with references to its findings. If the agent finds no evidence worth raising, there may be no draft. On the account’s overview, **Draft outreach** under Recommended outreach opens the same email and LinkedIn note in a popup to copy. The [outreach API](docs/account-research.md#outreach-drafts-and-feedback-on-request) also accepts feedback and returns the revised copy. Delivery stays with the rep.
+The first call starts asynchronous work. Follow the run on the account’s Activity page, then repeat the second call. A saved version contains the email and LinkedIn note under `drafts[].copy`, along with references to its findings. If the agent finds no evidence worth raising, there may be no draft. On the account’s overview, **Draft outreach** under Recommended outreach opens the same email and LinkedIn note in a popup to copy. The [outreach API](docs/account-research.md#outreach-drafts-and-feedback-on-request) also accepts feedback and returns the revised copy. In Slack, the rep can [review a saved draft and send it from a connected account](apps/agent/README.md#sending-from-a-thread).
 
 ## Implementation and rollout
 
@@ -60,7 +60,7 @@ For rollout, start with a small named-account list. Ask reps to check the propos
 | [Account pages](apps/web/app) | Entry form at `/` and saved research at `/accounts/<domain>`, including People, Org chart, Agentic tools, Signals and Activity |
 | [Account research](docs/account-research.md) | Evidence checks, reporting lines, buying roles, drafting and feedback |
 | [Cognition knowledge](apps/agent/agent/skills) | Product positioning, customer proof and the source register. A [daily check](apps/agent/agent/schedules/cognition-knowledge.md) publishes sourced changes. |
-| [Competitive landscape](docs/competitive-landscape.md) | Public examples for reps. The agent uses the [competition guide](apps/agent/agent/skills/cognition-competition/SKILL.md) to plan its searches. |
+| [Competitive landscape](docs/competitive-landscape.md) | Account evidence examples, [vendor battlecards](apps/agent/knowledge/competition/competitive-landscape.md), [product comparisons](apps/agent/knowledge/competition/competitive-landscape-by-product.md) and the [competitor roster](apps/agent/knowledge/competition/competitor-roster.md). |
 | [Slack ingress](apps/slack-ingress/README.md) | Signed events and card actions forwarded to the same research service |
 | [Review deployment](https://cognition-gtm-review.vercel.app) | Account pages for reviewers with the deployment password. The local walkthrough is available without it. The [service configuration](vercel.ts) routes `/eve/v1/*` to the agent. |
 
