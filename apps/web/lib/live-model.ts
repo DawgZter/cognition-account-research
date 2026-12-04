@@ -50,6 +50,8 @@ import {
 // carried by what it was recorded on: the agent's own rule, word for word.
 import { leadOf, reasonStands } from './finding-end.ts';
 import { outreachWithheld, readableSignals, withheldRecords } from './x-authorship.ts';
+// How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
+import { plainOutcome, withoutSetup } from './run-copy.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
 // The Logo Link service needs a public client id. Without one the account shows its monogram.
@@ -467,7 +469,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     org = {
       kind: 'tiers',
       available: false,
-      blank: reading ? 'Reading the people at the company.' : chart.detail || 'No department or tier data for this account.',
+      blank: reading ? 'Reading the people at the company.' : plainOutcome(chart.detail, 'People list', 'in the latest run') || 'No department or tier data for this account.',
       grouped: false,
       // With no chart, the buying group can only be grouped by what the titles say.
       title: 'Buying group',
@@ -577,19 +579,24 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const publishedIn = (from: string, until?: string) => group.filter((person) => person.publishedAt! >= from && (!until || person.publishedAt! <= until)).map((person): [string, string] => ['people', person.key]);
   const runs: Dataset['runs'] = {};
   const earlier = account.history.filter((entry) => entry.id !== run.id);
+  // What a step of the run came to, in words for a rep. A step that went through says its result as
+  // saved. One that failed or was skipped says what was unavailable in that run, not what the record
+  // tells an operator to set (lib/run-copy.ts). The record itself is not changed.
+  const stepResult = (step: { status: string; detail?: string }) => (step.status === 'done' ? words(step.detail) : words(plainOutcome(step.detail)));
+  const runError = (error?: string) => plainOutcome(error, 'Research');
   runs[run.id] = {
     name: runName(run.kind),
     date: day(run.startedAt),
     time: clock(run.startedAt),
     finished: run.finishedAt ? `${day(run.finishedAt)}, ${clock(run.finishedAt)}` : undefined,
-    summary: run.status === 'failed' ? run.error || 'The run ended without a result.' : run.summary || '',
+    summary: run.status === 'failed' ? runError(run.error) || 'The run ended without a result.' : withoutSetup(run.summary),
     sub: researcher(run),
     type: researcher(run),
     // A read-only copy saved mid-run has nothing running, so its open run reads as unfinished.
     status: stalled ? { label: 'Stopped responding', dot: 'hollow' } : unfinished(run.status) && !active ? notFinished : (runStatus[run.status] ?? notFinished),
     outputs: [...publishedIn(run.startedAt), ...signalOutputs],
     evidence: [],
-    steps: run.steps.map((step) => step.label + (step.status === 'running' ? '' : step.detail ? ': ' + words(step.detail) : '')),
+    steps: run.steps.map((step) => step.label + (step.status === 'running' ? '' : step.detail ? ': ' + stepResult(step) : '')),
   };
   for (const entry of earlier)
     runs[entry.id] = {
@@ -597,7 +604,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       date: day(entry.startedAt),
       time: clock(entry.startedAt),
       finished: entry.finishedAt ? `${day(entry.finishedAt)}, ${clock(entry.finishedAt)}` : undefined,
-      summary: entry.error || '',
+      summary: runError(entry.error),
       sub: researcher(entry),
       type: researcher(entry),
       status: unfinished(entry.status) ? notFinished : (runStatus[entry.status] ?? notFinished),
@@ -611,11 +618,11 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const named = (key: string) => (published.has(key) ? { key, name: published.get(key)!.name } : account.people[key] ? { name: account.people[key].name } : null);
   const notice =
     run.status === 'failed'
-      ? { warn: true, title: 'Research failed.', text: run.error || 'The run ended without a result.' }
+      ? { warn: true, title: 'Research failed.', text: runError(run.error) || 'The run ended without a result.' }
       : run.status === 'cancelled'
         ? { warn: false, title: 'Research stopped early.', text: 'Refresh to run it again.' }
         : id.status === 'unresolved' || id.status === 'error'
-          ? { warn: true, title: id.status === 'unresolved' ? 'No company matched this domain.' : 'The company lookup failed.', text: id.detail ?? '' }
+          ? { warn: true, title: id.status === 'unresolved' ? 'No company matched this domain.' : 'The company lookup failed.', text: plainOutcome(id.detail, 'Company lookup') }
           : run.mode === 'scripted'
             ? { warn: false, title: 'Scripted pass.', text: 'No model is configured.' }
             : null;
@@ -626,7 +633,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       label: step.label,
       status: step.status,
       source: step.source,
-      result: step.status === 'running' ? 'In progress' : sentenceCase(words(step.detail) || (step.status === 'done' ? 'Done' : step.status)),
+      result: step.status === 'running' ? 'In progress' : sentenceCase(stepResult(step) || (step.status === 'done' ? 'Done' : step.status)),
       at: step.at,
       clock: clock(step.at),
     })),
@@ -641,7 +648,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
         question: search.question,
         roles: search.semantic ? `“${search.semantic.query}”` : search.roles.join(' · '),
         result: search.error
-          ? 'Failed: ' + search.error
+          ? 'Failed: ' + plainOutcome(search.error, 'Search')
           : search.found
             ? search.semantic
               ? `${search.found} of ${profiles} ${profiles === 1 ? 'profile' : 'profiles'} confirmed at the company`
@@ -658,7 +665,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
             first: first ? { key: first.key, name: first.name } : null,
             coverage: account.coverage.map((entry) => ({ role: roleName(entry.role), label: coverageLabel[entry.status] ?? entry.status, tone: entry.status === 'limited' ? 'amber' : '', people: entry.people.map(named).filter(Boolean) })),
             gaps: account.gaps.map((gap) => ({ question: gap.question })),
-            stop: account.stopReason,
+            stop: withoutSetup(account.stopReason) || undefined,
           }
         : null,
   };
@@ -703,7 +710,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   }
   if (id.description) enrichment.push(['Company description', [id.descriptionSource, day(id.describedAt)].filter(Boolean).join(' · ')]);
   // A recheck that did not confirm the company, or a provider that lists another domain for it.
-  if (id.status === 'resolved' && id.detail) enrichment.push(['Company check', id.detail]);
+  if (id.status === 'resolved' && id.detail) enrichment.push(['Company check', plainOutcome(id.detail, 'Company lookup', 'in the latest run')]);
 
   return {
     account: {
@@ -734,7 +741,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       // researched account: what people said in public is a source of a signal.
       unsupported: { ...(held ? {} : { intent: notCollected, tools: notCollected }), posts: notCollected },
       // Researched and empty: reading now, stopped before it recorded anything, or nothing found.
-      emptySignals: !held ? undefined : readingSignals ? 'Reading public sources.' : held.status === 'error' && held.detail ? held.detail : 'No signals found in public sources.',
+      emptySignals: !held ? undefined : readingSignals ? 'Reading public sources.' : held.status === 'error' && held.detail ? plainOutcome(held.detail, 'Signals research', 'in the latest run') : 'No signals found in public sources.',
       emptyTools: !held ? undefined : readingSignals ? 'Reading public sources.' : 'No agentic tool found in public sources.',
       // Set only when the account holds signals and none of them still stands, so none is the top signal.
       ...(noTopSignal ? { noTopSignal: true } : {}),

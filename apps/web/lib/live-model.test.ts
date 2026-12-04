@@ -10,6 +10,7 @@ delete process.env.GTM_HOSTED_SNAPSHOT;
 delete process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
 const { fromLive } = await import('./live-model.ts');
 const { createModel, found, sample, tabs } = await import('./model.ts');
+const { plainOutcome, withoutSetup } = await import('./run-copy.ts');
 
 const field = (status: string, value?: string, extra: object = {}) => ({ status, value, ...extra });
 const person = (key: string, name: string, title: string, over: object = {}) => ({
@@ -270,6 +271,127 @@ test('a section nothing collects is empty and says so, and nothing is borrowed f
   for (const value of borrowed) assert.ok(!shown.includes(value), 'shows the sample’s ' + value);
   // And the sample is still whole beside it.
   assert.deepEqual([sample.base, Object.keys(sample.people).length, sample.intentKeys().length, sample.unsupported('intent'), sample.live], ['/halden-freight', 8, 6, undefined, undefined]);
+});
+
+// ---------------------------------------------------------------- A run saved with an operator's diagnostics
+// A record as an older run left it on a server that had no saved play named for the company profile: the
+// step was skipped, and its detail is the agent's own message to whoever runs the server, word for word
+// (playRef in apps/agent/lib/deepline.ts). The setting has since been put right. The record has not changed.
+const PROFILE_UNSET = 'This server runs saved Deepline plays only and does not upload play code. Set COMPANY_PROFILE_PLAY to the name of the saved play for company-profile.play.ts.';
+const PEOPLE_UNSET = 'This server runs saved Deepline plays only and does not upload play code. Set COMPANY_PEOPLE_PLAY to the name of the saved play for company-people.play.ts.';
+const KEY_UNSET = 'Deepline is not configured on this server: DEEPLINE_API_KEY is not set.';
+const OPERATOR_WORDS = /\b[A-Z][A-Z0-9]*_(?:PLAY|API_KEY|TOKEN)\b|\.play\.ts|saved Deepline plays|play code|This server|on this server/;
+const profileStep = { at: '2026-12-07T10:00:08.000Z', label: 'Read what Northwind Robotics does', status: 'skipped', detail: PROFILE_UNSET, source: 'PredictLeads company record' };
+
+test('a saved run says what was unavailable in that run, never the setting an operator was told to change', () => {
+  const legacy: any = structuredClone(record);
+  legacy.run.steps.push(profileStep);
+  const asSaved = structuredClone(legacy);
+  const shown = createModel(fromLive(legacy));
+  // On Activity the lookup keeps its row, its source and its status, so it still reads as one that did
+  // not run. Its result is the outcome in that run.
+  const row = shown.account.runLog.lookups.find((step: any) => step.label === profileStep.label);
+  assert.deepEqual([row.status, row.source, row.result], ['skipped', 'PredictLeads company record', 'Company profile unavailable in this run.']);
+  assert.equal(shown.account.runLog.lookups.length, 3);
+  // The run's own record, which the inspector opens, lists the same step in the same words.
+  assert.deepEqual(shown.runFor('run-2').steps, ['Resolve the company: Northwind Robotics', 'Phone for Mae Jemison: no provider candidates', 'Read what Northwind Robotics does: Company profile unavailable in this run.']);
+  // Nothing says how the server is set up, then or now: no setting, no play file, and no present tense
+  // that would read as the lookup still being down after the setting was fixed.
+  assert.doesNotMatch(row.result, /\b(is|are|isn’t|aren’t|not set|set up|configured|still|currently|now|must|needs?)\b/i);
+  assert.doesNotMatch(JSON.stringify([fromLive(legacy), shown.searchIndex()]), OPERATOR_WORDS);
+  // The record keeps the agent's diagnostic exactly as it was saved.
+  assert.deepEqual(legacy, asSaved);
+  assert.equal(legacy.run.steps.at(-1).detail, PROFILE_UNSET);
+  // A lookup that ran is not touched: its saved words are its result, whatever they contain, and an
+  // ordinary miss or failure reads as it always did.
+  assert.deepEqual(shown.account.runLog.lookups.slice(0, 2).map((step: any) => [step.status, step.result]), [['done', 'Northwind Robotics'], ['failed', 'No provider candidates']]);
+  const ran = changed(record, (a) => a.run.steps.push({ at: '2026-12-07T10:02:00.000Z', label: 'Read northwind/platform on GitHub', status: 'done', detail: 'Read CODE_OF_CONDUCT.md and 3 other files', source: 'GitHub' }));
+  assert.equal(ran.account.runLog.lookups.at(-1).result, 'Read CODE_OF_CONDUCT.md and 3 other files');
+});
+
+test('the same holds wherever a saved failure is drawn: the run, earlier runs, searches, the chart and the company check', () => {
+  const saved: any = structuredClone(record);
+  Object.assign(saved.run, { status: 'failed', error: KEY_UNSET });
+  saved.history[1].error = KEY_UNSET;
+  saved.run.steps.push(
+    profileStep,
+    // A recheck that could not run, with what the agent did about it. What it did stays.
+    { at: '2026-12-07T10:00:09.000Z', label: 'Resolve the company for northwind.example', status: 'failed', detail: KEY_UNSET + ' The company facts already on the page were kept.', source: 'Deepline company-to-info' },
+    // A provider's own limit, followed by advice to the operator. The limit is the outcome and stays.
+    { at: '2026-12-07T10:00:10.000Z', label: 'Read northwind/platform on GitHub', status: 'failed', detail: 'GitHub’s request limit is used up for now. This server sends unsigned requests. Setting GITHUB_TOKEN raises the limit.', source: 'GitHub' },
+  );
+  saved.searches.push({ at: '2026-12-07T10:00:58.000Z', question: 'Who owns the build?', roles: ['Platform Engineering'], found: 0, newPeople: 0, error: PEOPLE_UNSET });
+  saved.orgChart = { status: 'unavailable', provider: 'deepline', source: 'Deepline people index', detail: PEOPLE_UNSET, rows: [], reportingLines: [] };
+  saved.identity.detail = `The latest recheck did not confirm this company (${KEY_UNSET.replace(/\.$/, '')}). The facts shown are from the lookup on 2026-12-01.`;
+  saved.stopReason = 'The company description could not be read because COMPANY_PROFILE_PLAY is not set. Two roles were covered.';
+  const asSaved = structuredClone(saved);
+  const data = fromLive(saved);
+  const shown = createModel(data);
+  // The failed run and the earlier one still read as failed, with the outcome in place of the setting.
+  assert.deepEqual([shown.runFor('run-2').status.label, shown.runFor('run-2').summary], ['Failed', 'Research unavailable in this run.']);
+  assert.deepEqual([shown.runFor('run-1').status.label, shown.runFor('run-1').summary], ['Failed', 'Research unavailable in this run.']);
+  assert.deepEqual(shown.account.runLog.notice, { warn: true, title: 'Research failed.', text: 'Research unavailable in this run.' });
+  assert.deepEqual(shown.account.runLog.lookups.slice(2).map((step: any) => [step.status, step.result]), [
+    ['skipped', 'Company profile unavailable in this run.'],
+    ['failed', 'Lookup unavailable in this run. The company facts already on the page were kept.'],
+    ['failed', 'GitHub’s request limit is used up for now.'],
+  ]);
+  assert.equal(shown.account.runLog.searches.at(-1).result, 'Failed: People list unavailable in this run.');
+  // Outside a run's own list, the words name the run they are about.
+  assert.equal(shown.account.org.blank, 'People list unavailable in the latest run.');
+  assert.deepEqual(shown.account.enrichment.at(-1), ['Company check', 'Company lookup unavailable in the latest run. The facts shown are from the lookup on 2026-12-01.']);
+  // What the research wrote about its own run drops the sentence that passes the diagnostic on.
+  assert.equal(shown.account.runLog.notes.stop, 'Two roles were covered.');
+  assert.doesNotMatch(JSON.stringify([data, shown.searchIndex()]), OPERATOR_WORDS);
+  assert.deepEqual(saved, asSaved);
+
+  // The rule itself. Words a rep can read pass through unchanged, and nothing is made up for no words.
+  for (const plain of ['Deepline is not signed in.', 'no_provider_candidates', 'exa_search did not return a result: the provider is paused.', 'The run stopped before this lookup ran.', 'Reading the people of a company is turned off for this server.'])
+    assert.equal(plainOutcome(plain), plain);
+  assert.deepEqual([plainOutcome(undefined), plainOutcome(''), withoutSetup(undefined)], ['', '', '']);
+  assert.equal(plainOutcome('The Org is not set up on this server: THE_ORG_API_KEY is not set.'), 'Reporting lines unavailable in this run.');
+  assert.equal(plainOutcome('The Deepline CLI was not packaged with this server.', 'Search'), 'Search unavailable in this run.');
+  assert.equal(withoutSetup('Six people were published. Two phones were found.'), 'Six people were published. Two phones were found.');
+});
+
+test('research that names a CLI or a public identifier is not mistaken for an operator’s diagnostic', () => {
+  // What the research found is full of the words a diagnostic uses: a team evaluates a CLI, a source names
+  // a token or a path. Only the agent's own settings, its own diagnostics and its instructions to whoever
+  // runs the server are left out. Each of these is a rep's research and is shown whole, in a run's
+  // summary and as the outcome of a step.
+  const research = [
+    'The team is evaluating the Claude Code CLI.',
+    'The engineering blog describes moving CI_JOB_TOKEN permissions into a dedicated runner.',
+    'They set GITHUB_TOKEN permissions to read-only in every workflow.',
+    'Setting CI_JOB_TOKEN scopes per project was the hard part of the migration.',
+    'The apps/agent package in their monorepo holds the coding-agent configuration.',
+    'This server-side rendering migration is owned by the platform group.',
+    'Their saved plays and the play code for it are in a public repository.',
+    'NODE_ENV is not set in the published Dockerfile.',
+  ];
+  for (const sentence of research) {
+    assert.equal(withoutSetup(sentence), sentence);
+    assert.equal(plainOutcome(sentence), sentence);
+  }
+  assert.equal(withoutSetup(research.join(' ')), research.join(' '));
+  // On the page: a summary and a stop reason of research like this are drawn as written, and so is a
+  // failed step whose saved words are about the company and not about the server.
+  const shown = changed(record, (a) => {
+    a.run.summary = research.slice(0, 2).join(' ');
+    a.stopReason = research[1];
+    a.run.steps.push({ at: '2026-12-07T10:02:00.000Z', label: 'Read northwind.example/engineering/ci', status: 'failed', detail: research[1], source: 'northwind.example' });
+  });
+  assert.equal(shown.runFor('run-2').summary, research.slice(0, 2).join(' '));
+  assert.equal(shown.account.runLog.notes.stop, research[1]);
+  assert.equal(shown.account.runLog.lookups.at(-1).result, research[1]);
+  // Beside research, a diagnostic is still left out, and only it. That holds for one about the agent's
+  // own CLI and for an instruction naming a public identifier, which is told by its wording.
+  assert.equal(withoutSetup(`${research[0]} The company description could not be read because COMPANY_PROFILE_PLAY is not set. ${research[1]}`), research.slice(0, 2).join(' '));
+  assert.equal(withoutSetup(`${research[0]} The Deepline CLI is not installed or not on PATH. Install it and sign in, or set DEEPLINE_BIN.`), research[0]);
+  assert.equal(plainOutcome('GitHub’s request limit is used up for now. This server sends unsigned requests. Setting GITHUB_TOKEN raises the limit.'), 'GitHub’s request limit is used up for now.');
+  assert.equal(plainOutcome('The Org refused this server’s key (401). Check THE_ORG_API_KEY.'), 'The Org refused this server’s key (401).');
+  assert.equal(plainOutcome('company-to-info did not return a result: the CLI exited with code 1 and said nothing more.'), 'Lookup unavailable in this run.');
+  for (const diagnostic of [PROFILE_UNSET, PEOPLE_UNSET, KEY_UNSET]) assert.equal(withoutSetup(diagnostic), '');
 });
 
 // ---------------------------------------------------------------- Signals, agentic tools and the recommendation
