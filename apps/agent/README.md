@@ -185,11 +185,13 @@ A run still marked open that has saved nothing for twenty minutes has stopped, a
 | `lib/slack-ambient.ts` | Messages that mention nobody: which are heard, what the agent is told, and the card its tool opens. Also the one text for a company named without its domain, on every way in |
 | `agent/tools/open_account_card.ts`, `agent/tools/no_reply.ts` | The card for a domain given without a mention or for a company the rep picked, and the end of a turn with no reply |
 | `lib/slack-report.ts` | The card's Block Kit, from an account record |
+| `lib/slack-progress.ts` | What a turn shows of its work: Eve's task card and thread status in authored words, with no task's brief, ids, result, prompt or error |
 | `lib/slack-follow.ts`, `lib/slack-follow-start.ts` | The durable follower and the one place it is started |
 | `lib/slack-api.ts` | Slack's Web API with the bot token, for the follower |
 | `lib/research-start.ts` | Admission, the daily limit and the request, shared with the research route |
 | `test/slack-account.test.mjs` | The card and its operations against a recorded Slack, with retries, refusals and a deleted card |
 | `test/slack.test.mjs` | Signed events and clicks through `eve dev` against a stand-in Slack API on loopback |
+| `test/slack-progress.test.mjs` | The task card and the status for a task handed to outreach, against what Eve draws for the same call |
 
 ### Sending from a thread
 
