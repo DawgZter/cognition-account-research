@@ -157,7 +157,7 @@ The day a record was read, confirmed or refreshed is never asked. The page, `rev
 
 ## Outreach drafts and feedback, on request
 
-A third specialist, `outreach`, drafts one email and one LinkedIn connection note to one published person. It runs only when a rep asks for drafts or gives feedback on one. A research or refresh request never reaches it, and the account page calls none of it. It reads the saved records, researches nothing and sends nothing.
+A third specialist, `outreach`, drafts one email and one LinkedIn connection note to one published person. It runs only when a rep asks for drafts or gives feedback on one. A research or refresh request never reaches it. On the account page it is asked only by “Draft outreach” under the recommendation, described below. It reads the saved records, researches nothing and sends nothing.
 
 | Request | How | What happens |
 | --- | --- | --- |
@@ -194,7 +194,24 @@ Six rules hold in code (`apps/agent/lib/outreach.ts`), whatever a model writes:
 | Feedback shapes the copy and supplies no fact | A note is the rep’s words, for one account or for every account. The brief lists the notes that apply, a draft lists the ones it followed, and each note lists the drafts that followed it. Notes are never read when a draft’s claims are checked. |
 | Prose changes wording only | `polish_draft` is optional and comes after a draft is saved. It takes a person’s key and no text, so Prose is sent the saved email body and note, which is what the rep reads, and nothing else. A rewrite passes two gates. The first is mechanical: every name, figure and link still there, none added, nothing negated, most of the words the same. What passes is saved as a candidate and is not the copy. The second is the outreach agent’s own comparison of each statement and qualifier with the draft and the cited evidence, settled through `review_polish` as accept, refine or decline. Until then, after a decline, and whenever Prose is not set up or fails, the draft as written is the copy. Prose is asked once and no person is asked. |
 
-Drafts and notes are their own documents beside the accounts (`outreach/<domain>.json`, which also holds the requests, and `outreach/feedback.json`). The account record and the account page are untouched.
+Drafts and notes are their own documents beside the accounts (`outreach/<domain>.json`, which also holds the requests, and `outreach/feedback.json`). The account record is untouched, and the account page reads the drafts only for the popup below.
+
+### Draft outreach on the account page
+
+Under the overview’s Recommended outreach, “Draft outreach” opens a popup with an email and a LinkedIn note to the recommended person. The rep copies either one. Nothing is sent and no mailbox is connected.
+
+| Account | Where the draft comes from |
+| --- | --- |
+| Researched from a domain | The latest version the specialist saved for the recommended person. `GET /accounts/<domain>/outreach` reads it from `outreach/<domain>.json` in the store, and `POST` asks the agent through `POST /eve/v1/outreach` with that person. The popup then reads again until the request is no longer `open`. |
+| The sample | Its fixture: the draft the first signal the recommendation cites carries for the person. |
+
+The rules for the route are in `apps/web/lib/outreach.ts`:
+
+- The person is the one the page recommends, read from the record. A request cannot name anyone else or add a direction.
+- A saved draft is shown only while the page still holds every finding it cites. One that cites a finding a refresh dropped, or one withheld since, is not shown.
+- Opening the popup for a person nobody has drafted for asks for a draft once. After that a new one is written only on “Redraft”, “Try again” or “Write draft”. A request made while one is being written joins it.
+- A request that ended with no draft shows the agent’s reason, and a failed one shows the error, each with a way to ask again.
+- A read-only copy has no agent. It shows a draft saved with its snapshot and starts none.
 
 Prose is on when `PROSE_API_KEY` is set, and that is its only setting. `lib/prose.ts` posts to `https://api.slashy.com/v1/chat/completions` with the model `prose`, as its [API reference](https://labs.slashy.com/docs/api-reference/create-a-chat-completion) gives them. The address and model are fixed in code and a redirect is not followed. Copy that holds an email address, a phone number, something shaped like a key, or working notes is not sent.
 

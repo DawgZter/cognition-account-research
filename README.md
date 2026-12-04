@@ -15,7 +15,7 @@ An account research agent for Cognition sales reps, and the account pages it fil
 <https://cognition-gtm-review.vercel.app> is password-protected. [vercel.ts](vercel.ts) deploys both apps as one Vercel project: `/eve/v1/*` goes to the agent and every other address to the pages. `npm run vercel:config` prints that service graph.
 
 - The daily Cognition knowledge check is registered as a Vercel schedule for 07:00 Australia/Sydney.
-- Outreach drafts are a separate request from research. They are saved for the rep to review and nothing sends them.
+- Outreach drafts are a separate request from research. They are saved for the rep to review and nothing sends them. On an account’s overview, “Draft outreach” under the recommendation opens the draft in a popup to copy.
 - Slack is part of the same release. The agent's Slack route is `/eve/v1/slack` on this domain, and the [Slack ingress](apps/slack-ingress/README.md#the-target-is-production) forwards to it there. The Slack app's settings (`SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`, `SLACK_ALLOWED_CHANNELS`) are set on this project for Production.
 
 ## Run it locally

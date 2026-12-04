@@ -276,16 +276,12 @@ function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Pr
     );
 
   const to = shown?.to;
+  // A press on the backdrop lands on the dialog itself, since its content fills its box.
+  const onBackdrop = (event: React.MouseEvent<HTMLDialogElement>) => {
+    if (event.target === event.currentTarget) close();
+  };
   return (
-    <dialog
-      ref={box}
-      className="draft-dialog"
-      tabIndex={-1}
-      aria-labelledby={heading}
-      onClose={onClose}
-      // The backdrop is the dialog's own box outside its content.
-      onMouseDown={(event) => event.target === event.currentTarget && close()}
-    >
+    <dialog ref={box} className="draft-dialog" tabIndex={-1} aria-labelledby={heading} onClose={onClose} onMouseDown={onBackdrop}>
       <div className="draft-box">
         <header className="draft-head">
           {portrait}

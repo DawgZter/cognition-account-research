@@ -1,6 +1,7 @@
 // The way in to drafting, apart from research. A rep's request for drafts, or their feedback on one, is
 // posted here for an account that is already researched, and the saved drafts are read back from here.
-// The account page calls none of this.
+// The account page posts here only from “Draft outreach” under its recommendation, for the person it
+// recommends and with no note or feedback (apps/web/lib/outreach.ts).
 //
 // It starts no research run and spends no provider credit: the turn it starts reads the saved records.
 // It takes the same callers as the research routes, this project's own server code or the machine itself

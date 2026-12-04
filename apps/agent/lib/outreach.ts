@@ -33,7 +33,8 @@
 //
 // Nothing here sends a message, and nothing here writes to the account record. Drafts and notes are their
 // own documents beside the accounts: outreach/<domain>.json, which also holds the requests, and
-// outreach/feedback.json. The account page does not read them.
+// outreach/feedback.json. The account page reads the first only for its “Draft outreach” popup
+// (apps/web/lib/outreach.ts), and writes neither.
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
