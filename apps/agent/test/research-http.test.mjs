@@ -17,7 +17,8 @@ const app = fileURLToPath(new URL('..', import.meta.url));
 // Starts a copy of the agent under `eve dev` with the given settings and stand-in providers.
 async function startAgent(t, settings = {}) {
   const copy = mkdtempSync(join(tmpdir(), 'research-agent-'));
-  for (const entry of ['agent', 'lib', 'plays', 'test', 'package.json', 'tsconfig.json']) cpSync(join(app, entry), join(copy, entry), { recursive: true });
+  // Everything the agent is built from: its modules, and the documents its tools embed as text (knowledge).
+  for (const entry of ['agent', 'lib', 'knowledge', 'plays', 'test', 'package.json', 'tsconfig.json']) cpSync(join(app, entry), join(copy, entry), { recursive: true });
   symlinkSync(join(app, 'node_modules'), join(copy, 'node_modules'));
   const store = join(copy, 'accounts');
   const probe = createServer().listen(0, '127.0.0.1');

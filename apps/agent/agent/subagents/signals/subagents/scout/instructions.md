@@ -14,6 +14,8 @@ The message names the company, its domain and your lane. Stay in the lane and on
 
 Evidence about how this company builds software and what makes that timely: a migration, an upgrade, a deadline, a backlog, a hiring change in engineering, an incident and its follow-up, a new engineering leader, a team naming what slows it down, and the coding agents its engineers use, trial, assess or dropped.
 
+Agentic tools are wider than coding agents. An AI reviewer on pull requests, an on-call or incident agent, a security or testing agent, and an agent platform the company built for itself all count. When your message names tools or traces to look for, such as a bot account on pull requests, a set-up file in a repository or a role that names a tool, look for those. Report each as what the page shows and no more: a bot’s comment on one pull request is that comment on that day, not a team’s practice. A list of tools in your message is a list of things to look for. It is not evidence that any of them is used here, and finding none is a result.
+
 Tell apart what the company does from what it sells. “Acme integrates with Claude”, a partner page, an SDK, a plugin or a marketplace listing is Acme’s product. It is not Acme’s engineers using the tool. Report it only if asked for, and mark it `product_integration` or `marketing`.
 
 ## What to return

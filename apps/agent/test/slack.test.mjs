@@ -56,7 +56,8 @@ test('a mention with a domain becomes one card, and Research on it runs the acco
 
   // The agent, in a copy of its own, with its own account store.
   const copy = mkdtempSync(join(tmpdir(), 'slack-agent-'));
-  for (const entry of ['agent', 'lib', 'plays', 'test', 'package.json', 'tsconfig.json']) cpSync(join(app, entry), join(copy, entry), { recursive: true });
+  // Everything the agent is built from: its modules, and the documents its tools embed as text (knowledge).
+  for (const entry of ['agent', 'lib', 'knowledge', 'plays', 'test', 'package.json', 'tsconfig.json']) cpSync(join(app, entry), join(copy, entry), { recursive: true });
   symlinkSync(join(app, 'node_modules'), join(copy, 'node_modules'));
   const store = join(copy, 'accounts');
   const probe = createServer();

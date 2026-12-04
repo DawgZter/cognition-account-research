@@ -48,6 +48,27 @@ The committed `cognition-*` skills in `agent/skills/` are the baseline. Updates 
 
 On the review deployment the schedule is registered with Vercel.
 
+## Competitive reference
+
+What Cognition knows about other vendors is in two layers, and neither is ever evidence about an account.
+
+| Layer | Where | How an agent reads it |
+| --- | --- | --- |
+| The condensed playbook | `agent/skills/cognition-competition/SKILL.md` | Loaded whole as a skill by the account agent, and mounted for `signals` as search terms (`lib/signal-guides.ts`). |
+| The research behind it | `knowledge/competition/`: `competitive-landscape.md`, `competitive-landscape-by-product.md`, `competitor-roster.md` | A part at a time through the `competitive_reference` tool (`lib/competition.ts`). The account agent and `signals` have it. Scouts, drafting, the buying group and the daily check do not. |
+
+The three documents are kept as they were written, about 220 KB together, and are embedded at build time with `?raw` imports. A build fails when one is missing, empty or has lost its frontmatter `snapshot`. The tool never returns them whole. With no input it returns the contents. Then it takes one of:
+
+| Input | Returns |
+| --- | --- |
+| `section` | One section's own text with its sources, such as `by-product/9` or `landscape/2/factory-droids`. At most 16,000 characters to a call, with an `offset` for the rest. |
+| `query` | The roster rows and the lines that name one tool or vendor, matched as a name. |
+| `category`, `threat` | The roster's rows for a category or a threat level, 30 to a call. |
+
+Every answer carries the snapshot date and its age, and says the reference is stale once the snapshot is more than 30 days old. It lists any day the text treats as ahead that has since passed, such as a shutdown date, and the cautions the returned text is marked with: unverified, a vendor's own figure, or the authors' judgement. It reads text held on the server, so a call asks no page and is never a search.
+
+Nothing refreshes these documents: the daily check reads Cognition's own pages only. To move them forward, replace the three files and the skill together and set the skill's `snapshot`. The skill points into the reference by section id, and `test/competition.test.mjs` fails when an id it names no longer exists.
+
 ## Settings
 
 Names only. `GET /eve/v1/research` reports which are in effect.
@@ -88,6 +109,8 @@ A rep mentions the app with a company domain. The thread under that message beco
 2. **Confirm.** Research, or Refresh on a saved account, starts the run the account page's own button starts: `startResearch` in `lib/research-start.ts` admits it for both, and the request goes to the account's own session through the research channel. A second click joins the run at work.
 3. **Watch one message.** The card is rewritten in place from the saved record. While the run is open it shows the run's parts as a progress block, and the first finding appears as soon as it is saved. It links to `/accounts/<domain>` throughout. A durable follower does this (`lib/slack-follow.ts`), so it outlives the request that started it, and it stops when the run has closed.
 4. **Ask in the thread.** A later message in the thread goes to the account agent with the account named, with a mention of the app or without one. It answers from the saved record (`review_account`) and can draft through `outreach`: the drafts are its reply in the thread, and nothing is sent to anyone outside it. For what the record does not hold it may make one fast public search, and says which part of its answer is which. It cannot start research: that is the card's button.
+
+**A mention or a direct message with no domain.** In a thread that has no account, a message put to the app that names no domain goes to the account agent as a question (`WITHOUT_DOMAIN` in `agent/channels/slack.ts`). It is how a rep asks about a competing tool or the tools market: the agent answers from the `cognition-competition` skill and `competitive_reference`, with the research's date, and says nothing about any company's tools. It opens no account, starts no research and searches nothing. A company named without its domain gets one sentence asking for the domain. The same check on `SLACK_ALLOWED_CHANNELS` comes first, so outside the allowed conversations nothing is answered, and a direct message is answered only when its own `D…` id is on the list. Each such message costs one model call. A server with no model replies, to the rep alone, with how an account is opened. A message that names more than one domain still gets “One account to a thread”. A vendor's own domain in a question, such as `capy.ai`, is read as an account to open: ask by the tool's name.
 
 **Messages without a mention.** The app hears what people write in the channel without tagging it, in the channel itself and in any thread (`lib/slack-ambient.ts`). Who a message is for is the agent's own call:
 

@@ -54,6 +54,7 @@ export const WITHOUT_ACCOUNT = [
   'If it clearly asks you for one company and gives a name with no domain, ask for the domain in one sentence. Never guess a domain.',
   'If it names more than one company, say that each needs a message of its own.',
   'Anything else that is clearly put to you, answer in a sentence or two of plain text. You hold no account here, so call no research tool, delegate to nobody and do not search the web.',
+  'A question about a competing tool or the agentic-tools market is one you can answer here, from the cognition-competition skill and competitive_reference. They are Cognition’s dated research and neither research nor a search: give the research’s date, and say nothing about which tools any company uses.',
 ].join(' ');
 
 // ---------------------------------------------------------------- Opening a card from a turn
