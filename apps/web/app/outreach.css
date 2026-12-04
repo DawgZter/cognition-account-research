@@ -1,0 +1,191 @@
+/* ---------------------------------------------------------------- Draft outreach
+   The button under the overview's recommendation, and the popup it opens: an email and a LinkedIn note to
+   the recommended person, each copied whole. The popup is a modal dialog, so the browser draws it above the
+   page and keeps focus inside it. It takes the search dialog's surface, and its controls are the 28 and
+   32px ones the record inspector uses. Loaded after live.css. */
+.outreach-actions {
+  display: flex;
+  padding-top: 4px;
+}
+.draft-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(680px, calc(100dvh - 104px));
+  margin: 80px auto auto;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 10%),
+    0 25px 50px -12px rgb(0 0 0 / 25%);
+  font: 13px/20px var(--sans);
+  color: var(--ink);
+  overflow: hidden;
+}
+.draft-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: search-in 0.16s var(--ease);
+}
+.draft-dialog:focus {
+  outline: none;
+}
+.draft-dialog::backdrop {
+  background: rgb(0 0 0 / 12%);
+  animation: fade-in 0.12s ease-out;
+}
+/* A copy is confirmed inside the popup, so the page's own notice behind it stays out of sight. */
+html:has(.draft-dialog[open]) #notice {
+  visibility: hidden;
+}
+.draft-box {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.draft-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  flex: none;
+}
+.draft-head h2 {
+  font: 500 15px/20px var(--sans);
+  letter-spacing: -0.1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draft-head .sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draft-head .close {
+  align-self: flex-start;
+  margin: -2px -6px 0 0;
+}
+/* The channel, then where it reaches the person. */
+.draft-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 0 20px 12px;
+  flex: none;
+}
+.draft-tabs {
+  display: flex;
+  gap: 4px;
+  margin-left: -4px;
+}
+.draft-tabs button {
+  height: 28px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.draft-tabs button:hover {
+  background: var(--fill-1);
+  color: var(--ink);
+}
+.draft-tabs button[aria-pressed='true'] {
+  background: var(--fill-2);
+  color: var(--ink);
+}
+.draft-bar > .src,
+.draft-bar > .quiet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draft-bar .copyable .mono {
+  font: 13px/18px var(--sans);
+}
+.draft-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 176px;
+  padding: 0 20px 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.draft-main .draft-letter {
+  flex: none;
+}
+.draft-main .draft-letter p {
+  white-space: pre-line;
+}
+/* Waiting for the draft, or saying why there is none. */
+.draft-wait {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px 12px;
+  color: var(--muted);
+  text-align: center;
+}
+.draft-reason {
+  max-width: 100%;
+  color: var(--ink-body);
+  white-space: pre-line;
+}
+.draft-basis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  flex: none;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+}
+.draft-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--edge);
+  flex: none;
+}
+.draft-said {
+  margin-right: auto;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+@media (max-width: 720px) {
+  .draft-dialog {
+    max-height: calc(100dvh - 24px);
+    margin-top: 12px;
+  }
+  .draft-head,
+  .draft-foot {
+    padding-inline: 16px;
+  }
+  .draft-bar,
+  .draft-main {
+    padding-inline: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .draft-dialog::backdrop {
+    animation: none;
+  }
+}

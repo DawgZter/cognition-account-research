@@ -633,3 +633,86 @@ test('on a deployed server the drafts sit beside the accounts and are never list
     store.setBlobClient(null);
   }
 });
+
+test('a saved draft that cites a withheld finding is read by nobody, is kept as it was saved, and is read again once the handle is confirmed', async () => {
+  const domain = 'provider.example';
+  // A finding as an earlier run saved it: Grace's post on X, read as her own statement.
+  const posted = {
+    ...finding,
+    id: 'grace-says-the-last-12-services-are-the-hard-ones',
+    title: 'Grace says the last 12 services are the hard ones',
+    summary: 'A post says 40 services are off Java 8 and the last 12 are the hard ones.',
+    kind: 'Engineering work',
+    date: '2026-11-20',
+    sources: [
+      {
+        url: 'https://x.com/gracehopper/status/1900000000000000001',
+        canonical: 'x.com/gracehopper/status/1900000000000000001',
+        publisher: 'X',
+        date: '2026-11-20',
+        passage: 'We moved 40 services off Java 8 this quarter and the last 12 are the hard ones.',
+        author: { name: 'Grace Hopper', key: 'grace-hopper' },
+        relation: 'employee_statement',
+        supports: 'Grace Hopper says the last twelve services are the hard ones.',
+        readAt: at,
+        checked: 'page',
+      },
+    ],
+  };
+  await researched(domain, { findings: [finding, posted], name: 'Provider Example' });
+  // The handle the post is on, as the account holds it: on an independent public page, or on a provider's
+  // profile alone.
+  const held = (evidence) => store.updateAccount(domain, (account) => void (account.x = { handles: [{ handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence, verifiedAt: at, runId: account.run.id }], searches: [] }));
+  const confirmed = { kind: 'anchor', url: 'https://github.com/grace-hopper', anchor: 'GitHub profile', shown: 'Grace Hopper gives x.com/gracehopper as their X account.', person: 'grace-hopper' };
+  const candidate = { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'grace-hopper', profileUrl: 'https://www.linkedin.com/in/grace-hopper' };
+  const ids = async (nowMs) => (await outreach.outreachReadback(domain, nowMs)).drafts.map((entry) => entry.id);
+
+  // While the handle stood, two versions were saved for Ada: one from the company's own page, and one
+  // that also rests on the post.
+  await held(confirmed);
+  const body = ['Ada, your engineering blog says every Java 8 service retires by June 30, and Grace posted that the last 12 are the hard ones.', 'Worth 20 minutes to see how Devin would take those on?'].join('\n\n');
+  const note = 'Ada, Grace’s post on the last 12 Java 8 services stood out. Would value connecting.';
+  // The other version makes no claim about Cognition and quotes no proof, so it is saved whatever
+  // Cognition’s knowledge holds when this runs: an earlier test publishes an update that replaces the
+  // proof the shared copy quotes.
+  const blogBody = ['Ada, your engineering blog says every Java 8 service retires by June 30, with 214 libraries left to move.', 'Worth 20 minutes to see how Devin would take those on?'].join('\n\n');
+  const blogNote = 'Ada, your post on retiring every Java 8 service by June 30 stood out. Would value connecting.';
+  const keep = (over = {}) => outreach.saveDraft(domain, { person: 'ada-lovelace', email: { subject: 'Java 8 retirement by June 30', body: blogBody }, linkedin: blogNote, findings: [JAVA], ...over }, { knowledge });
+  assert.equal((await keep()).id, 'ada-lovelace-v1');
+  assert.equal((await keep({ email: { subject: 'Last 12 Java 8 services', body }, linkedin: note, findings: [JAVA, posted.id] })).id, 'ada-lovelace-v2');
+  assert.deepEqual([await ids(), (await outreach.outreachBrief(domain)).lastDraft.id], [['ada-lovelace-v2', 'ada-lovelace-v1'], 'ada-lovelace-v2']);
+  const before = saved(domain).drafts.find((entry) => entry.id === 'ada-lovelace-v2');
+
+  // The handle is held on a provider's word alone, so the finding is withheld, and the version that cites
+  // it with it, although it cites the company's own page too. A rep is read the other version, whole.
+  await held(candidate);
+  const read = await outreach.outreachReadback(domain);
+  assert.deepEqual(read.drafts.map((entry) => [entry.id, entry.copy]), [['ada-lovelace-v1', { subject: 'Java 8 retirement by June 30', body: blogBody, linkedin: blogNote }]]);
+  assert.ok(!JSON.stringify(read).includes('hard ones'));
+  // Age is not what withholds a draft. A year on, the finding the other version cites has long aged, and
+  // that version is still read back and still the one handed to the next draft.
+  const yearOn = Date.UTC(2027, 10, 20);
+  const brief = await outreach.outreachBrief(domain, undefined, yearOn);
+  assert.deepEqual([await ids(yearOn), brief.findings.map((entry) => [entry.id, entry.timing.stands]), brief.lastDraft.id, brief.lastDraft.email.body], [['ada-lovelace-v1'], [[JAVA, 'aged']], 'ada-lovelace-v1', blogBody]);
+  assert.ok(!JSON.stringify(brief).includes('hard ones'));
+  // Prose is sent the copy of the version that may be read and nothing of the other, and feedback is
+  // about the version the rep could see.
+  const sent = [];
+  const echo = async (_url, init) => {
+    const copy = JSON.parse(init.body).messages[1].content;
+    sent.push(copy);
+    return Response.json({ choices: [{ message: { content: copy } }] });
+  };
+  const polished = await outreach.polishDraft(domain, 'ada-lovelace', { env: { PROSE_API_KEY: 'test-key' }, http: echo });
+  assert.deepEqual([polished.id, polished.status, sent], ['ada-lovelace-v1', 'kept', [blogBody, blogNote]]);
+  assert.equal((await outreach.recordFeedback(domain, { text: 'Open with the deadline, not the post.', scope: 'account', person: 'ada-lovelace' })).about, 'ada-lovelace-v1');
+  // Nothing was deleted or rewritten, and the next version does not take the withheld one's number.
+  assert.deepEqual(saved(domain).drafts.find((entry) => entry.id === 'ada-lovelace-v2'), before);
+  assert.equal((await keep()).id, 'ada-lovelace-v3');
+  assert.deepEqual([saved(domain).drafts.map((entry) => entry.id), await ids()], [['ada-lovelace-v1', 'ada-lovelace-v2', 'ada-lovelace-v3'], ['ada-lovelace-v3', 'ada-lovelace-v1']]);
+
+  // The public check confirms the handle. The version is read again as it was saved.
+  await held(confirmed);
+  const restored = await outreach.outreachReadback(domain);
+  assert.deepEqual([restored.drafts.map((entry) => entry.id), restored.drafts[1].copy], [['ada-lovelace-v3', 'ada-lovelace-v2', 'ada-lovelace-v1'], { subject: 'Last 12 Java 8 services', body, linkedin: note }]);
+});

@@ -12,13 +12,17 @@
 // a note is never kept as feedback. The record is also how a caller tells a turn that ended without a
 // new version from one still at work.
 //
+// A post that names a person and adds nothing can arrive from two callers at once. It is claimed in one
+// write (claimDraftRequest): the first opens the request and starts the turn, and the others are answered
+// `joined: true` with the same request id, start no turn and close nothing.
+//
 // Research and drafts in one request is the research route's `outreach: true` (agent/channels/research.ts).
 import { defineChannel, GET, POST } from 'eve/channels';
 import { localDev, routeAuth, vercelOidc } from 'eve/channels/auth';
 import { failure, reply } from 'eve/events';
 import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
-import { closeRequests, openRequest, outreachReadback } from '../../lib/outreach.ts';
+import { claimDraftRequest, closeRequests, openRequest, outreachReadback } from '../../lib/outreach.ts';
 import { outreachRequest } from '../../lib/outreach-tools.ts';
 import { proseStatus } from '../../lib/prose.ts';
 import { readAccount } from '../../lib/store.ts';
@@ -80,9 +84,15 @@ export default defineChannel<SessionState, { state: SessionState }>({
       const feedback = said(body?.feedback, 400);
       // The field the caller used decides which this is. A note is never feedback, whatever it says.
       const kind = feedback ? 'feedback' : 'draft';
+      // A named person and nothing else is the same request whoever posts it, and two callers can post it
+      // at once. It is claimed in one write of the record: the caller who finds one already being
+      // answered is handed that request to wait on, and no second turn is started for it. A note or
+      // feedback is the caller's own words and always opens a request of its own.
+      const claim = person && !note && !feedback ? await claimDraftRequest(domain, person) : undefined;
+      if (claim?.joined) return json({ ok: true, domain, kind, request: claim.request.id, joined: true, read: '/eve/v1/outreach?domain=' + domain }, 202);
       const message = outreachRequest(domain, { person: person || undefined, note: note || undefined, feedback: feedback || undefined });
       // Recorded before the turn can start, so the first tool call of that turn already finds it.
-      const asked = await openRequest(domain, { kind, person: person || undefined, words: feedback || note || undefined });
+      const asked = claim?.request ?? (await openRequest(domain, { kind, person: person || undefined, words: feedback || note || undefined }));
       try {
         // One drafting session an account on this release, so feedback reaches the session that drafted.
         const delivery = await from(sessionAddress(domain)).send(message, { auth: null, state: { requests: [asked.id] } });

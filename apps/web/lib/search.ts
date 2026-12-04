@@ -15,13 +15,79 @@ export function searchRank(entry: Ranked, needle: string) {
 
 // Matches stay grouped by scope. The group holding the best match comes first, so a record's exact title is
 // the first row, and groups that tie keep the order of `scopes`. Inside a group the better matches lead.
-export function searchOrder<T extends Ranked>(entries: T[], query: string, scopes: string[]): T[] {
-  const needle = query.trim().toLowerCase();
-  const ranked = entries.map((entry, at) => ({ entry, at, rank: searchRank(entry, needle) })).filter((row) => row.rank >= 0);
-  const best: Record<string, number> = {};
-  for (const { entry, rank } of ranked) best[entry.scope] = Math.min(best[entry.scope] ?? rank, rank);
+// `near` breaks a tie between rows of one rank: it is 0 for a match on the text typed, and a row's place in
+// the semantic answer for a row that answer adds.
+type Row<T> = { entry: T; at: number; rank: number; near: number };
+function grouped<T extends Ranked>(rows: Row<T>[], scopes: string[]): T[] {
+  const best: Record<string, [number, number]> = {};
+  for (const { entry, rank, near } of rows) {
+    const held = best[entry.scope];
+    if (!held || rank < held[0] || (rank === held[0] && near < held[1])) best[entry.scope] = [rank, near];
+  }
   const place = (scope: string) => (scopes.includes(scope) ? scopes.indexOf(scope) : scopes.length);
   // A scope outside `scopes` still stays together, after the known ones.
-  const group = (a: string, b: string) => best[a] - best[b] || place(a) - place(b) || a.localeCompare(b);
-  return ranked.sort((a, b) => group(a.entry.scope, b.entry.scope) || a.rank - b.rank || a.at - b.at).map((row) => row.entry);
+  const group = (a: string, b: string) => best[a][0] - best[b][0] || best[a][1] - best[b][1] || place(a) - place(b) || a.localeCompare(b);
+  return rows.sort((a, b) => group(a.entry.scope, b.entry.scope) || a.rank - b.rank || a.near - b.near || a.at - b.at).map((row) => row.entry);
+}
+export function searchOrder<T extends Ranked>(entries: T[], query: string, scopes: string[]): T[] {
+  const needle = query.trim().toLowerCase();
+  return grouped(
+    entries.map((entry, at) => ({ entry, at, rank: searchRank(entry, needle), near: 0 })).filter((row) => row.rank >= 0),
+    scopes,
+  );
+}
+
+// ---------------------------------------------------------------- Semantic search
+// What a result is called between the browser and the server. The server answers a semantic search with
+// these names and nothing else, so every row the dialog shows, and every address it opens, is one the page
+// was rendered with.
+export type Keyed = Ranked & { key: string };
+export const entryId = (entry: { scope: string; key: string }) => entry.scope + ':' + entry.key;
+
+// The list once a semantic answer has arrived. `related` is that answer: entry ids, the closest first.
+// Rows that hold the text typed keep the exact order `searchOrder` gives them, so nothing already on screen
+// moves when the answer lands. The rows the answer adds follow: after the typed matches of their own scope,
+// and in scopes of their own after every scope that holds a typed match, the scope with the closest row first.
+const RELATED = 4;
+export function semanticOrder<T extends Keyed>(entries: T[], query: string, scopes: string[], related: readonly string[]): T[] {
+  const needle = query.trim().toLowerCase();
+  const nearness = new Map<string, number>();
+  related.forEach((id, at) => nearness.has(id) || nearness.set(id, at));
+  const rows: Row<T>[] = [];
+  entries.forEach((entry, at) => {
+    const rank = searchRank(entry, needle);
+    if (rank >= 0) return void rows.push({ entry, at, rank, near: 0 });
+    const near = nearness.get(entryId(entry));
+    if (near != null) rows.push({ entry, at, rank: RELATED, near });
+  });
+  return grouped(rows, scopes);
+}
+
+// A private contact as text: an email address, or a run of digits long enough to be a phone number. Nothing
+// that reads as one is sent to the model, in a record or in what was typed.
+const EMAIL = /[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[^\s@<>()[\],;:"']+/g;
+const DIGIT_RUN = /\+?\(?\d[\d\s().-]{6,}\d/g;
+const isPhone = (run: string) => run.replace(/\D/g, '').length >= 9;
+export const holdsContact = (text: string) => (text.match(EMAIL)?.length ?? 0) > 0 || (text.match(DIGIT_RUN) ?? []).some(isPhone);
+// Taking one out can bring two runs of digits together, so the text is read again until none is left.
+export function withoutContacts(text: string): string {
+  const left = text
+    .replace(EMAIL, ' ')
+    .replace(DIGIT_RUN, (run) => (isPhone(run) ? ' ' : run))
+    .replace(/\s+/g, ' ')
+    .trim();
+  return holdsContact(left) ? withoutContacts(left) : left;
+}
+
+// The search to ask the model, or '' when it is not worth a call: too short to mean anything, too long to be
+// a search, a private contact, or the exact title of a record, which the typed match already leads with.
+// The browser decides with it before asking and the server decides again before calling, so neither a
+// keystroke nor a hand-written request reaches the model with one of these.
+export const semanticLimits = { min: 3, max: 160 };
+export function semanticQuery(query: string, entries: Ranked[] = []): string {
+  const asked = query.replace(/\s+/g, ' ').trim();
+  if (asked.length < semanticLimits.min || asked.length > semanticLimits.max) return '';
+  if ((asked.match(/\p{L}/gu)?.length ?? 0) < semanticLimits.min || holdsContact(asked)) return '';
+  const needle = asked.toLowerCase();
+  return entries.some((entry) => entry.title.toLowerCase() === needle) ? '' : asked;
 }

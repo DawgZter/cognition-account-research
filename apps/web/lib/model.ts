@@ -122,9 +122,6 @@ export type TierGroup = { name: string; count: number; bands: TierBand[] };
 // for someone in the account's people. `vacant` marks a position the provider lists with nobody named in it.
 export type TreeCard = TierCard & { kids: string[]; vacant?: boolean };
 export type ReportingTree = {
-  // Who states the lines and when they were read, in one short line on the Org chart tab. It also carries
-  // the reason when a refresh could not read the chart again.
-  note: string;
   // Every position that hangs from a top, by id.
   nodes: Record<string, TreeCard>;
   // The head of each tree, the largest first. `outline` draws one as an indented list: a top with more
@@ -253,9 +250,9 @@ export function createModel(data: Dataset) {
   const contactCount = (k: string) => `${workContact(k).filter(found).length} of ${workContact(k).length} work fields`;
   // The buying-group people the contact progress is still short on: a work email or a work phone is not found.
   const contactGaps = () => buyingGroup.filter((k) => !workContact(k).every(found));
-  // What is known about a found value: whether it was verified, and a note such as the provider it came from.
-  // The sample's found values are all verified. A researched account says so field by field.
-  const contactNote = (k: string, field: 'email' | 'phone'): { verified: boolean; note?: string } => people[k].contact?.[field] ?? { verified: found(people[k][field]) };
+  // Whether a found value was verified. The sample's found values all are. A researched account says so
+  // field by field. That is all a field says about its value: nothing is written under it.
+  const contactNote = (k: string, field: 'email' | 'phone'): { verified: boolean } => ({ verified: Boolean(people[k].contact ? people[k].contact[field]?.verified : found(people[k][field])) });
   // Whether a lookup for one of the buying group's contact fields is running now. The contact meter moves
   // and is named as work in progress only then. At rest it is a count of what was found.
   const contactBusy = (): boolean => contactFields().includes(LOOKING_UP);

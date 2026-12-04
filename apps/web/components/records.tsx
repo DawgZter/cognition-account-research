@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
+import { OutreachDraft, type DraftCopy } from './outreach-client.tsx';
 import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, Who, srcHref, type Keep } from './parts.tsx';
 
 // `sheet` is set on the overview, where a record's address is a query on the overview instead of its own tab.
@@ -225,13 +226,11 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
   const { account, to } = model();
   const chart: TierChart = account.org;
   const href = (key: string) => to('org', key, keep);
-  // The reporting tree, when a provider states one, leads the tab under one short line that says whose
-  // lines they are and when they were read, as the sample's chart names its source.
+  // The reporting tree, when a provider states one, leads the tab, with no line about where it came from.
   // It is the whole company's, so a department filter, which narrows the rows, sets it aside.
   const tree = chart.tree;
   const lines = tree && !dept && (
     <>
-      <p className="org-meta">{tree.note}</p>
       <TreePanel selected={selected} full keep={keep} groupOnly={groupOnly} />
       {/* The buying group's people the provider's chart does not name. They are shown as that, with no line. */}
       {tree.unplaced.length > 0 && chart.available && (
@@ -318,7 +317,7 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
 // `jump` is set where the signal lives on another page, such as a person's own page.
 // A deadline's date reads "Due 30 Jun". Every other signal shows the plain date it happened.
 export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx & { k: string; selected?: string; jump?: boolean; brief?: boolean; owner?: boolean }) {
-  const { people, sheetHref, signalWhen, signals, to, topKey } = model();
+  const { people, sheetHref, signalWhen, signals, sourceName, to, topKey } = model();
   const s = signals[k];
   const href = sheet ? sheetHref({ signal: k }) : to('intent', k);
   return (
@@ -354,12 +353,13 @@ export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx 
           )}
         </span>
       )}
+      {/* Each keeps to its own column. One too long for it is cut there, and its full words are its title. */}
       <span className="c-meta">
-        <span className="c-type">
+        <span className="c-type" title={s.kind}>
           <Pill tone={kindTone(s.kind)}>{s.kind}</Pill>
         </span>
         {!brief && (
-          <span className="c-src">
+          <span className="c-src" title={sourceName(s.evidence[0])}>
             <Src k={s.evidence[0]} keep={keep} />
           </span>
         )}
@@ -554,14 +554,14 @@ export const OpenSeat = ({ keep }: Ctx) => {
   ) : null;
 };
 // Each field keeps its label, so a found value and a pending one read the same way. A found work value copies
-// on click and carries its verified status when it has one, with whatever is known about how it was found.
-// Pending and missing lookups say so instead.
+// on click and carries its verified status when it has one. Pending and missing lookups say so instead.
+// Nothing else is written under a field.
 export function ContactRows({ k }: { k: string }) {
   const { contactNote, people } = model();
   const p = people[k];
   const row = (label: string, field: 'email' | 'phone', copyAs: string) => {
     const value: string = p[field],
-      { verified, note } = contactNote(k, field);
+      { verified } = contactNote(k, field);
     return (
       <li>
         <span className="quiet">{label}</span>
@@ -574,7 +574,6 @@ export function ContactRows({ k }: { k: string }) {
           ) : (
             <ContactValue value={value} />
           )}
-          {note && <span className="quiet">{note}</span>}
         </span>
       </li>
     );
@@ -1000,20 +999,10 @@ type PersonNav = { at: (person: string) => string; source: (key: string) => stri
 // `from` is the signal the person was opened from on the overview. Their draft is then written from it.
 // What an account records about a person beyond the fields every account has, such as the department and
 // tier a provider places them in. A row with no value says what is not known instead of leaving a gap.
-type ExtraRow = { label: string; value?: string; note?: string; unknown?: string; tone?: string };
+// A row is its label and its value and nothing more: it has no place for a line of explanation under it.
+type ExtraRow = { label: string; value?: string; unknown?: string; tone?: string };
 const ExtraValue = ({ row }: { row: ExtraRow }) =>
-  !row.value ? (
-    <Unknown>{row.unknown ?? 'Unknown'}</Unknown>
-  ) : row.tone ? (
-    <Pill tone={row.tone}>{row.value}</Pill>
-  ) : row.note ? (
-    <span className="sheet-stack">
-      <span>{row.value}</span>
-      <span className="quiet">{row.note}</span>
-    </span>
-  ) : (
-    row.value
-  );
+  !row.value ? <Unknown>{row.unknown ?? 'Unknown'}</Unknown> : row.tone ? <Pill tone={row.tone}>{row.value}</Pill> : row.value;
 // What a provider returned about a person, as the labelled facts it is. A line that is a sentence stays a sentence.
 type FactSection = { title: string; lines: [string | null, string][] };
 const FactLines = ({ lines, className }: { lines: FactSection['lines']; className: string }) => (
@@ -1041,24 +1030,15 @@ export const StatedManager = ({ line, at }: { line: StatedLine; at?: (person: st
   );
 };
 function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: ReactNode; from?: DraftOrigin }) {
-  const { account, contactNote, draftChannel, draftHref, evidence, hasDraft, orgRoot, people, posts, reportsOf, signals, sourceKind, to, topKey } = model();
+  const { account, draftChannel, draftHref, evidence, hasDraft, orgRoot, people, posts, reportsOf, signals, sourceKind, to, topKey } = model();
   const p = people[k],
     reports = reportsOf(k);
   const own = posts.filter((key) => evidence[key].author === k);
   const lead = draftChannel(k);
-  // A found value copies on click. Whatever is known about how it was found, or why it was not, sits under it.
+  // A found value copies on click. One with no value says how its lookup stands, in a word or two.
   const contact = (field: 'email' | 'phone', label: string) => {
-    const value: string = p[field],
-      { note } = contactNote(k, field);
-    const shown = found(value) ? <CopyValue value={value} label={label} /> : <ContactValue value={value} />;
-    return note ? (
-      <span className="sheet-stack">
-        {shown}
-        <span className="quiet">{note}</span>
-      </span>
-    ) : (
-      shown
-    );
+    const value: string = p[field];
+    return found(value) ? <CopyValue value={value} label={label} /> : <ContactValue value={value} />;
   };
   const links: { kind: string; label: string; url: string }[] = p.links ?? [];
   return (
@@ -1362,7 +1342,6 @@ function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: U
           </ul>
         </SheetSec>
       )}
-      {!s.url && <p className="sheet-note quiet">Saved snapshot. The fixture has no live page to open.</p>}
     </>
   );
 }
@@ -1740,15 +1719,16 @@ export function RunSheet({ k }: { k: string }) {
 // ------------------------------------------------ Research run log
 // What an account researched from a domain records about its latest run beyond the run itself: each lookup as
 // it settled, the role searches, and what the run concluded. The sample account has no such log.
+// The run's notes are entries, each a label and a short value. None has a paragraph under it.
 type RunLogData = {
   notice: { warn: boolean; title: string; text: string } | null;
   lookups: { key: string; label: string; status: string; source?: string; result: string; at: string; clock: string }[];
   lookupsBlank: string;
   searches: { key: string; question: string; roles: string; result: string }[];
   notes: {
-    first: { key: string; name: string; rationale: string } | null;
-    coverage: { role: string; label: string; tone: string; people: { key?: string; name: string }[]; note: string }[];
-    gaps: { question: string; reason: string }[];
+    first: { key: string; name: string } | null;
+    coverage: { role: string; label: string; tone: string; people: { key?: string; name: string }[] }[];
+    gaps: { question: string }[];
     stop?: string;
   } | null;
 };
@@ -1827,7 +1807,6 @@ export function RunLog() {
                   <Link className="src" href={to('people', notes.first.key)}>
                     {notes.first.name}
                   </Link>
-                  <span className="quiet">{notes.first.rationale}</span>
                 </dd>
               </div>
             )}
@@ -1846,17 +1825,13 @@ export function RunLog() {
                       <span key={person.name}>{person.name}</span>
                     ),
                   )}
-                  <span className="quiet">{entry.note}</span>
                 </dd>
               </div>
             ))}
             {notes.gaps.map((gap) => (
               <div key={gap.question}>
                 <dt>Open question</dt>
-                <dd>
-                  {gap.question}
-                  <span className="quiet">{gap.reason}</span>
-                </dd>
+                <dd>{gap.question}</dd>
               </div>
             ))}
             {notes.stop && (
@@ -1878,19 +1853,44 @@ export const FactPanels = ({ k }: { k: string }) =>
       <FactLines lines={part.lines} className="notes" />
     </Panel>
   ));
-// A person's extra rows for the list on their own page: the value, with any note under it.
+// A person's extra rows for the list on their own page: each a label and its value.
 export const extraRows = (k: string): [string, ReactNode][] =>
   (model().people[k].rows ?? []).map((row: ExtraRow): [string, ReactNode] => [row.label, <ExtraValue row={row} key={row.label} />]);
 
 // ------------------------------------------------ Recommended outreach
 // The overview's recommendation: one person, one or two sentences on what to raise with them, and the
 // signals that rests on. The person opens their record and each signal opens with its sources. A reason to
-// write now is shown only when the account holds one. Nothing here is a draft.
+// write now is shown only when the account holds one. The note is not a draft: the button under it opens one.
+//
+// “Draft outreach” opens a popup with an email and a LinkedIn note to this person, to copy. Nothing is sent.
+// The sample's draft is built here from its fixture: the one the first signal the recommendation cites
+// carries for the person, or the person's general one. An account researched from a domain shows the draft
+// the agent saved for it, and asks the agent for one through its own route (lib/outreach.ts). An account
+// that holds no draft text for the person, and has no agent to write one, offers no button.
+function draftAction(o: { person: string; signals: string[] }): ReactNode {
+  const { account, base, draftBasis, draftParts, evidence, hasDraft, people, sheetHref, signals } = model();
+  const p = people[o.person];
+  const who = { person: o.person, name: p.name as string, title: p.title as string, portrait: <Portrait k={o.person} /> };
+  if (account.live) return <OutreachDraft {...who} href={base + '/outreach'} />;
+  if (!hasDraft(o.person)) return null;
+  const from: DraftOrigin = { signal: o.signals.find((key) => signals[key].person === o.person) };
+  const basis = draftBasis(o.person, from);
+  const profile: string | undefined = p.profiles?.[0];
+  const saved: DraftCopy = {
+    subject: basis.subject,
+    body: draftParts(o.person, 'email', from).join('\n\n'),
+    linkedin: draftParts(o.person, 'linkedin', from).join('\n\n'),
+    to: { ...(found(p.email) ? { email: p.email as string } : {}), ...(profile ? { linkedin: evidence[profile].path as string } : {}) },
+    basedOn: (basis.signal ? [basis.signal] : o.signals).map((key) => ({ title: signals[key].title as string, href: sheetHref({ signal: key }) })),
+  };
+  return <OutreachDraft {...who} saved={saved} />;
+}
 export function Outreach({ selected }: { selected?: string }) {
   const { account, outreach, people, sheetHref, signals } = model();
   const o = outreach();
   if (!o) return <p className="blank">{account.emptyOutreach ?? 'No recommendation yet.'}</p>;
   const on = selected === o.person;
+  const action = draftAction(o);
   return (
     <>
       <ul className="rows">
@@ -1923,6 +1923,7 @@ export function Outreach({ selected }: { selected?: string }) {
             ))}
           </ul>
         )}
+        {action && <div className="outreach-actions">{action}</div>}
       </div>
     </>
   );

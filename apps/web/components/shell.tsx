@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { found, has, one, type Model } from '../lib/model.ts';
 import { model, modelIfAny } from '../lib/scope.ts';
+import { semanticHref } from '../lib/semantic.ts';
 import { AccountSearch, ContactLabel, CopyButton, RefreshButton, RefreshStatus, RefreshSync, SearchTrigger, TabBar } from './client.tsx';
 import { Line, RailGlyph } from './icons.tsx';
 import { LivePoller, LiveRefreshButton } from './live-client.tsx';
@@ -54,7 +55,7 @@ export function AppShell({ children, m, home }: { children: ReactNode; m?: Model
       </nav>
       <div className="canvas">{children}</div>
       <div className="frame" aria-hidden="true" />
-      {m && <AccountSearch entries={m.searchIndex()} scopes={m.searchScopes} name={m.account.name} />}
+      {m && <AccountSearch entries={m.searchIndex()} scopes={m.searchScopes} name={m.account.name} semantic={semanticHref(m.base)} />}
       {/* The sample replays its saved snapshot. A researched account re-reads its record instead: every few
           seconds while research runs or org chart photos are still arriving, and now and then at rest to
           learn whether the record has moved on since the page was rendered. */}

@@ -7,6 +7,7 @@ import './globals.css';
 import './desktop.css';
 import './detail.css';
 import './live.css';
+import './outreach.css';
 
 // Self-hosted Latin subsets. Licences sit beside the files in app/fonts.
 const inter = localFont({ src: './fonts/inter-latin-wght.woff2', weight: '100 900', variable: '--font-inter', display: 'swap' });

@@ -257,6 +257,102 @@ test('a request belongs to the session it was sent to, and the account’s sessi
   assert.deepEqual((await outreach.closeRequests(domain, [elsewhere.id], { outcome: 'completed', reply: 'No draft was saved.' })).map((request) => [request.id, request.status]), [['request-11', 'no_draft']]);
 });
 
+test('a plain request for one person’s draft is claimed in one write: callers at the same moment share one request, and one turn’s end closes it', async () => {
+  // Six callers at once. Each read the record, saw nobody asking for Omar's draft, and posted the person
+  // and nothing else. One opens the request, and the rest are handed it.
+  const claims = await Promise.all(Array.from({ length: 6 }, () => outreach.claimDraftRequest(domain, 'omar-reyes')));
+  const opened = claims.filter((claim) => !claim.joined);
+  assert.deepEqual([opened.length, [...new Set(claims.map((claim) => claim.request.id))]], [1, ['request-13']]);
+  const mine = opened[0].request;
+  assert.deepEqual([mine.kind, mine.person, mine.words, mine.status, mine.drafts], ['draft', 'omar-reyes', undefined, 'open', []]);
+  // One request is on the record, so one turn is started, and its brief is asked once.
+  assert.deepEqual((await standing()).filter((entry) => entry[2] === 'open'), [['request-13', 'draft', 'open', []]]);
+  assert.deepEqual((await outreach.outreachBrief(domain, 'omar-reyes')).asked.map((entry) => [entry.kind, entry.person, entry.words, entry.read]), [['draft', 'omar-reyes', undefined, 'The rep asked for a draft and added nothing. No feedback was given: do not call record_feedback.']]);
+  // A caller that arrives while the turn is at work joins it as well.
+  const late = await outreach.claimDraftRequest(domain, 'omar-reyes');
+  assert.deepEqual([late.joined, late.request.id], [true, 'request-13']);
+
+  // Anything else is a request of its own: another person's draft, a draft with a direction, and one
+  // that a session on another release is answering.
+  const other = await outreach.claimDraftRequest(domain, 'nadia-brandt');
+  const directed = await outreach.openRequest(domain, { kind: 'draft', person: 'omar-reyes', words: 'Keep it short.' });
+  const elsewhere = await outreach.openRequest(domain, { kind: 'draft', person: 'omar-reyes', release: 'dpl_older' });
+  assert.deepEqual([other.joined, other.request.id, directed.id, elsewhere.id], [false, 'request-14', 'request-15', 'request-16']);
+
+  // The one turn saves one version, and its end closes the request it was sent and no other. Everybody
+  // who joined reads that end from the same record.
+  assert.equal((await save({ person: 'omar-reyes' })).id, 'omar-reyes-v3');
+  const closed = await outreach.closeRequests(domain, [mine.id], { outcome: 'completed' });
+  assert.deepEqual(closed.map((request) => [request.id, request.status, request.drafts]), [['request-13', 'drafted', ['omar-reyes-v3']]]);
+  assert.deepEqual((await standing()).slice(0, 4), [
+    ['request-16', 'draft', 'open', []],
+    ['request-15', 'draft', 'open', ['omar-reyes-v3']],
+    ['request-14', 'draft', 'open', []],
+    ['request-13', 'draft', 'drafted', ['omar-reyes-v3']],
+  ]);
+
+  // A request that has ended is not joined, and neither is the one with a direction or the other
+  // release's, though both are still open for Omar: the next plain post opens its own.
+  const next = await outreach.claimDraftRequest(domain, 'omar-reyes');
+  assert.deepEqual([next.joined, next.request.id], [false, 'request-17']);
+  // Nor is one whose turn never reported its end, so no caller is left waiting on it.
+  const later = Date.now() + outreach.REQUEST_OPEN_MS + 60_000;
+  const afterLost = await outreach.claimDraftRequest(domain, 'omar-reyes', later);
+  assert.deepEqual([afterLost.joined, afterLost.request.id], [false, 'request-18']);
+
+  assert.equal((await outreach.closeRequests(domain, ['request-14', 'request-15', 'request-16', 'request-17', 'request-18'], { outcome: 'cancelled' })).length, 5);
+  assert.equal((await read()).requests.some((request) => request.status === 'open'), false);
+});
+
+test('on a deployed server, a caller that loses the write to another server joins the request that server opened', async () => {
+  const site = 'claimed.example.com';
+  const blobs = new Map();
+  let version = 0;
+  let writes = 0;
+  // Another server's write, landing after this server read the record and before its own write.
+  let rival;
+  store.setBlobClient({
+    async read(path) {
+      const found = blobs.get(path);
+      return found ? { text: found.text, version: found.version } : null;
+    },
+    async write(path, text, expected) {
+      writes++;
+      if (rival) {
+        const land = rival;
+        rival = undefined;
+        land(path);
+      }
+      if ((blobs.get(path)?.version ?? null) !== expected) return false;
+      blobs.set(path, { text, version: 'v' + ++version });
+      return true;
+    },
+    async put() {},
+    async list(prefix) {
+      return [...blobs.keys()].filter((path) => path.startsWith(prefix));
+    },
+  });
+  process.env.ACCOUNT_STORE = 'blob';
+  try {
+    // Both servers read a record with no request on it. The other one's write lands first.
+    rival = (path) => blobs.set(path, { text: JSON.stringify({ domain: site, drafts: [], requests: [{ id: 'request-1', at: new Date().toISOString(), kind: 'draft', person: 'omar-reyes', status: 'open', drafts: [] }] }), version: 'v' + ++version });
+    const claims = await Promise.all([outreach.claimDraftRequest(site, 'omar-reyes'), outreach.claimDraftRequest(site, 'omar-reyes')]);
+    // This server's write named the version it read and was refused. It read again, found the request
+    // the other server opened, and joined it: no second request, and so no second turn.
+    assert.deepEqual(claims.map((claim) => [claim.joined, claim.request.id]), [[true, 'request-1'], [true, 'request-1']]);
+    const kept = [...blobs.values()].map((blob) => JSON.parse(blob.text).requests.map((request) => [request.id, request.status]));
+    assert.deepEqual([kept, writes], [[[['request-1', 'open']]], 3]);
+
+    // Once that request has ended, the next plain post opens its own.
+    await outreach.closeRequests(site, ['request-1'], { outcome: 'completed', reply: 'No draft was saved.' });
+    const next = await outreach.claimDraftRequest(site, 'omar-reyes');
+    assert.deepEqual([next.joined, next.request.id], [false, 'request-2']);
+  } finally {
+    delete process.env.ACCOUNT_STORE;
+    store.setBlobClient(null);
+  }
+});
+
 test('the route decides which a request is from the field used, and the agents are told the two apart', () => {
   const agentDir = fileURLToPath(new URL('../agent/', import.meta.url));
   const text = (...path) => readFileSync(join(agentDir, ...path), 'utf8');
@@ -273,8 +369,13 @@ test('the route decides which a request is from the field used, and the agents a
   // goes with the message and back to the caller, and every way the turn can end closes it.
   const channel = text('channels', 'outreach.ts');
   assert.match(channel, /const kind = feedback \? 'feedback' : 'draft';/);
-  assert.match(channel, /const asked = await openRequest\(domain, \{ kind, person: person \|\| undefined, words: feedback \|\| note \|\| undefined \}\);/);
+  assert.match(channel, /const asked = claim\?\.request \?\? \(await openRequest\(domain, \{ kind, person: person \|\| undefined, words: feedback \|\| note \|\| undefined \}\)\);/);
   assert.ok(channel.indexOf('await openRequest(domain') < channel.indexOf('.send(message'), 'the request is recorded before the turn can start');
+  // A named person with no note and no feedback is claimed in one write. Whoever joins is answered with
+  // the request to wait on before any message is sent, and is handed no session of its own.
+  assert.match(channel, /const claim = person && !note && !feedback \? await claimDraftRequest\(domain, person\) : undefined;/);
+  assert.match(channel, /if \(claim\?\.joined\) return json\(\{ ok: true, domain, kind, request: claim\.request\.id, joined: true, read: '\/eve\/v1\/outreach\?domain=' \+ domain \}, 202\);/);
+  assert.ok(channel.indexOf('await claimDraftRequest(domain') < channel.indexOf('if (claim?.joined) return json(') && channel.indexOf('if (claim?.joined) return json(') < channel.indexOf('.send(message'), 'a caller that joins starts no turn');
   assert.match(channel, /\.send\(message, \{ auth: null, state: \{ requests: \[asked\.id\] \} \}\)/);
   assert.match(channel, /json\(\{ ok: true, domain, kind, request: asked\.id, sessionId: delivery\.sessionId, read: /);
   assert.match(channel, /async 'turn\.settled'\(event, ctx\)/);

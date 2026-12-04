@@ -26,6 +26,7 @@ import {
   photoSrc,
   portraitOf,
   reportingTree,
+  roleName,
   rowTitleGroups,
   runLabel,
   seniorityRank,
@@ -48,6 +49,7 @@ import {
 // When a finding stops standing, which one leads, and whether a saved reason to write now is still
 // carried by what it was recorded on: the agent's own rule, word for word.
 import { leadOf, reasonStands } from './finding-end.ts';
+import { outreachWithheld, readableSignals, withheldRecords } from './x-authorship.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
 // The Logo Link service needs a public client id. Without one the account shows its monogram.
@@ -188,17 +190,12 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     if (state === 'found' && field.value) return field.value;
     return lookingUp(account, key, name) ? LOOKING_UP : (fieldWords[state] ?? 'Not found');
   };
-  // What a rep needs to know before using a value: whether it was validated, the kind of line, and what the
-  // lookup said about it. For a field with no value, why there is none. A reason that only repeats the state
-  // adds nothing under it, and a lookup still open has no outcome to explain. Which provider answered is in
-  // the run's lookups on Activity.
+  // Whether a found value was validated by the provider. Only that one is called verified, and one that was
+  // not is shown as the value alone. Nothing is written under a field: what a lookup said about a value,
+  // and why one found nothing, stay in the record and in the run's lookups on Activity.
   const fieldNote = (key: string, name: 'email' | 'phone') => {
     const field: Field = account.people[key][name];
-    const state = fieldState(account, field);
-    const open = state === 'pending' || lookingUp(account, key, name);
-    const reason = field.detail && !field.detail.toLowerCase().startsWith((fieldWords[state] ?? '').toLowerCase() || '\u0000') ? field.detail : undefined;
-    const parts = state === 'found' ? [field.validated ? undefined : 'Not validated', field.lineType, field.detail] : open ? [] : [reason];
-    return { verified: state === 'found' && Boolean(field.validated), note: words(parts.filter(Boolean).join(' · ')) || undefined };
+    return { verified: fieldState(account, field) === 'found' && Boolean(field.value) && Boolean(field.validated) };
   };
   // Only ZoomInfo places a person in a department and tier. A row from a people list places no one.
   const placementOf = (person: LivePerson, row?: OrgRow) =>
@@ -220,7 +217,8 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       name: person.name,
       title: person.title || 'Title not listed',
       team: person.team ?? '',
-      role: role?.label ?? '',
+      // The role by its name alone. The record keeps the label and the basis the research gave it.
+      role: roleName(role?.label),
       // A role read from a title stays grey. A role the agent cites a source for gets the dark pill.
       roleTone: role?.basis === 'evidence' ? 'dark' : '',
       short: person.relevance ?? '',
@@ -242,15 +240,13 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       // them, it names a manager it did not return, or it gives the position none.
       reportsTo: manager ? { name: positionName(manager), title: manager.name ? manager.title || undefined : undefined, person: manager.personKey && published.has(manager.personKey) ? manager.personKey : undefined } : undefined,
       reportingNote: !shape ? undefined : !position ? 'Not on the org chart' : manager ? undefined : position.managerId ? 'Manager not on the chart' : 'No manager stated',
+      // Each row is a label and a short value. None carries a line of explanation under it: the reasoning
+      // the research wrote for a role or a suggestion stays in the record, and the sources it rests on are
+      // the person's own evidence below.
       rows: [
-        // Why this person was suggested as the first contact, in the words of whoever suggested them. It is
-        // kept here, with the person, and the overview only names them.
-        account.recommendation?.person === person.key && {
-          label: 'First contact',
-          value: account.recommendation.basis === 'scripted' ? 'Suggested by the scripted pass' : 'Suggested by the agent',
-          note: account.recommendation.rationale,
-        },
-        role && { label: 'Buying role', value: `${role.label} · ${role.basis === 'evidence' ? 'source cited by the agent' : 'read from the job title'}`, note: role.rationale },
+        // The person the research suggested writing to first.
+        account.recommendation?.person === person.key && { label: 'First contact', value: 'Suggested' },
+        role && { label: 'Buying role', value: roleName(role.label) },
         // Where the person stands at the company, in a few words. A position the index types as contract
         // or freelance is an engagement, not a place on the staff.
         employment && { label: 'Employment', value: isContract(account, row!) ? 'Contract or freelance, not on the staff' : standingWords[standingOf(account, row!)] },
@@ -266,8 +262,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
         // The positions the provider's chart puts under this person, named as the chart names them.
         reports.length > 0 && {
           label: 'Direct reports',
-          value: plural(reports.length, 'position'),
-          note: reports.slice(0, 6).map(positionName).join(', ') + (reports.length > 6 ? ` and ${reports.length - 6} more` : ''),
+          value: reports.slice(0, 6).map(positionName).join(', ') + (reports.length > 6 ? ` and ${reports.length - 6} more` : ''),
         },
         person.location && { label: 'Location', value: person.location },
         person.needsReview && { label: 'Match', value: 'Needs review', tone: 'amber' },
@@ -284,7 +279,13 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   // is a signal, a tool at a team is a tool, and every source either rests on is a record of its own that
   // opens beside it: the page, its date, the passage and what the passage supports. A record with no
   // signals research keeps all of this empty and says it is not collected.
-  const held = account.signals;
+  //
+  // A finding or a tool that cites a post on X as somebody's own words, on a handle only a provider's
+  // profile ties to them, is withheld: it is not drawn, and neither is a recommendation that rests on it.
+  // That is the agent's rule, kept word for word in lib/x-authorship.ts, so the page and the agent leave
+  // out the same records. The saved record is untouched, and it is drawn again once the handle is confirmed.
+  const withheld = withheldRecords(account.signals, account.x?.handles, account.people);
+  const held = readableSignals(account.signals, account.x?.handles, account.people);
   const evidence: Dataset['evidence'] = {};
   // The person on the account a source or a finding names, when they are one of the people published.
   const personKeyOf = (person?: { name: string; key?: string }) => {
@@ -381,7 +382,10 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const basis = account.outreach?.whyNowBasis;
   const closed = Boolean(basis && held?.findings.some((finding) => finding.id === basis.finding && isResolved(finding)));
   const whyNow = !closed && reasonStands(basis, nowMs) ? account.outreach?.whyNow : undefined;
-  const outreach = account.outreach && published.has(account.outreach.person) ? { person: account.outreach.person, text: account.outreach.message, whyNow, signals: account.outreach.findings.filter((key) => signalRecords[key]) } : null;
+  const outreach =
+    account.outreach && published.has(account.outreach.person) && !outreachWithheld(account.outreach, withheld)
+      ? { person: account.outreach.person, text: account.outreach.message, whyNow, signals: account.outreach.findings.filter((key) => signalRecords[key]) }
+      : null;
 
   // ---------------------------------------------------------------- Org chart
   const card = (row: OrgRow, tag?: string): TierCard => {
@@ -443,11 +447,9 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     const count = drawn.length + shape.loose.length;
     // Closed to begin with: every position with reports from this level down.
     const closedFrom = (depth: number) => drawn.filter((id) => nodes[id].kids.length > 0 && level.get(id)! >= depth);
+    // The tree carries no line about whose chart it is or when it was read. How each read of it went is in
+    // the run's lookups on Activity.
     tree = {
-      // Whose lines these are and when they were read, in one short line for the Org chart tab. A refresh
-      // that could not read the chart again says so there too, since the lines shown are then older than
-      // the run.
-      note: [`Reporting lines from ${shape.tree.source}`, day(shape.tree.checkedAt), shape.tree.origin !== 'file' && shape.tree.detail ? shape.tree.detail : ''].filter(Boolean).join(' · '),
       nodes,
       roots: shape.roots.map((root) => ({ id: root.id, outline: shape.reportsOf(root.id).length > TREE_BRANCHES || shape.depth(root.id) > TREE_LEVELS })),
       loose: shape.loose.map((node) => {
@@ -615,7 +617,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
         : id.status === 'unresolved' || id.status === 'error'
           ? { warn: true, title: id.status === 'unresolved' ? 'No company matched this domain.' : 'The company lookup failed.', text: id.detail ?? '' }
           : run.mode === 'scripted'
-            ? { warn: false, title: 'Scripted pass.', text: 'No model is configured, so roles are read from job titles.' }
+            ? { warn: false, title: 'Scripted pass.', text: 'No model is configured.' }
             : null;
   const runLog = {
     notice,
@@ -647,12 +649,15 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
             : 'No current match' + (search.missReason ? ` (${words(search.missReason)})` : ''),
       };
     }),
+    // What the run concluded, as entries: who it suggested first, how each role stands and who holds it,
+    // the questions it left open, and why it stopped. The paragraphs the research wrote beside them (why
+    // that person, what each search came to, why a question is open) stay in the record and are not drawn.
     notes:
       first || account.coverage.length || account.gaps.length || account.stopReason
         ? {
-            first: first ? { key: first.key, name: first.name, rationale: account.recommendation!.rationale } : null,
-            coverage: account.coverage.map((entry) => ({ role: entry.role, label: coverageLabel[entry.status] ?? entry.status, tone: entry.status === 'limited' ? 'amber' : '', people: entry.people.map(named).filter(Boolean), note: entry.note })),
-            gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })),
+            first: first ? { key: first.key, name: first.name } : null,
+            coverage: account.coverage.map((entry) => ({ role: roleName(entry.role), label: coverageLabel[entry.status] ?? entry.status, tone: entry.status === 'limited' ? 'amber' : '', people: entry.people.map(named).filter(Boolean) })),
+            gaps: account.gaps.map((gap) => ({ question: gap.question })),
             stop: account.stopReason,
           }
         : null,

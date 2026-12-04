@@ -125,12 +125,15 @@ test('a researched account is drawn from its own record, at its own addresses', 
   assert.equal(m.contactFields().filter(found).length + ' of ' + m.contactFields().length, '2 of 4');
   assert.deepEqual(m.contactGaps(), ['annie']);
   assert.equal(m.contactCount('mae'), '2 of 2 work fields');
-  // Only a value the provider validated is called verified. Under a value is what a rep should know before
-  // using it, and under a miss the reason for it. Neither names the provider or the play that answered.
-  assert.deepEqual(m.contactNote('mae', 'email'), { verified: true, note: undefined });
-  assert.deepEqual(m.contactNote('mae', 'phone'), { verified: false, note: 'Not validated · mobile' });
-  assert.deepEqual(m.contactNote('annie', 'email'), { verified: false, note: 'no provider candidates' });
-  assert.deepEqual(m.contactNote('annie', 'phone'), { verified: false, note: undefined });
+  // Only a value the provider validated is called verified. That is all a field says about its value:
+  // nothing is written under one, found or not. A value that was not validated is not called verified.
+  assert.deepEqual(m.contactNote('mae', 'email'), { verified: true });
+  assert.deepEqual(m.contactNote('mae', 'phone'), { verified: false });
+  assert.deepEqual(m.contactNote('annie', 'email'), { verified: false });
+  assert.deepEqual(m.contactNote('annie', 'phone'), { verified: false });
+  // What the lookup said about a number stays in the record and is not drawn under it.
+  const unowned = changed(record, (a) => Object.assign(a.people.mae.phone, { detail: 'Ownership of the number is not verified.' }));
+  assert.deepEqual([unowned.people.mae.phone, unowned.contactNote('mae', 'phone'), unowned.people.mae.contact], ['(0113) 496 0000', { verified: false }, { email: { verified: true }, phone: { verified: false } }]);
   // Portraits are the ones saved for this account, served from its own address. No portrait shows initials.
   assert.equal(m.portrait('mae'), base + '/photo/mae?v=20261207100300');
   assert.equal(m.portrait('annie'), null);
@@ -206,7 +209,7 @@ test('while research runs, only a contact lookup that is out is busy, and the pa
   assert.equal(busy.people.annie.phone, 'Looking up');
   assert.ok(!found(busy.people.annie.phone));
   assert.deepEqual([busy.pendingLookups(), busy.activeLookups(), busy.contactBusy()], [[['annie', ['Phone']]], [['annie', ['Phone']]], true]);
-  assert.equal(busy.contactNote('annie', 'phone').note, undefined);
+  assert.deepEqual(busy.contactNote('annie', 'phone'), { verified: false });
   // Its answer is saved. The field shows how the lookup ended and nothing is busy, though the run goes on.
   const answered = structuredClone(out);
   answered.people.annie.phone = { status: 'missing', detail: 'No phone number found.', checkedAt: '2026-12-07T10:03:00.000Z' };
@@ -218,7 +221,7 @@ test('while research runs, only a contact lookup that is out is busy, and the pa
   again.people.annie.email = { status: 'missing', detail: 'no_provider_candidates', checkedAt: '2026-12-01T09:00:30.000Z' };
   again.run.tried = ['annie:email', 'mae:email'];
   const retried = createModel(fromLive(again));
-  assert.deepEqual([retried.people.annie.email, retried.contactNote('annie', 'email').note, retried.people.mae.email], ['Looking up', undefined, 'mae@northwind.example']);
+  assert.deepEqual([retried.people.annie.email, retried.contactNote('annie', 'email'), retried.people.mae.email], ['Looking up', { verified: false }, 'mae@northwind.example']);
   assert.deepEqual(retried.activeLookups(), [['annie', ['Email']]]);
   // Settled, nothing is pending or busy, whatever share of the fields was found. That holds for a record
   // whose run ended with lookups it had started still listed.
@@ -454,6 +457,32 @@ test('the recommended outreach names one published person, with the signals it r
   assert.deepEqual(s.signalKeys().filter((k) => s.signals[k].person === 'mae' || s.signals[k].evidence.some((source: string) => s.evidence[source].author === 'mae')), ['java-8']);
   // No account holds a draft, a subject line or a rep to sign one.
   assert.deepEqual([s.account.rep, Object.keys(s.people).some((k) => s.hasDraft(k))], [undefined, false]);
+});
+
+test('a signal or a tool that rests on a post attributed on a provider’s profile alone is not drawn, and is drawn again once a public page confirms the handle', () => {
+  // The agent's record of whose an X handle is, as it saves one (apps/agent/lib/x-signals.ts). Mae's post
+  // is on @maej, which the record ties to her.
+  const holding = (evidence: object) => (account: any) => void (account.x = { handles: [{ handle: 'maej', owner: 'person', person: 'Mae Jemison', evidence, verifiedAt: '2026-12-01T09:00:00.000Z', runId: 'run-1' }], searches: [] });
+  const drawn = (change: (account: any) => void) => {
+    const model = researched(change);
+    return { signals: model.signalKeys().sort(), post: Object.values(model.evidence).some((source: any) => source.path === xPost.canonical), outreach: model.outreach(), cloudTrial: model.hasRecord('tools', 'cloud-agent--platform'), editor: model.hasRecord('tools', 'cursor-like--company-wide') };
+  };
+  const everything = ['agents', 'java-8', 'queue'];
+  // With no word on the handle the record is drawn as it always was, and so it is when a page of the
+  // company's own site, or an independent public page, ties the handle to her.
+  const note = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: undefined, signals: ['java-8'] };
+  for (const change of [() => {}, holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }), holding({ kind: 'anchor', url: 'https://github.com/maej', anchor: 'GitHub profile', shown: 'Mae Jemison gives x.com/maej as their X account.', person: 'mae' })]) {
+    const page = drawn(change);
+    assert.deepEqual([page.signals, page.post, page.outreach, page.cloudTrial, page.editor], [everything, true, note, true, true]);
+  }
+  // Held only because a provider's profile states it, the handle is a candidate. The finding that cites
+  // her post as her own words is left out whole, though it also cites the company's page, and so are the
+  // tool that rests on the post and the recommendation that rests on the finding. Nothing of the post is
+  // on the page. What rests on other sources is drawn as before.
+  for (const evidence of [{ kind: 'profile', provider: 'Crustdata, through Deepline', person: 'mae' }, { kind: 'anchor', url: 'https://www.linkedin.com/in/mae', anchor: 'provider profile', shown: 'Crustdata, through Deepline states this handle on its profile of Mae Jemison.', person: 'mae' }]) {
+    const page = drawn(holding(evidence));
+    assert.deepEqual([page.signals, page.post, page.outreach, page.cloudTrial, page.editor], [['agents', 'queue'], false, null, false, true]);
+  }
 });
 
 test('the signal that leads is read on the day the page is: a named one that has run out of days gives way to one that still stands, and when none stands none is marked', () => {
@@ -759,17 +788,31 @@ test('what the research wrote about a saved account stays with the record it bel
   saved.recommendation = { person: 'mae', rationale, basis: 'agent', at: '2026-12-07T10:04:30.000Z' };
   saved.gaps = ['Who sets the tooling budget?', 'Who does Mae report to?', 'Is the CEO involved in tooling purchases?'].map((question) => ({ at: '2026-12-07T10:04:40.000Z', question, reason: 'Two sources disagree, and no lookup settles it.' }));
   const shown = createModel(fromLive(saved));
-  // The suggested first contact leads the buying group, and their own record says who suggested them and why.
+  // The suggested first contact leads the buying group, and their own record marks them as that in a word.
   assert.equal(shown.buyingGroup[0], 'mae');
-  const why = shown.people.mae.rows.find((row: any) => row.label === 'First contact');
-  assert.deepEqual([why.value, why.note], ['Suggested by the agent', rationale]);
+  assert.deepEqual(shown.people.mae.rows.find((row: any) => row.label === 'First contact'), { label: 'First contact', value: 'Suggested' });
   assert.ok(!shown.people.p1.rows.some((row: any) => row.label === 'First contact'));
-  // Roles are the labels the research recorded, on each person. One with a cited source carries the dark pill.
+  // A role is named alone, on the pill and in the person's own rows. One with a cited source carries the
+  // dark pill and one with only a title behind it stays grey, so the page never draws an inferred role as
+  // a sourced one. How the role was arrived at is not written beside it.
   assert.deepEqual([shown.people.mae.name, shown.people.mae.role, shown.people.mae.roleTone], ['Mae Jemison', 'Champion', 'dark']);
-  assert.deepEqual(['p1', 'p2', 'p3', 'annie'].map((key) => [shown.people[key].role, shown.people[key].roleTone]), [['Possible evaluator', ''], ['Possible evaluator', ''], ['Contact', ''], ['', '']]);
-  // The run's notes on Activity hold the reasoning and every open question, whole.
-  assert.equal(shown.account.runLog.notes.first.rationale, rationale);
-  assert.deepEqual(shown.account.runLog.notes.gaps.map((gap: any) => gap.question), saved.gaps.map((gap: any) => gap.question));
+  assert.deepEqual(['p1', 'p2', 'p3', 'annie'].map((key) => [shown.people[key].role, shown.people[key].roleTone]), [['Evaluator', ''], ['Evaluator', ''], ['Contact', ''], ['', '']]);
+  assert.deepEqual(shown.people.p1.rows.find((row: any) => row.label === 'Buying role'), { label: 'Buying role', value: 'Evaluator' });
+  assert.deepEqual(shown.people.mae.rows.find((row: any) => row.label === 'Buying role'), { label: 'Buying role', value: 'Champion' });
+  assert.ok(!shown.people.annie.rows.some((row: any) => row.label === 'Buying role'));
+  // The record is as the research left it: the label, its basis and its reasoning are all still there.
+  assert.deepEqual(saved.people.p1.buyingRole, { label: 'Possible evaluator', basis: 'title', rationale: 'Why the research gave this role, at length.' });
+  // No row of anyone's record has a line of explanation under it, and nothing a page draws for the
+  // account carries the research's paragraphs or the words for how a role was read.
+  for (const entry of Object.values(shown.people) as any[]) for (const row of entry.rows) assert.deepEqual(Object.keys(row).filter((name) => !['label', 'value', 'unknown', 'tone'].includes(name)), [], entry.name + ' · ' + row.label);
+  const drawn = JSON.stringify([shown.account, Object.values(shown.people).map(({ sections, ...rest }: any) => rest), shown.searchIndex()]);
+  assert.doesNotMatch(drawn, /possible (evaluator|sponsor)|read from the job title|source cited by the agent|Suggested by the|at length|Two sources disagree|Not looked up in this run/i);
+  assert.ok(!drawn.includes(rationale));
+  // The run's notes on Activity are entries: who was suggested first, and every open question. The
+  // reasoning written beside them is not drawn there either.
+  assert.deepEqual(shown.account.runLog.notes.first, { key: 'mae', name: 'Mae Jemison' });
+  assert.deepEqual(shown.account.runLog.notes.gaps, saved.gaps.map((gap: any) => ({ question: gap.question })));
+  assert.deepEqual(shown.account.runLog.notes.coverage, [{ role: 'Evaluator', label: 'Supported', tone: '', people: [{ key: 'annie', name: 'Annie Easley' }, { name: 'Dorothy Vaughan' }] }]);
   // Emails and phones are separate counts on Activity. A lookup a finished run left pending was never made, and is said to be that.
   assert.deepEqual(shown.account.enrichment, [
     ['Work emails found', '4 of 5'],
@@ -777,10 +820,13 @@ test('what the research wrote about a saved account stays with the record it bel
     ['Phones found', '1 of 5'],
     ['Phones not looked up', '4'],
   ]);
-  // The scripted pass is named as what suggested the person when it did.
+  // A suggestion from the scripted pass is marked the same way. The run's notice says no model was
+  // configured, and says nothing about how roles were read.
   saved.recommendation.basis = 'scripted';
+  saved.run.mode = 'scripted';
   const scripted = createModel(fromLive(saved));
-  assert.equal(scripted.people.mae.rows.find((row: any) => row.label === 'First contact').value, 'Suggested by the scripted pass');
+  assert.equal(scripted.people.mae.rows.find((row: any) => row.label === 'First contact').value, 'Suggested');
+  assert.deepEqual(scripted.account.runLog.notice, { warn: false, title: 'Scripted pass.', text: 'No model is configured.' });
   // With every field found there is nothing outstanding to list.
   for (const entry of Object.values(saved.people) as any[]) Object.assign(entry, { email: field('found', 'a@northwind.example'), phone: field('found', '+44 20 7946 0000') });
   assert.deepEqual(createModel(fromLive(saved)).account.enrichment, [['Work emails found', '5 of 5'], ['Phones found', '5 of 5']]);
@@ -844,15 +890,18 @@ test('a provider’s reporting lines are drawn as a tree, and everyone already o
   assert.deepEqual([tree.count, tree.inGroup, tree.closed], [9, 1, { overview: [], full: [] }]);
   // The buying group's people the chart does not name are listed as that. Nobody is placed by a guess.
   assert.deepEqual(tree.unplaced.map((card: any) => card.person), ['annie']);
-  // Whose lines they are and when they were read is said once, in one short line for the Org chart tab.
-  // The roster beside the tree adds nothing to it.
-  assert.equal(tree.note, 'Reporting lines from The Org · 8 Dec 2026');
-  assert.deepEqual([tree.source, chart.note], [undefined, undefined]);
+  // Nothing beside the tree says whose lines they are or when they were read, and the roster adds nothing.
+  assert.deepEqual([tree.note, tree.source, chart.note], [undefined, undefined, undefined]);
+  assert.doesNotMatch(JSON.stringify(chart), /Reporting lines from|The Org/);
 
   // A person's record says who the chart puts them under and who it puts under them, by name and title.
+  // The people under them are the row's value itself, with nothing written under it.
   assert.deepEqual(withTree.people.mae.reportsTo, { name: 'Katherine Johnson', title: 'Founder', person: undefined });
-  const reports = withTree.people.mae.rows.find((row: any) => row.label === 'Direct reports');
-  assert.deepEqual([reports.value, reports.note], ['2 positions', 'Mary Jackson, Rex Walls']);
+  assert.deepEqual(withTree.people.mae.rows.find((row: any) => row.label === 'Direct reports'), { label: 'Direct reports', value: 'Mary Jackson, Rex Walls' });
+  const crowded = changed(treed, (a) => {
+    for (let i = 0; i < 7; i++) a.orgTree.nodes.push(spot('t-extra-' + i, 'Extra Person ' + i, 'Engineer', 't-mae'));
+  });
+  assert.match(crowded.people.mae.rows.find((row: any) => row.label === 'Direct reports').value, /^(?:[^,]+, ){5}[^,]+ and 3 more$/);
   // Someone the chart does not name has no line, and their record says so in a few words.
   assert.deepEqual([withTree.people.annie.reportsTo, withTree.people.annie.reportingNote], [undefined, 'Not on the org chart']);
   assert.ok(!withTree.people.annie.rows.some((row: any) => row.label === 'Direct reports'));
@@ -881,12 +930,14 @@ test('a manager in the buying group opens their own record, and what the tree ca
   const under = changed(treed, (a) => a.orgTree.nodes.push(spot('t-annie', 'Annie Easley', 'Designer', 't-open', { personKey: 'annie' })));
   assert.deepEqual([under.people.annie.reportsTo.name, under.people.annie.reportsTo.title, under.people.annie.reportsTo.person], ['Head of Design (nobody named)', undefined, undefined]);
 
-  // A tree seeded from a saved response is named the same way, by its source and the day it was read. One
-  // a later read could not replace says why, since that is an error a rep should see.
+  // A tree seeded from a saved response, and one a later read could not replace, are drawn the same way:
+  // the tree, with no line about how it was read. What a read came to is in the run's lookups on Activity.
   const seeded = changed(treed, (a) => Object.assign(a.orgTree, { origin: 'file', file: 'saved-response.json', seededAt: '2026-12-08T10:00:00.000Z', detail: 'Seeded from a saved response of The Org’s org-chart request (saved-response.json). No call was made to read it.' }));
-  assert.equal(seeded.account.org.tree.note, 'Reporting lines from The Org · 8 Dec 2026');
   const kept = changed(treed, (a) => (a.orgTree.detail = 'The latest read did not replace it: The Org could not be reached, after 3 attempts. The tree shown was read on 2026-12-08.'));
-  assert.equal(kept.account.org.tree.note, 'Reporting lines from The Org · 8 Dec 2026 · The latest read did not replace it: The Org could not be reached, after 3 attempts. The tree shown was read on 2026-12-08.');
+  for (const model of [seeded, kept]) {
+    assert.equal(model.account.org.tree.count, 9);
+    assert.doesNotMatch(JSON.stringify(model.account.org), /Reporting lines from|Seeded from|latest read|saved-response/);
+  }
 
   // With no tree read, or a read that returned none, nothing is drawn and no line is claimed for anyone.
   for (const state of [{ status: 'unavailable', detail: 'The Org has no org chart for northwind.example (its API answered 404).' }, { status: 'error', detail: 'The Org could not be reached, after 3 attempts.' }, { status: 'pending' }]) {

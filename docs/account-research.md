@@ -162,9 +162,10 @@ A third specialist, `outreach`, drafts one email and one LinkedIn connection not
 | Request | How | What happens |
 | --- | --- | --- |
 | Drafts for a researched account | `POST /eve/v1/outreach` with `{ "domain", "person"?, "note"? }` | The agent delegates to `outreach`. No research run is opened and no provider is asked. `note` is the rep’s direction for this one draft. It is followed once and never kept as feedback. |
+| A draft for one person, asked by several callers at once | `POST /eve/v1/outreach` with `{ "domain", "person" }` and nothing else | The first caller opens the request and starts the turn. A caller that posts the same while it is `open` is answered with the same `request` and `joined: true`, and no second turn starts. A post with a `note` or `feedback` always opens its own request. |
 | Feedback on a draft | `POST /eve/v1/outreach` with `{ "domain", "feedback" }` | The feedback is kept and a new version is drafted. |
 | Research and drafts together | `POST /eve/v1/research` with `{ "domain", "outreach": true }` | The usual run, then drafts to the recommended person. The account page never sends the flag. |
-| Read the result | `GET /eve/v1/outreach?domain=` | Every saved version, each feedback note with the drafts it shaped, and each request with how it ended. |
+| Read the result | `GET /eve/v1/outreach?domain=` | Every saved version a rep may read, each feedback note with the drafts it shaped, and each request with how it ended. A version that cites a withheld finding is kept and not read back. |
 
 A `POST` answers with `request`, the id of what was asked. The readback lists it under `requests`, the latest first, and a caller waits only while its `status` is `open`:
 

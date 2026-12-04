@@ -40,7 +40,7 @@ import { dirname, join } from 'node:path';
 import { normalizeDomain, releaseId } from './domain.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, type CopyKind, type ProseDeps } from './prose.ts';
-import { findingTiming, latestDate, leadFinding, orderedFindings, standingOutreach, standingSignals, standsToday } from './signals.ts';
+import { findingTiming, latestDate, leadFinding, orderedFindings, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -184,7 +184,19 @@ function update<T>(name: string, make: () => T, change: (doc: T) => void): Promi
   chains.set(name, next);
   return next;
 }
-const draftsOf = async (domain: string) => (await load<DraftsDoc>(domain)).doc?.drafts ?? [];
+// The drafts saved for an account, as they may be read. A draft that cites a withheld finding was written
+// from a post attributed to somebody on a provider’s word alone (withheldSignals in lib/signals.ts), so
+// it is withheld whole, with any rewrite of it, whatever else it cites. It is not read back to a rep, not
+// handed to the next draft as the last one, and not sent to Prose. That is the only thing a draft is
+// judged by here: one whose findings have aged, been resolved or left the record is read as it was.
+// Nothing is deleted or rewritten for this. The document keeps every draft as saved, a version number is
+// never reused, and a withheld draft is read again as soon as the handle is confirmed.
+const readable = (drafts: Draft[], account: Account | null) => {
+  const withheld = account ? withheldSignals(account).findings : [];
+  return withheld.length ? drafts.filter((draft) => !draft.findings.some((id) => withheld.includes(id))) : drafts;
+};
+// Every reader of saved drafts reads through this. `account` is handed in by a caller that already holds it.
+const draftsOf = async (domain: string, account?: Account | null) => readable((await load<DraftsDoc>(domain)).doc?.drafts ?? [], account === undefined ? await readAccount(domain) : account);
 const notesOf = async () => (await load<FeedbackDoc>(FEEDBACK)).doc?.notes ?? [];
 const applies = (note: Note, domain: string) => note.scope === 'everywhere' || note.domain === domain;
 const latestFor = (drafts: Draft[], person: string) => drafts.filter((draft) => draft.person === person).sort((a, b) => b.version - a.version)[0];
@@ -368,17 +380,46 @@ function postedAs(asked: OutreachRequest[], text: string, person?: string) {
 //
 // A request belongs to the session it is sent to, which is the account's session on the release that
 // took the post. `release` is that release, and is given only where a test stands in for another one.
-export async function openRequest(domain: string, ask: { kind: OutreachRequest['kind']; person?: string; words?: string; release?: string }) {
-  const out: { request?: OutreachRequest } = {};
+type Ask = { kind: OutreachRequest['kind']; person?: string; words?: string; release?: string };
+// Adds a request to the document it is handed, under the next id.
+function addRequest(doc: DraftsDoc, ask: Ask): OutreachRequest {
+  const held = doc.requests ?? [];
   const release = ask.release ?? releaseId();
+  const number = Math.max(0, ...held.map((entry) => Number(entry.id.replace(/^request-/, '')) || 0)) + 1;
+  const words = line(ask.words).slice(0, 400);
+  const request: OutreachRequest = { id: 'request-' + number, at: now(), kind: ask.kind, ...(ask.person ? { person: ask.person } : {}), ...(words ? { words } : {}), ...(release ? { release } : {}), status: 'open', drafts: [] };
+  doc.requests = [...held, request].slice(-REQUESTS_KEPT);
+  return request;
+}
+export async function openRequest(domain: string, ask: Ask) {
+  const out: { request?: OutreachRequest } = {};
   await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
-    const held = doc.requests ?? [];
-    const number = Math.max(0, ...held.map((entry) => Number(entry.id.replace(/^request-/, '')) || 0)) + 1;
-    const words = line(ask.words).slice(0, 400);
-    out.request = { id: 'request-' + number, at: now(), kind: ask.kind, ...(ask.person ? { person: ask.person } : {}), ...(words ? { words } : {}), ...(release ? { release } : {}), status: 'open', drafts: [] };
-    doc.requests = [...held, out.request].slice(-REQUESTS_KEPT);
+    out.request = addRequest(doc, ask);
   });
   return out.request!;
+}
+
+// A request for one person's draft with nothing added is the same request whoever posts it, and two
+// callers can post it at the same moment: each read the record, saw nobody asking, and asked. Reading
+// and then opening is two steps, so both would open one and two turns would draft. This is the one step.
+// In a single write of the record it looks for a request this session is still answering for that person,
+// a draft with no words, and hands it back as `joined`. Only when there is none does it open one. The
+// write names the version it read (update), so of two servers that both found none, one writes, and the
+// other reads again, finds that request and joins it.
+//
+// Whoever is told `joined` starts no turn and closes nothing: the request is the caller's who opened it,
+// its turn's end closes it by id, and everybody who joined reads that end from the same record. A request
+// that carries a direction or feedback is somebody's own words and is never joined or handed out here
+// (openRequest). Neither is one that has ended, one read as failed for never reporting its end, or one a
+// session on another release is answering.
+export async function claimDraftRequest(domain: string, person: string, nowMs = Date.now()) {
+  const out: { request?: OutreachRequest; joined?: boolean } = {};
+  await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
+    const outstanding = (doc.requests ?? []).find((request) => request.kind === 'draft' && request.person === person && !request.words && here(request) && asRead(request, nowMs).status === 'open');
+    out.joined = Boolean(outstanding);
+    out.request = outstanding ?? addRequest(doc, { kind: 'draft', person });
+  });
+  return { request: out.request!, joined: out.joined! };
 }
 
 export type RequestEnd = { outcome: 'completed' | 'failed' | 'cancelled'; reply?: string; error?: string };
@@ -426,8 +467,10 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   const findings = orderedFindings(signals, nowMs);
   const lead = leadFinding(signals, nowMs);
   const timings = findings.map((finding) => findingTiming(finding, nowMs));
-  const [drafts, notes, open] = [await draftsOf(domain), await notesOf(), await openOf(domain, nowMs)];
+  const [drafts, notes, open] = [await draftsOf(domain, account), await notesOf(), await openOf(domain, nowMs)];
   const current = await currentKnowledge({ topics: TOPICS });
+  // The latest version that may be read. A later one that cites a withheld finding is not handed on, so
+  // none of its copy reaches the next draft.
   const last = latestFor(drafts, person.key);
   // A request that names somebody else is about their draft, and is in the brief for them.
   const asked = open.filter((request) => concerns(request, person.key));
@@ -714,6 +757,10 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
 // ---------------------------------------------------------------- Readback
 // The drafts saved for an account, the latest first, and the notes that apply to it with the drafts each
 // has shaped. Read from the records, for a caller that has no account page to look at.
+//
+// The drafts are the ones that may be read (draftsOf): a version that cites a withheld finding is not
+// among them, and its copy is nowhere in the answer. A request or a note can still name it by id, as
+// either can name a version older than the ones kept.
 //
 // `requests` is what was posted to the route, the latest first, with how each stands. A caller that
 // posted one waits while it is `open` and stops when it is not: `drafted` names the new versions, and

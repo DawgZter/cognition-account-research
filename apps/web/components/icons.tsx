@@ -93,8 +93,14 @@ const lines: Record<string, ReactNode> = {
   right: <path d="M6.4 4l4 4-4 4" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,
   check: <path d="M3.4 8.4 6.6 11.4l6-7" />,
+  sparkles: (
+    <>
+      <path d="M6.8 3.6c.5 2.7 1.5 3.8 4.2 4.4-2.7.6-3.7 1.7-4.2 4.4-.5-2.7-1.5-3.8-4.2-4.4 2.7-.6 3.7-1.7 4.2-4.4z" />
+      <path d="M12.4 2.2v2.6M11.1 3.5h2.6" />
+    </>
+  ),
 };
-export const Line = ({ name, size = 16, className = '' }: { name: string; size?: number; className?: string }) => (
+export const Line =({ name, size = 16, className = '' }: { name: string; size?: number; className?: string }) => (
   <svg className={('line ' + className).trim()} width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
     {lines[name]}
   </svg>

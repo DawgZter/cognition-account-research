@@ -130,6 +130,10 @@ export type LiveAccount = {
   // existed, and every scripted pass. The pages then say they are not collected.
   signals?: Signals;
   outreach?: Outreach;
+  // The X handles the agent holds for the account, each with the evidence it was saved on. Only what the
+  // authorship rule reads is described here (lib/x-authorship.ts): the page shows none of them, and reads
+  // them to tell which saved findings rest on a handle that only a provider's profile ties to a person.
+  x?: { handles?: { handle?: string; owner?: string; person?: string; evidence?: { kind?: string; anchor?: string; person?: string } }[] };
   // Set by this reader, never stored: the record came from the snapshot bundled with the app, not the live store.
   bundled?: true;
 };
@@ -333,6 +337,23 @@ export async function listLive(): Promise<LiveAccount[]> {
   return accounts.filter((account): account is LiveAccount => Boolean(account)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+// ---------------------------------------------------------------- Outreach drafts
+// The drafts the agent saved for an account, as it wrote them: outreach/<domain>.json beside the account
+// records, in the same store (apps/agent/lib/outreach.ts). This side only reads the document, and
+// lib/outreach.ts says what the page shows of it. `bundled` is for a record that came from the snapshot
+// bundled with the app, whose drafts are the ones bundled beside it. Null when none is saved. A store that
+// cannot be read throws, so a failed read is never taken for an account with no draft.
+export async function readOutreachText(domain: string, bundled = false): Promise<string | null> {
+  if (normalizeDomain(domain) !== domain) return null;
+  if (storeMode() === 'blob' && !bundled) return (await blobReader()).text(`${blobPrefix()}/outreach/${domain}.json`);
+  try {
+    return await readFile(join(bundled ? bundledDir() : storeDir(), 'outreach', domain + '.json'), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 // ---------------------------------------------------------------- Portraits
 const PHOTO_FILE = /^[a-z0-9-]+\.(jpg|png|webp)$/;
 const photoTypes: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
@@ -415,6 +436,14 @@ export function liveTo(domain: string, section = '', key?: string | null, query:
 
 // ---------------------------------------------------------------- People
 const roleOrder = ['Champion', 'Owner', 'Evaluator', 'Possible evaluator', 'Sponsor', 'Possible sponsor', 'Approver', 'Practitioner', 'Security', 'Procurement', 'Contact'];
+// The name a page shows for a buying role. The record keeps the label the research gave, such as
+// "Possible evaluator" for a role with only a job title behind it, and its basis. A page names the role
+// alone, and tells the two apart by the pill: grey for a role with a title behind it, dark for one with a
+// cited source. Nothing here changes the basis, so a role is never drawn as sourced when it is not.
+export const roleName = (label?: string) => {
+  const name = (label ?? '').replace(/^possible\s+/i, '');
+  return name.charAt(0).toUpperCase() + name.slice(1);
+};
 const rank = (person: LivePerson) => {
   const at = roleOrder.indexOf(person.buyingRole?.label ?? '');
   return at < 0 ? roleOrder.length : at;
@@ -713,7 +742,7 @@ export function liveSearchIndex(account: LiveAccount): LiveSearchEntry[] {
       title: person.name,
       details: [person.title, person.relevance ?? '', person.email.status === 'found' ? (person.email.value ?? '') : ''].filter(Boolean),
       meta: person.org?.department ?? person.team,
-      tag: person.buyingRole?.label,
+      tag: roleName(person.buyingRole?.label) || undefined,
       tone: person.buyingRole?.basis === 'evidence' ? 'dark' : '',
       ...face(person.name, portraitOf(person, rowOf.get(person.key))),
       href: liveTo(account.domain, '', null, { person: person.key }),

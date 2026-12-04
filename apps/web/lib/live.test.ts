@@ -206,7 +206,11 @@ test('account search covers the buying group, everyone else on the org chart, an
   // Published people open their inspector on the overview, with their own portrait and role.
   assert.deepEqual(by('people').map((entry) => entry.title), ['Barbara Liskov', 'Edsger Dijkstra', 'Grace Hopper']);
   const grace = by('people').find((entry) => entry.key === 'grace')!;
-  assert.deepEqual([grace.href, grace.tag, grace.photo], ['/accounts/example.com?person=grace', 'Possible sponsor', '/accounts/example.com/photo/grace?v=20261207121000']);
+  // The role is named alone. The record still holds the label the research gave it, and its basis: a
+  // role with only a title behind it keeps the plain tone and is never drawn as a sourced one.
+  assert.deepEqual([grace.href, grace.tag, grace.tone, grace.photo], ['/accounts/example.com?person=grace', 'Sponsor', '', '/accounts/example.com/photo/grace?v=20261207121000']);
+  assert.deepEqual([searchable.people.grace.buyingRole.label, searchable.people.grace.buyingRole.basis], ['Possible sponsor', 'title']);
+  assert.deepEqual(['Possible evaluator', 'possible sponsor', 'Champion', 'Contact', '', undefined].map(live.roleName), ['Evaluator', 'Sponsor', 'Champion', 'Contact', '', '']);
   // Everyone else on the chart is found too, and opens their department. Nobody is listed twice.
   assert.deepEqual(by('org').map((entry) => entry.title).sort(), ['Ada Lovelace', 'Alan Turing', 'Joan Clarke']);
   const alan = by('org').find((entry) => entry.title === 'Alan Turing')!;

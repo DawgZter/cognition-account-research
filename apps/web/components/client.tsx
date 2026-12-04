@@ -4,7 +4,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from 'react';
-import { searchOrder } from '../lib/search.ts';
+import { entryId, searchOrder, semanticOrder, semanticQuery } from '../lib/search.ts';
 import { sheetWidth } from '../lib/sheet.ts';
 import { Icon, Line, RailGlyph } from './icons.tsx';
 
@@ -1142,24 +1142,105 @@ function excerpt(text: string, needle: string) {
   const start = text.lastIndexOf(' ', at - 20);
   return '…' + text.slice(start + 1);
 }
-export function AccountSearch({ entries, scopes, name }: { entries: SearchEntry[]; scopes: [string, string][]; name: string }) {
+// Semantic search also finds records that mean what was typed without holding its words. The sparkles
+// control turns it off, and the choice is kept in this browser. It is on until someone turns it off.
+const magicKey = 'search-magic';
+// The pause in typing before the server is asked, how long the dialog waits for it, and how long it leaves
+// the server alone after a failure that names no wait of its own.
+const semanticMs = { pause: 220, wait: 8000, rest: 15_000 };
+const answerKey = (path: string, asked: string) => path + '\n' + asked.toLowerCase();
+// `semantic` is the address that answers a semantic search for this account. Without one the dialog is the
+// search on the text typed, with no control for anything else.
+export function AccountSearch({ entries, scopes, name, semantic }: { entries: SearchEntry[]; scopes: [string, string][]; name: string; semantic?: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState('all');
-  const [active, setActive] = useState(0);
+  // The row the arrow keys or the pointer last chose, by name. With none chosen the first row is current.
+  // A name stays on its row when a semantic answer adds rows around it, where a position would not.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [magic, setMagic] = useState(true);
+  // Semantic answers by search, so an answer can only ever show under the search it was given for.
+  const [answers, setAnswers] = useState<Record<string, string[]>>({});
+  // Set after a failure, so the server is not asked again on every key while it cannot answer.
+  const [resting, setResting] = useState(false);
+  const rest = useRef(0);
   const dialog = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLElement | null>(null);
 
   const needle = query.trim().toLowerCase();
+  const scopeKeys = useMemo(() => scopes.map(([key]) => key), [scopes]);
+  // The search worth asking the server about, or none: the dialog is closed, semantic search is off, or the
+  // text typed is too short, a private contact, or a record's exact title.
+  const ask = useMemo(() => (open && magic && semantic && !resting ? semanticQuery(query, entries) : ''), [open, magic, semantic, resting, query, entries]);
+  const answer = ask && semantic ? answers[answerKey(semantic, ask)] : undefined;
+  const pending = Boolean(ask) && !answer;
   // Matches arrive in the order they are listed: grouped by scope, the group with the best match first, so a
   // record's exact title is the first row. `shown` is that same order, so the highlighted row, the arrow keys
-  // and Enter always agree on which result is meant.
-  const matched = useMemo(() => searchOrder(entries, needle, scopes.map(([key]) => key)), [entries, needle, scopes]);
+  // and Enter always agree on which result is meant. The matches on the text typed show at once. A semantic
+  // answer adds its rows after them when it arrives, and moves none of them.
+  const matched = useMemo(() => (answer ? semanticOrder(entries, needle, scopeKeys, answer) : searchOrder(entries, needle, scopeKeys)), [entries, needle, scopeKeys, answer]);
   const shown = scope === 'all' ? matched : matched.filter((e) => e.scope === scope);
   const groups = [...new Set(shown.map((e) => e.scope))];
-  const current = shown[Math.min(active, shown.length - 1)];
+  const active = Math.max(picked ? shown.findIndex((e) => entryId(e) === picked) : 0, 0);
+  const current = shown[active];
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(magicKey) === 'off') setMagic(false);
+    } catch {
+      /* Storage can be unavailable. */
+    }
+    return () => clearTimeout(rest.current);
+  }, []);
+  // One request per pause in typing. Typing on, closing the dialog or turning semantic search off cancels
+  // the one in flight, and the server cancels its own call with it. A failure leaves the list as it is.
+  useEffect(() => {
+    if (!ask || !semantic || answer) return;
+    const control = new AbortController();
+    let superseded = false;
+    const pause = (seconds: number) => {
+      setResting(true);
+      clearTimeout(rest.current);
+      rest.current = window.setTimeout(() => setResting(false), seconds > 0 ? Math.min(seconds, 300) * 1000 : semanticMs.rest);
+    };
+    const timer = window.setTimeout(async () => {
+      const giveUp = window.setTimeout(() => control.abort(), semanticMs.wait);
+      try {
+        const response = await fetch(semantic, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ q: ask }), cache: 'no-store', signal: control.signal });
+        const body = response.ok ? await response.json() : null;
+        if (superseded) return;
+        if (!Array.isArray(body?.ids)) return pause(Number(response.headers.get('retry-after')));
+        const ids: string[] = body.ids.filter((id: unknown) => typeof id === 'string').slice(0, 50);
+        setAnswers((held) => {
+          const next = { ...held, [answerKey(semantic, ask)]: ids };
+          const kept = Object.keys(next);
+          if (kept.length > 40) delete next[kept[0]];
+          return next;
+        });
+      } catch {
+        // Superseded, or the server could not be reached in time. The matches on the text typed stand.
+        if (!superseded) pause(0);
+      } finally {
+        clearTimeout(giveUp);
+      }
+    }, semanticMs.pause);
+    return () => {
+      superseded = true;
+      clearTimeout(timer);
+      control.abort();
+    };
+  }, [ask, semantic, answer]);
+  const toggleMagic = () => {
+    try {
+      localStorage.setItem(magicKey, magic ? 'off' : 'on');
+    } catch {
+      /* Kept for this visit only. */
+    }
+    setMagic(!magic);
+    input.current?.focus();
+  };
 
   const close = useCallback((restore = true) => {
     setOpen(false);
@@ -1191,7 +1272,7 @@ export function AccountSearch({ entries, scopes, name }: { entries: SearchEntry[
     if (!open) return;
     setQuery('');
     setScope('all');
-    setActive(0);
+    setPicked(null);
     input.current?.focus({ preventScroll: true });
     return () => document.documentElement.removeAttribute('data-search');
   }, [open]);
@@ -1219,7 +1300,7 @@ export function AccountSearch({ entries, scopes, name }: { entries: SearchEntry[
       close();
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      if (shown.length) setActive((Math.min(active, shown.length - 1) + (event.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length);
+      if (shown.length) setPicked(entryId(shown[(active + (event.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length]));
     } else if (event.key === 'Enter' && document.activeElement === input.current) {
       event.preventDefault();
       go(current, event.metaKey || event.ctrlKey);
@@ -1251,9 +1332,14 @@ export function AccountSearch({ entries, scopes, name }: { entries: SearchEntry[
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setActive(0);
+              setPicked(null);
             }}
           />
+          {semantic && (
+            <button className="search-magic" aria-pressed={magic} aria-label="Semantic search" title="Semantic search" data-busy={pending ? '' : undefined} onClick={toggleMagic}>
+              <Line name="sparkles" />
+            </button>
+          )}
           <button className="search-esc" aria-label="Close search" onClick={() => close()}>
             esc
           </button>
@@ -1267,7 +1353,7 @@ export function AccountSearch({ entries, scopes, name }: { entries: SearchEntry[
               onClick={() => {
                 if (count(key) === 0 && scope !== key) return;
                 setScope(key);
-                setActive(0);
+                setPicked(null);
                 input.current?.focus();
               }}
             >
@@ -1276,12 +1362,9 @@ export function AccountSearch({ entries, scopes, name }: { entries: SearchEntry[
             </button>
           ))}
         </div>
-        <div className="search-results" id="search-results" role="listbox" aria-label="Results">
-          {shown.length === 0 && (
-            <p className="search-empty">
-              Nothing in {name} matches “{query.trim()}”.
-            </p>
-          )}
+        <div className="search-results" id="search-results" role="listbox" aria-label="Results" aria-busy={pending || undefined}>
+          {/* Nothing holds the text typed. Until the semantic answer is in, that is not yet the result. */}
+          {shown.length === 0 && (pending ? <p className="search-empty">Searching…</p> : <p className="search-empty">Nothing in {name} matches “{query.trim()}”.</p>)}
           {groups.map((key) => {
             const rows = shown.filter((e) => e.scope === key);
             return (
@@ -1300,7 +1383,7 @@ export function AccountSearch({ entries, scopes, name }: { entries: SearchEntry[
                       className="search-row"
                       role="option"
                       aria-selected={on}
-                      onMouseMove={() => active !== index && setActive(index)}
+                      onMouseMove={() => !on && setPicked(entryId(entry))}
                       onClick={(event) => go(entry, event.metaKey || event.ctrlKey)}
                     >
                       {entry.photo ? (

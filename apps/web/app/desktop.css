@@ -705,6 +705,41 @@ blockquote.sheet-quote {
   background: var(--edge);
   color: var(--ink);
 }
+/* Semantic search. Pressed, the dialog also finds records that mean what was typed. It moves only while
+   an answer is on its way. */
+.search-magic {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-inline: -3px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+  flex: none;
+}
+.search-magic:hover {
+  background: var(--fill-1);
+  color: var(--ink);
+}
+.search-magic[aria-pressed='true'] {
+  color: var(--blue);
+}
+.search-magic[data-busy] .line {
+  animation: magic-pulse 1s ease-in-out infinite;
+}
+@keyframes magic-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .search-magic[data-busy] .line {
+    animation: none;
+  }
+}
 .search-scopes {
   display: flex;
   align-items: center;
@@ -1461,16 +1496,28 @@ blockquote.sheet-quote {
   .thead .c-date {
     font-weight: 500;
   }
+  /* The type and the source each keep to their own column, with clear space between them. A researched
+     account names a signal's type in its own words, so the column is wide enough for the usual ones and a
+     longer one is cut with an ellipsis inside the column. It never runs under the source. */
   .c-type,
   .table-card .c-type {
     display: flex;
-    width: 88px;
+    width: 120px;
+    min-width: 0;
+    margin-right: 12px;
   }
-  .c-src {
-    width: 192px;
+  .signal-row .c-type .pill {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    line-height: 20px;
+    text-overflow: ellipsis;
   }
+  .c-src,
   .table-card .c-src {
-    width: 184px;
+    width: 200px;
+    min-width: 0;
   }
   .signal-row .c-src .src {
     display: block;
@@ -1481,7 +1528,10 @@ blockquote.sheet-quote {
   /* The overview's rows end on the type. Intent has the width to name each signal's owner. */
   .signal-row.brief .c-type {
     justify-content: flex-end;
+    flex: 0 1 auto;
     width: auto;
+    max-width: 50%;
+    margin-right: 0;
   }
   .c-owner {
     display: flex;
@@ -1695,8 +1745,13 @@ blockquote.sheet-quote {
   .c-owner {
     display: none;
   }
-  .c-src {
-    width: 148px;
+  .c-type,
+  .table-card .c-type {
+    width: 104px;
+  }
+  .c-src,
+  .table-card .c-src {
+    width: 156px;
   }
 }
 @media (min-width: 721px) and (max-width: 899px) {
