@@ -1870,11 +1870,11 @@ export const extraRows = (k: string): [string, ReactNode][] =>
 //
 // An account can hold a second suggestion, for somebody else (outreaches in lib/model.ts). It is drawn
 // under the first in the same shape, headed “Also consider”: its own person, note, reason, signals and
-// draft. Its button is the plain one, so the recommended person's stays the one that leads.
-function draftAction(o: Suggestion, second: boolean): ReactNode {
+// draft. Its button is the same one as the recommended person's: the same action, for a different person.
+function draftAction(o: Suggestion): ReactNode {
   const { account, base, draftBasis, draftParts, evidence, hasDraft, people, sheetHref, signals } = model();
   const p = people[o.person];
-  const who = { person: o.person, name: p.name as string, title: p.title as string, portrait: <Portrait k={o.person} />, plain: second };
+  const who = { person: o.person, name: p.name as string, title: p.title as string, portrait: <Portrait k={o.person} /> };
   if (account.live) return <OutreachDraft {...who} href={base + '/outreach'} />;
   if (!hasDraft(o.person)) return null;
   const from: DraftOrigin = { signal: o.signals.find((key) => signals[key].person === o.person) };
@@ -1904,7 +1904,7 @@ export function Outreach({ selected }: { selected?: string }) {
 function Suggested({ o, second, selected }: { o: Suggestion; second: boolean; selected?: string }) {
   const { people, sheetHref, signals } = model();
   const on = selected === o.person;
-  const action = draftAction(o, second);
+  const action = draftAction(o);
   return (
     <>
       {second && <h3 className="group">Also consider</h3>}
