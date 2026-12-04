@@ -13,6 +13,27 @@ Each Slack thread retains its account context. Other threads on the same account
 
 An ordinary research request covers the full research job. Outreach starts when the rep asks for it. The agent should then be able to draft email and LinkedIn messages using the current research, and use feedback on those messages. A rep who explicitly requests the full outreach workflow should be able to start with just a company. Actual delivery permissions remain open.
 
+## The account in Slack
+
+What is built of the experience above, in `apps/agent` (`agent/channels/slack.ts` and `lib/slack-*.ts`).
+
+A rep mentions the app with one company domain. The app posts one card in the thread under that message, and the thread is that account's from then on. For a domain nobody has researched the card offers to research it. For a saved account it shows what the record holds to act on. Research on the card, or Refresh on a saved account, is the confirmation. The card is then rewritten in place as the record fills, and it links to the account page at `/accounts/<domain>` from the moment a record exists.
+
+The card is slim. It has a header with the company's name, the strongest finding with one link to its source, the one person to start with and what to raise with them, and the buttons: Open account, and Refresh once the run has closed. While a run is open a progress block lists the run's parts, and the first finding appears as soon as it is saved, before a contact is recorded. Until the record names someone, one line of the buying group stands where the contact will be. There are no grey lines of metadata: the company's facts, the rest of the buying group, the other findings, the tools, the counts and the run's times stay on the account page.
+
+| Rule | How it is held |
+| --- | --- |
+| Slack starts the run the page starts | Both call `startResearch` (`lib/research-start.ts`): the same readiness check, daily limit and admission under the account's lock, and the same request. Slack hands the request to the research channel, which sends it to the account's own session address under the run's id. A refresh from the page afterwards continues that session. |
+| One card, one message | A thread's record (`slack-threads/<channel>-<thread>` beside the accounts) holds the card's message. A message Slack delivers twice, a second mention and two mentions at once post one card. Every later state is an update to that message. |
+| The card is the record, and only what a rep acts on | `lib/slack-report.ts` draws it from the saved account and nothing else, in the record's own words: one finding, one contact, and the way to the page. A part the record does not hold is left out. A run that failed, was stopped or found nothing says so in the body. Contact details are never drawn. There is no sample content: a domain with no record shows that it has none, and the agent has no tool that returns a sample. |
+| Following costs nothing and starts nothing | A durable follower (`lib/slack-follow.ts`) reads the record every few seconds and updates the message only when what it would show has changed. It asks no provider and never touches the run. It ends when the run has closed, when a newer follower holds the card, when the card is gone, or after an hour. |
+| A failed update is tried again | A rate limit or a dropped connection is one failed look, and the next look sends the card. The review workspace accepts the progress block (checked on 9 December 2026). A workspace that refuses it gets the card with progress as text, which stays that way for the thread. |
+| A thread question is answered from the record | A later mention in the thread goes to the account agent with the account named. It reads the record with `review_account` and can draft through `outreach`. It starts no research: that is the card's button. |
+
+Naming the account and confirming it run no model, so the card appears at once and a server with no model can still research from Slack. A question in a thread needs a model.
+
+Not built yet: resolving a company name to a domain with a confirmation, answering thread replies that do not mention the app, Slack updates when contact fields resolve (by design they stay on the page), draft and feedback controls on the card, and showing what changed on a return visit.
+
 ## Logos, profile photos and sources
 
 The account header uses Context.dev Logo Link with the confirmed account domain. The image URL is `https://logos.context.dev/?publicClientId={publicClientId}&domain={domain}&type=icon&theme=light`. Logo Link supplies a monogram when it has no logo. [Logo Link](https://docs.context.dev/brand/logo-link)

@@ -549,8 +549,20 @@ test('drafting is its own specialist, asked for by name, and no part of research
 
   // A research request says nothing of drafts unless the caller asked for both, and a request for drafts
   // is never read as a request to research.
+  // The web route hands the request's own word on, and only the literal `true` is an ask for drafts.
   const research = text('channels', 'research.ts');
-  assert.match(research, /body\?\.outreach === true && choice\.mode === 'agent'/);
+  assert.match(research, /startResearch\(domain, .+, \{ outreach: body\?\.outreach === true \}\);/);
+  // Where every run is started, the drafts sentence joins the request only for that ask and only with a
+  // model to draft with. With no options there is no ask.
+  const start = readFileSync(join(libDir, 'research-start.ts'), 'utf8');
+  assert.match(start, /startResearch\(domain: string, deliver: ResearchDelivery, options: \{ outreach\?: boolean \} = \{\}\)/);
+  assert.match(start, /const drafts = options\.outreach === true && choice\.mode === 'agent';/);
+  assert.match(start, /requestFor\(domain, run\.kind\) \+ \(drafts \? DRAFTS_AFTER_RESEARCH : ''\)/);
+  // Nothing else adds that sentence, and the Slack card starts research with no options at all.
+  assert.deepEqual(naming(/\bDRAFTS_AFTER_RESEARCH\b/), ['lib/outreach-tools.ts', 'lib/research-start.ts']);
+  assert.deepEqual(naming(/\bstartResearch\(/), ['agent/channels/research.ts', 'lib/research-start.ts', 'lib/slack-account.ts']);
+  assert.match(readFileSync(join(libDir, 'slack-account.ts'), 'utf8'), /await startResearch\(domain, deliver\);/);
+  assert.doesNotMatch(readFileSync(join(libDir, 'slack-account.ts'), 'utf8') + text('channels', 'slack.ts'), /outreach\s*:|DRAFTS_AFTER_RESEARCH/);
   assert.equal(requestedDomain('Research the account at domain example.com. This is the first pass for this account.' + DRAFTS_AFTER_RESEARCH), 'example.com');
   for (const ask of [{}, { person: 'ada-lovelace', note: 'Keep it short.' }, { feedback: 'Shorter.' }]) assert.equal(requestedDomain(outreachRequest('example.com', ask)), undefined);
   assert.match(outreachRequest('example.com', { person: 'ada-lovelace' }), /^The rep asks for outreach drafts for the account example\.com, to the person with key ada-lovelace: .* Do not research\./);

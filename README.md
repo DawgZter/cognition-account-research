@@ -4,7 +4,7 @@ An account research agent for Cognition sales reps, and the account pages it fil
 
 | Directory | Contents |
 | --- | --- |
-| [apps/agent](apps/agent) | The research agent on Vercel Eve: an account agent that chooses its own lookups, with specialists for the buying group, public signals, outreach drafts and Cognition knowledge. Its [README](apps/agent/README.md) covers routes, specialists, settings and the legacy Slack demo. |
+| [apps/agent](apps/agent) | The research agent on Vercel Eve: an account agent that chooses its own lookups, with specialists for the buying group, public signals, outreach drafts and Cognition knowledge. Its [README](apps/agent/README.md) covers routes, specialists, settings and account research in Slack. |
 | [apps/web](apps/web) | Next.js account pages. They start research through the agent and read the account store it writes. |
 | [Product spec](docs/account-research.md) | Account resolution, progressive enrichment, research, and provider integrations. |
 | [Competitive landscape](docs/competitive-landscape.md) | Sourced product capabilities, deployment examples and questions for assessing a particular buying opportunity. |

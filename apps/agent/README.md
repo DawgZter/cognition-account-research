@@ -25,9 +25,9 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | `POST /eve/v1/research` | `{"domain": "example.com"}` starts or refreshes research. 202 when a run starts, 200 when it joins one already open. `"outreach": true` asks for drafts after the research. |
 | `GET /eve/v1/outreach?domain=…` | The drafts and feedback saved for an account. |
 | `POST /eve/v1/outreach` | `{"domain", "person"?, "note"?, "feedback"?}` drafts for an account that is already researched. Needs a model. Starts no research run. |
-| `POST /eve/v1/slack` | The legacy Slack demo, below. |
+| `POST /eve/v1/slack` | Slack's events and button clicks, signed by Slack. See [Slack](#slack). |
 
-A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The pages call the research route only. They neither request nor show drafts.
+A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The pages call the research route only. They neither request nor show drafts. Slack reaches the agent on its own route, which takes only requests that carry Slack's signature.
 
 With `npm run dev` running at the repository root:
 
@@ -63,6 +63,9 @@ Names only. `GET /eve/v1/research` reports which are in effect.
 | `THE_ORG_API_KEY`, `XAI_API_KEY`, `GITHUB_TOKEN`, `PROSE_API_KEY` | Optional: reporting lines, X search, a higher GitHub request limit, and a wording polish for drafts. Research runs without them. |
 | `RESEARCH_MAX_RUNS_PER_DAY` | Runs this server starts in 24 hours across all accounts. Default 25, and 0 turns research off. |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Lets the pages reach the agent on a deployment behind Deployment Protection. |
+| `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | The Slack app. The secret verifies what Slack sends. The token posts the account card and, outside a request, keeps it current. |
+| `SLACK_ALLOWED_CHANNELS` | The Slack conversations the app answers in: conversation ids (`C…`, `G…`, `D…`), never channel names, separated by commas or spaces. `*` is every conversation. Unset, a local server answers everywhere and a deployed server answers nowhere. |
+| `ACCOUNT_PAGE_ORIGIN` | Where the account pages are served, for the link on every Slack card. Default `https://cognition-gtm-review.vercel.app`. |
 
 ## Scripts
 
@@ -76,25 +79,50 @@ Run these in `apps/agent`.
 | `npm run org-tree` | Adds a reporting tree to one saved account. See the [product spec](../../docs/account-research.md#reporting-lines). |
 | `npm run seed:hosted` | Copies local accounts to the hosted store. It only reports what it would copy unless given `--write`. |
 
-## Legacy Slack demo
+## Slack
 
-The Slack channel is the earlier UX rehearsal, kept apart from account research. It answers “Research Arcwell” and “Research Meridian” with fictional packets from `lib/cards.mjs` through the `research_sample` tool: a progress card, a brief, and private evidence and draft views. Every excerpt, person and draft in it is a fixture.
+A rep mentions the app with a company domain. The thread under that message becomes the account's, and one card in it shows the account from then on. The [product spec](../../docs/account-research.md#the-account-in-slack) has the rules. In short:
 
-It opens no research run, and its cards and buttons render only those fixtures. A Slack thread does not fill an account page.
+1. **Name the account.** `@app ramp.com` posts the card in the thread. For a domain nobody has researched it offers to research it. For a saved account it shows what the record holds to act on. No model runs and nothing is looked up.
+2. **Confirm.** Research, or Refresh on a saved account, starts the run the account page's own button starts: `startResearch` in `lib/research-start.ts` admits it for both, and the request goes to the account's own session through the research channel. A second click joins the run at work.
+3. **Watch one message.** The card is rewritten in place from the saved record. While the run is open it shows the run's parts as a progress block, and the first finding appears as soon as it is saved. It links to `/accounts/<domain>` throughout. A durable follower does this (`lib/slack-follow.ts`), so it outlives the request that started it, and it stops when the run has closed.
+4. **Ask in the thread.** A later mention in the thread goes to the account agent with the account named. It answers from the saved record (`review_account`) and can draft through `outreach`. It cannot start research: that is the card's button.
 
-```zsh
-npm run preview    # writes slack-preview.html, a browser rehearsal of the same cards
-```
+The card is drawn from the account record and from nothing else (`lib/slack-report.ts`), and it holds only what a rep acts on:
+
+| Part | What it shows |
+| --- | --- |
+| Header | The company's name, or the domain until the company is resolved. |
+| Progress | Only while a run is open: company, buying group, public signals and first contact, each read from the record. |
+| Signal | The strongest finding: its title, its summary, and one link to its first source with the publisher and the source's date. |
+| Contact | The one person to start with, their title, what to raise with them, and the reason to write now while it stands. Before the record names anyone, one line of the buying group stands in its place. |
+| Buttons | Open account, and Refresh once the run has closed. Slack asks before a refresh is sent, and says when the account was last researched. A company that was never identified gets Research again instead, with no second question. |
+
+It carries no grey context lines. The company's facts, the rest of the buying group, the other findings, the tools, the counts and the run's times stay on the account page, and so does every contact detail. A run that failed, was stopped or found nothing says so in the card's body. A domain with no record shows that it has none.
 
 | File | Responsibility |
 | --- | --- |
-| `agent/channels/slack.ts` | Thread routing, suggested prompts, progress rendering, button responses |
-| `agent/tools/research_sample.ts` | Sample stages and tool activity labels |
-| `lib/cards.mjs` | Sample packets, draft variants and Block Kit layouts |
-| `lib/fixture-model.mjs` | Deterministic replies when no model is configured |
-| `preview/` | The standalone browser rehearsal |
-| `test/slack.test.mjs` | Card navigation, and signed events against a mock Slack API on loopback |
+| `agent/channels/slack.ts` | Which messages open a card, which go to the agent, and what a click does |
+| `lib/slack-account.ts` | The thread's record, and the three operations on a card: open, confirm, sync |
+| `lib/slack-report.ts` | The card's Block Kit, from an account record |
+| `lib/slack-follow.ts`, `lib/slack-follow-start.ts` | The durable follower and the one place it is started |
+| `lib/slack-api.ts` | Slack's Web API with the bot token, for the follower |
+| `lib/research-start.ts` | Admission, the daily limit and the request, shared with the research route |
+| `test/slack-account.test.mjs` | The card and its operations against a recorded Slack, with retries, refusals and a deleted card |
+| `test/slack.test.mjs` | Signed events and clicks through `eve dev` against a stand-in Slack API on loopback |
 
-The loopback test verifies payloads and routing only. A workspace test needs a dedicated Slack app in a test workspace, its signing secret and bot token on the Eve host, and a reachable HTTPS endpoint. Use `/eve/v1/slack` for both Event Subscriptions and Interactivity, enable Agents & AI Apps, subscribe to `assistant_thread_started`, `message.im` and `app_mention`, and include `assistant:write`.
+The Slack app needs the bot scopes `app_mentions:read` and `chat:write`, the `app_mention` event, and `/eve/v1/slack` as the Request URL for both Event Subscriptions and Interactivity. Direct messages work the same way and need `message.im` and `im:history`. The app must be a member of the channel it is mentioned in.
 
-[Eve Slack setup](https://github.com/vercel/eve/blob/main/docs/channels/slack/index.mdx) · [Eve rendering reference](https://github.com/vercel/eve/blob/main/docs/channels/slack/reference.mdx) · [Slack assistant features](https://docs.slack.dev/tools/bolt-js/concepts/adding-agent-features/) · [Chat SDK structured streaming](https://github.com/vercel/chat/blob/main/apps/docs/content/docs/streaming.mdx)
+`SLACK_ALLOWED_CHANNELS` decides where the app answers at all. A mention, a direct message, an edit and a click are all held to it, and outside the conversations it names the app does nothing and says nothing. Production is closed while it is unset: a click starts paid research, so a deployed server takes one only where it has been told to. The private pilot sets it to `C0B7C6ZP19A`, the one channel the pilot runs in. A direct message is answered only when its own `D…` conversation id is on the list.
+
+The token and secret are the two settings above: the app is installed in one workspace, and an install through Vercel Connect would change how `lib/slack-api.ts` finds its token.
+
+The loopback test verifies payloads and routing: a signed mention, the confirmation, and that the run it starts is in the session the account page's research uses. It cannot show how Slack draws the card. On 9 December 2026 the review workspace accepted the progress block, and the card was checked there against a saved account. A workspace that refuses that block gets the card once more with progress as text, which then stays that way for the thread.
+
+Not built yet: starting from a company name instead of a domain, answering a thread reply that does not mention the app, and draft buttons on the card. Until a model is configured (`RESEARCH_MODEL`), a question in a thread is answered with a pointer to the account page.
+
+### The earlier rehearsal
+
+`lib/cards.mjs`, `lib/fixture-model.mjs` and `preview/` are what is left of the first Slack rehearsal, with its fictional Arcwell and Meridian packets. Its `research_sample` tool has been removed, so the agent has no tool that returns a sample, and the Slack channel reads none of what remains. `npm run preview` still writes the offline browser rehearsal, and the model stand-in in `lib/model.ts` still falls back to `lib/fixture-model.mjs` for a message that is not a research request. With the tool gone that fallback can only reply in text.
+
+[Eve Slack setup](https://github.com/vercel/eve/blob/main/docs/channels/slack/index.mdx) · [Eve Slack reference](https://github.com/vercel/eve/blob/main/docs/channels/slack/reference.mdx)

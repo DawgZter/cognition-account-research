@@ -1,59 +1,170 @@
-import { defaultSlackAuth, defineSlackRenderer, slackChannel } from 'eve/channels/slack';
-import { call } from 'eve/events';
-import { accounts, brief, detail, progress, steps } from '../../lib/cards.mjs';
+// Account research in Slack. A rep mentions the app with a company domain, and the thread under that
+// message becomes the account's:
+//
+//   1. The app posts one card for the account in the thread. For an account nobody has researched it is
+//      the offer to research it. For a saved one it is the record as it stands, with the account page.
+//   2. The rep presses Research or Refresh. That starts the run the account page's own button starts:
+//      the same admission and daily limit (lib/research-start.ts), the same request, the same account
+//      session (handed to agent/channels/research.ts), filling the same saved record.
+//   3. The card is rewritten in place as the record fills: the company, each person as they are
+//      published, the first finding as soon as it is saved, then the recommended first contact. A durable
+//      follower does that from the record (lib/slack-follow.ts), so it outlives this request.
+//   4. A later mention in the thread is a question about that account. It goes to the agent with the
+//      account named, and the agent answers from the saved record.
+//
+// Steps 1 to 3 run no model: the card is drawn from the record by lib/slack-report.ts and by nothing
+// else. Nothing here looks anything up, and nothing here is a sample: a domain with no record shows that
+// it has none.
+//
+// All of it happens only in the conversations SLACK_ALLOWED_CHANNELS names (lib/slack-account.ts). A
+// mention, a direct message and a click each pass the same check before anything else is read, and one
+// that fails it gets no card, no turn and no reply.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { RouteHandlerArgs } from 'eve/channels';
+import { defaultSlackAuth, slackChannel, type SlackChannelState, type SlackHandle, type SlackInboundMessageContext, type SlackMentionResult, type SlackMessage, type SlackThread } from 'eve/channels/slack';
+import { normalizeDomain } from '../../lib/domain.ts';
+import { modelChoice } from '../../lib/model.ts';
+import { researchKey } from '../../lib/research-start.ts';
+import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, threadAccount, type SlackCall } from '../../lib/slack-account.ts';
+import { mockPort, slackApiBase } from '../../lib/slack-api.ts';
+import { startFollower } from '../../lib/slack-follow-start.ts';
+import { ACTION, accountUrl } from '../../lib/slack-report.ts';
+import research from './research.ts';
 
-const renderer = defineSlackRenderer({
-  taskCard(view, next) {
-    const row = view.calls.find(item => item.name.split('__').at(-1) === 'research_sample');
-    const key = (row?.input as { account?: string })?.account;
-    if (!row || !key || !Object.hasOwn(accounts, key)) return next(view);
-    const index = row.state === 'completed' ? steps.length : Math.max(0, steps.indexOf(row.label));
-    return progress(key, index, ['cancelled', 'failed'].includes(row.state), 'research_' + row.callId);
-  },
-  events: {
-    async 'call.settled'(event, ctx, next) {
-      await next();
-      const row = call(ctx.view, event.data.callId);
-      if (row?.name.split('__').at(-1) !== 'research_sample' || row.state !== 'completed') return;
-      const key = (row.input as { account: string }).account;
-      if (!Object.hasOwn(accounts, key)) return;
-      const state = ctx.channel.state as { lastBriefCall?: string };
-      if (state.lastBriefCall === row.callId) return;
-      await ctx.channel.thread.post(brief(key));
-      state.lastBriefCall = row.callId;
+// What the request that carries a click can do that the click's own context cannot: hand a message to
+// another channel. Eve gives it to the route handler, so the handler runs inside this store and the
+// hooks below read it (see the wrapped routes at the end of the file).
+const handoffs = new AsyncLocalStorage<Pick<RouteHandlerArgs<SlackChannelState>, 'to'>>();
+
+const said = (error: unknown) => String((error as Error)?.message ?? error).slice(0, 300);
+// Whether the app answers in a conversation. Every way in asks this first: a mention, a direct message,
+// an edit and a click. Where the answer is no, the app says nothing, since a reply there would itself be
+// the app at work outside its bounds. The log says which conversation was left alone.
+const answersIn = (channelId: string, what: string) => {
+  if (channelAllowed(channelId)) return true;
+  console.warn(`A Slack ${what} in ${channelId} was ignored: SLACK_ALLOWED_CHANNELS does not name that conversation.`);
+  return false;
+};
+// Slack as the request's own signed client, in the one shape the card operations take.
+const client = (ctx: { slack: Pick<SlackHandle, 'request'> }): SlackCall => (operation, body) => ctx.slack.request(operation, body);
+// Said to one person, where only they see it. A note that cannot be delivered is logged and nothing more.
+type Speaker = { thread: Pick<SlackThread, 'post' | 'postEphemeral'> };
+const tell = async (ctx: Speaker, userId: string | undefined, text: string) => {
+  try {
+    await (userId ? ctx.thread.postEphemeral(userId, { text }) : ctx.thread.post({ text }));
+  } catch (error) {
+    console.error('Slack note not delivered: ' + said(error));
+  }
+};
+
+// What the agent is told about a message in an account's thread. It is this file's own text and holds
+// nothing a person wrote: the domain is one the thread's card was posted for.
+const inThread = (domain: string) =>
+  [
+    `This Slack thread is about one account: the company at domain ${domain}. Its account page is ${accountUrl(domain)}, and a card in this thread already shows the saved record.`,
+    `Call review_account for ${domain} before you say anything about the account, and answer only from what it returns. If the record holds nothing on what was asked, say that.`,
+    'This message opens no research run, so the research tools will refuse. If the rep asks for research or a refresh, tell them to press “Refresh” on the card.',
+    `If the rep asks for an email, a LinkedIn note or drafts, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe.`,
+    'Another company needs its own thread: the rep mentions you with that domain in the channel.',
+    'Answer in a few short sentences of plain text, with no headings and no tables.',
+  ].join(' ');
+
+// Starts the durable follower for a card. If it cannot start, the card stays as it is, and the person
+// who asked is told where the account can be watched instead.
+async function follow(ctx: Speaker, key: string, follower: string, domain: string, userId?: string) {
+  try {
+    await startFollower(key, follower);
+  } catch (error) {
+    console.error(`The Slack card for ${domain} is not being followed: ${said(error)}`);
+    await tell(ctx, userId, `This card will not update by itself. The account page shows the research as it arrives: ${accountUrl(domain)}`);
+  }
+}
+
+// A mention or a direct message. Either it names an account for a thread that has none, or it is a
+// question in a thread that has one.
+async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<SlackMentionResult> {
+  if (!answersIn(message.channelId, ctx.edit ? 'message edit' : 'message')) return null;
+  const auth = defaultSlackAuth(message, ctx);
+  const userId = message.author?.userId;
+  const account = await threadAccount(message.channelId, message.threadTs);
+  if (account) {
+    // The message that opened the card, delivered again or edited, is not a question about the account.
+    if (account.mentionTs === message.ts) return null;
+    // The scripted pass has no model, so there is nothing to answer a question with.
+    if (modelChoice().mode === 'scripted') {
+      if (!ctx.edit) await tell(ctx, userId, `This server runs research without a model, so it cannot answer questions in a thread. The account page has what was found: ${accountUrl(account.domain)}`);
+      return null;
     }
+    return { auth, guidance: inThread(account.domain), title: 'Account thread · ' + account.domain };
   }
+  // An edit reaches a thread that already has a session. It never posts a second card.
+  if (ctx.edit) return null;
+  const domains = domainsIn(message.text);
+  if (domains.length !== 1) {
+    await tell(ctx, userId, domains.length ? `One account to a thread. Mention me with one of: ${domains.slice(0, 5).map((domain) => '`' + domain + '`').join(', ')}.` : 'Mention me with a company domain to open its account, such as `vercel.com`.');
+    return null;
+  }
+  const [domain] = domains;
+  try {
+    const opened = await openAccount(client(ctx), { channelId: message.channelId, threadTs: message.threadTs, teamId: message.teamId, mentionTs: message.ts, userId }, domain);
+    if (opened.posted && opened.follow) await follow(ctx, opened.thread.key, opened.follow, domain, userId);
+  } catch (error) {
+    console.error(said(error));
+    await tell(ctx, userId, `The account card for \`${domain}\` could not be posted here. Its page: ${accountUrl(domain)}`);
+  }
+  // The card is the answer. No model turn runs for a message that names an account.
+  return null;
+}
+
+const slack = slackChannel({
+  // The transport override is only used by the loopback integration test.
+  ...(mockPort() ? { api: { apiBaseUrl: slackApiBase() } } : {}),
+  // Eve sets the thread status for a mention or a direct message while the hook decides.
+  // Outside the configured conversations the status is skipped too.
+  renderers: [{ received: (message, _channel, next) => (channelAllowed(message.channelId) ? next() : undefined) }],
+  onAppMention: inbound,
+  onDirectMessage: inbound,
+  async onInteraction(action, ctx) {
+    // "Open account" is a link. Slack still reports the click, and there is nothing to do with it.
+    if (action.actionId !== ACTION.research && action.actionId !== ACTION.dismiss) return;
+    if (!answersIn(ctx.slack.channelId, 'click')) return;
+    const named = normalizeDomain(action.value);
+    if (!named.ok || named.domain !== action.value || !action.messageTs) return;
+    const domain = named.domain;
+    const place = { channelId: ctx.slack.channelId, threadTs: ctx.slack.threadTs || action.messageTs, teamId: ctx.slack.teamId, messageTs: action.messageTs, userId: action.user.id };
+    if (action.actionId === ACTION.dismiss) return void (await dismissOffer(client(ctx), place, domain));
+
+    // Slack's own id for the click, as Eve reads it from the signed payload. It is the same on every
+    // delivery of one click and new for the next, so it is what tells a click delivered again from a
+    // rep pressing Refresh. A click without one could start a second paid run, so it starts none.
+    const clickId = action.triggerId;
+    if (!clickId) {
+      console.error(`A click on Research for ${domain} arrived without Slack's trigger id, so it could not be told from a repeat and was not acted on.`);
+      await tell(ctx, action.user.id, `Research could not be started from this click. Start it from the account page: ${accountUrl(domain)}`);
+      return;
+    }
+    const handoff = handoffs.getStore();
+    if (!handoff) {
+      console.error(`Research for ${domain} was confirmed in Slack outside a request, so it could not be handed to the account session.`);
+      await tell(ctx, action.user.id, `Research could not be started from Slack on this server. Start it from the account page: ${accountUrl(domain)}`);
+      return;
+    }
+    // Two identities, one for each thing that must happen once. The click's id lets the card take a click
+    // once, so a click delivered again admits no second run. The run's id is the message's identity, as
+    // on the research route, so one admitted run is one message to the account session.
+    const confirmed = await confirmResearch(client(ctx), { ...place, action: clickId }, domain, (message, run) => handoff.to(research, { domain, runId: run.id }).send(message, { auth: null, idempotencyKey: researchKey(run) }));
+    if (confirmed.ok) return void (await follow(ctx, confirmed.thread.key, confirmed.follow, domain, action.user.id));
+    // A repeat is answered by what the first delivery did. A refusal is on the card. Only a click on a
+    // message that is no longer the thread's card leaves the rep with nothing to read, so they are told.
+    if (confirmed.reason === 'stale') await tell(ctx, action.user.id, `Nothing was started. That card is no longer the one this thread keeps for \`${domain}\`. Use the thread’s current card, or mention me with the domain in the channel to open a new one.`);
+  },
 });
 
-export default slackChannel({
-  // The transport override is only used by the loopback integration test.
-  ...(process.env.LAB_MOCK_PORT && !process.env.VERCEL
-    ? { api: { apiBaseUrl: 'http://127.0.0.1:' + Number(process.env.LAB_MOCK_PORT) + '/api/' } }
-    : {}),
-  renderers: [renderer],
-  onDirectMessage(ctx, message) {
-    return { auth: defaultSlackAuth(message, ctx) };
-  },
-  onAppMention(ctx, message) {
-    return { auth: defaultSlackAuth(message, ctx) };
-  },
-  async onEvent(ctx, event) {
-    if (event.type !== 'assistant_thread_started') return;
-    const thread = event.assistant_thread as { channel_id?: string; thread_ts?: string } | undefined;
-    if (!thread?.channel_id || !thread.thread_ts) return;
-    const result = await ctx.slack.request('assistant.threads.setSuggestedPrompts', {
-      channel_id: thread.channel_id, thread_ts: thread.thread_ts,
-      title: 'Try a sample account',
-      prompts: [
-        { title: 'Research Arcwell', message: 'Research Arcwell' },
-        { title: 'Explore limited evidence', message: 'Research Meridian' }
-      ]
-    });
-    if (!result.ok) throw new Error('Slack could not display the sample prompts: ' + result.error);
-  },
-  async onInteraction(action, ctx) {
-    if (!action.actionId.startsWith('lab_') || !action.value) return;
-    const response = detail(action.value, action.actionId.slice(4));
-    if (response) await ctx.thread.postEphemeral(action.user.id, response);
-  }
-});
+// Every Slack request runs inside the store above, so a hook reached from it can hand off to the
+// research channel. The copy keeps the channel's adapter, events and app manifest.
+const channel: typeof slack = {
+  ...slack,
+  routes: slack.routes.map((route) => (route.transport === 'websocket' ? route : { ...route, handler: (incoming: Request, args: RouteHandlerArgs<SlackChannelState>) => handoffs.run({ to: args.to }, () => route.handler(incoming, args)) })),
+};
+
+export default channel;

@@ -9,19 +9,19 @@
 import { defineChannel, GET, POST } from 'eve/channels';
 import { localDev, routeAuth, vercelOidc } from 'eve/channels/auth';
 import { failure, reply } from 'eve/events';
-import { deeplineStatus, deployed, playStatus } from '../../lib/deepline.ts';
+import { deeplineStatus, playStatus } from '../../lib/deepline.ts';
 import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
-import { DRAFTS_AFTER_RESEARCH } from '../../lib/outreach-tools.ts';
 import { peopleLimit } from '../../lib/people.ts';
-import { admitRun, contactAllowance, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
+import { contactAllowance, orgChartSource, photoPassMode, settleRun } from '../../lib/research.ts';
+// Admission, the daily limit and the wording of the request live in lib/research-start.ts, because the
+// Slack channel starts runs too and must start them the same way.
+import { dailyRuns, notReady, researchKey, startResearch } from '../../lib/research-start.ts';
 import { githubAllowance, githubStatus, sourceAllowance } from '../../lib/signals.ts';
-import { newRun, storeKind, updateAccount } from '../../lib/store.ts';
+import { storeKind } from '../../lib/store.ts';
 import { theOrgStatus } from '../../lib/theorg.ts';
 import { orgChartLimit } from '../../lib/zoominfo.ts';
 
-// An open run that has written nothing for this long is treated as stopped, so a refresh can replace it.
-const STALE_MS = 15 * 60_000;
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 // The account a session is for, read from its address: the domain, or the domain and the deployment.
 const accountOf = (ctx: { channel: { continuation?: { token: string } } }) => domainOfAddress(ctx.channel.continuation?.token);
@@ -29,12 +29,6 @@ const accountOf = (ctx: { channel: { continuation?: { token: string } } }) => do
 type SessionState = { runId: string };
 const runOf = (ctx: { channel: { state?: Partial<SessionState> }; session: { id: string } }) => ({ runId: ctx.channel.state?.runId || undefined, sessionId: ctx.session.id });
 const number = (name: string) => (process.env[name] === undefined || process.env[name] === '' ? null : Number(process.env[name]));
-// Runs this server will start in a day, across every account. It bounds what a mistake or a leaked way in
-// can spend. 0 turns starting research off.
-const dailyRuns = () => {
-  const value = number('RESEARCH_MAX_RUNS_PER_DAY');
-  return value !== null && Number.isInteger(value) && value >= 0 ? value : 25;
-};
 const authenticate = (request: Request) => routeAuth(request, [vercelOidc(), localDev()]);
 
 // The agent's closing reply, kept with the run as its summary.
@@ -45,25 +39,10 @@ const replyOf = (view: Parameters<typeof reply>[0], turnId: string) =>
     .trim()
     .slice(0, 2000) || undefined;
 
-// What this server needs before it can research anything, in words an operator can act on. Empty when ready.
-function notReady() {
-  const problems: string[] = [];
-  const deepline = deeplineStatus();
-  if (!deepline.ready) problems.push('Deepline: ' + deepline.via + '.');
-  if (storeKind() === 'blob' && !process.env.BLOB_READ_WRITE_TOKEN) problems.push('Account store: BLOB_READ_WRITE_TOKEN is not set. Connect a private Vercel Blob store to the project.');
-  if (deployed() && modelChoice().mode === 'scripted') problems.push('Model: RESEARCH_MODEL is “scripted”. A deployed server needs a model, such as openai/gpt-6.2-sol through AI Gateway.');
-  return problems;
-}
-// What the agent is asked to do. The channel starts a turn and records how it ends, and that is all it
-// does: every lookup in a run is one the agent asked for through a tool. So the message for a refresh
-// says what a refresh is for and leaves the choosing to the agent, which reads where the account stands
-// (review_account) before it spends anything. Nothing here retries a lookup on the agent's behalf.
-const requestFor = (domain: string, kind: 'first' | 'refresh') =>
-  kind === 'refresh'
-    ? `Refresh the account at domain ${domain}. Keep what the account page already has. Start by reading where the account stands, which lists what an earlier run left unfinished: contact fields nobody looked up or that missed, a reporting tree not read, org chart rows still waiting for a photo. Then recheck the company, look for people who are still missing, have the public signals read again, and choose which of the unfinished lookups are worth making now. Nothing is retried unless you ask for it.`
-    : `Research the account at domain ${domain}. This is the first pass for this account.`;
+// What another channel names to reach an account's session: the account, and the run its message starts.
+type AccountTarget = { domain: string; runId: string };
 
-export default defineChannel<SessionState, { state: SessionState }>({
+export default defineChannel<SessionState, { state: SessionState }, AccountTarget>({
   state: { runId: '' },
   // Hands the session's saved state to the hook below and to the event handlers.
   context: (state) => ({ state }),
@@ -72,6 +51,16 @@ export default defineChannel<SessionState, { state: SessionState }>({
   deliver(payload, channel) {
     const runId = payload.state?.runId;
     if (typeof runId === 'string' && runId) channel.state.runId = runId;
+  },
+  // The Slack channel's way in. A rep who confirms an account in Slack starts the run this route would
+  // start, in the session the route would use: the address is the account on this release, and the
+  // message carries its run's id as the route's own send does. It reaches this hook only from the
+  // server's own code (`to(research, target)`), after lib/research-start.ts admitted the run. No request
+  // from outside arrives here.
+  async receive({ message, target, ...send }, { from }) {
+    const account = normalizeDomain(target.domain);
+    if (!account.ok || account.domain !== target.domain || !target.runId) throw new Error('A research message needs the account’s normalized domain and the id of its run.');
+    return from(sessionAddress(account.domain)).send(message, { ...send, state: { runId: target.runId } });
   },
   routes: [
     // Tells the web app which kind of research this server will run. Names and numbers only, never a credential.
@@ -119,36 +108,14 @@ export default defineChannel<SessionState, { state: SessionState }>({
       const result = normalizeDomain(body?.domain);
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
       const domain = result.domain;
-      // Nothing is admitted, and no record is made, on a server that cannot finish the work.
-      const problems = notReady();
-      if (problems.length) return json({ ok: false, domain, error: 'This server is not set up to research yet. ' + problems.join(' ') }, 503);
-      const allowed = dailyRuns();
-      const recent = await runsStartedSince(Date.now() - 24 * 60 * 60_000);
-      if (recent >= allowed)
-        return json({ ok: false, domain, error: `This server starts at most ${allowed} research runs in 24 hours and has started ${recent}. Try again later, or raise RESEARCH_MAX_RUNS_PER_DAY.` }, 429);
-
-      // Admission happens under the account's lock, so two requests at once start one run between them.
-      const choice = modelChoice();
-      const { admitted, run } = await admitRun(domain, (kind) => newRun(kind, choice.mode, choice.label), STALE_MS);
-      if (!admitted) return json({ ok: true, domain, started: false, sessionId: run.sessionId });
-      // Drafts are no part of research. They follow it only when this request says the rep asked for both,
-      // which the account page never does. The scripted pass has no model to draft with.
-      const drafts = body?.outreach === true && choice.mode === 'agent';
-      const message = requestFor(domain, run.kind) + (drafts ? DRAFTS_AFTER_RESEARCH : '');
-      try {
-        // The run's id makes a retried request the same message, never a second turn.
-        // The address is the account on this release, so the run happens on the code and settings that admitted it.
-        const delivery = await from(sessionAddress(domain)).send(message, { auth: null, idempotencyKey: 'research:' + run.id, state: { runId: run.id } });
-        await updateAccount(domain, (account) => {
-          if (account.run.id !== run.id) return false;
-          account.run.sessionId = delivery.sessionId;
-        });
-        return json({ ok: true, domain, started: true, sessionId: delivery.sessionId, mode: choice.mode, model: choice.label, ...(body?.outreach === true ? { outreach: drafts } : {}) }, 202);
-      } catch (error) {
-        const detail = 'The agent session could not start: ' + String((error as Error)?.message ?? error).slice(0, 300);
-        await settleRun(domain, 'failed', { error: detail, runId: run.id });
-        return json({ ok: false, domain, error: detail }, 502);
-      }
+      // Readiness, the daily limit and admission under the account's lock are startResearch's. Drafts
+      // follow research only when this request says the rep asked for both, which the account page never does.
+      // The run's id makes a retried request the same message, never a second turn.
+      // The address is the account on this release, so the run happens on the code and settings that admitted it.
+      const started = await startResearch(domain, (message, run) => from(sessionAddress(domain)).send(message, { auth: null, idempotencyKey: researchKey(run), state: { runId: run.id } }), { outreach: body?.outreach === true });
+      if (!started.ok) return json({ ok: false, domain, error: started.error }, started.status);
+      if (!started.started) return json({ ok: true, domain, started: false, sessionId: started.run.sessionId });
+      return json({ ok: true, domain, started: true, sessionId: started.sessionId, mode: started.mode, model: started.model, ...(body?.outreach === true ? { outreach: started.drafts } : {}) }, 202);
     }),
     // There is no route that starts or carries on the org chart photo pass. One used to sit here as a
     // "resume", and it was not one: called for any saved account with rows waiting, it started a new pass
