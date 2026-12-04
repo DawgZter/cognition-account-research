@@ -205,6 +205,9 @@ test('the app answers only in the conversations it is set to, for a mention, a d
   assert.match(channel, /async function inbound\([^\n]*\{\n  if \(!answersIn\(message\.channelId, [^\n]*\)\) return null;\n/);
   assert.match(channel, /async function reply\([^\n]*\{\n  if \(!channelAllowed\(message\.channelId\)\) return null;\n/);
   assert.match(channel, /if \(action\.actionId !== ACTION\.research && action\.actionId !== ACTION\.dismiss\) return;\n    if \(!answersIn\(ctx\.slack\.channelId, 'click'\)\) return;\n/);
+  // A press on a rep's outreach review is a click too, and is held to the same list before anything of
+  // it is read (test/outreach-delivery.test.mjs holds what a press may do).
+  assert.match(channel, /if \(isOutreachAction\(action\.actionId\)\) \{\n      if \(!answersIn\(ctx\.slack\.channelId, 'click'\)\) return;\n/);
   // No other hook takes a message, and none starts research without Slack's id for the click.
   assert.doesNotMatch(channel, /\bon(MessageEdited|Event|Shortcut|SlashCommand)\b\s*[:(]/);
   assert.equal(channel.match(/\bonMessage\b\s*[:(]/g).length, 1);

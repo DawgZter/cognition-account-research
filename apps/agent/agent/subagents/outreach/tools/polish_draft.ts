@@ -7,7 +7,7 @@ import { outreachTools } from '../../../../lib/outreach-tools.ts';
 // back a rewrite an earlier turn left waiting. It takes a person's key and no text, so the copy sent is
 // the copy already saved and nothing a model passes in. What comes back is a candidate: it becomes the
 // copy only through review_polish. Until every part has come through, the version has no copy to show.
-const ASKED = { waiting: 'Rewrite ready to compare', kept: 'Draft kept as written', reviewed: 'Draft settled', earlier: 'Draft kept as written', failed: 'Prose did not answer', skipped: 'Not through Prose' } as const;
+const ASKED = { waiting: 'Rewrite ready to compare', kept: 'Draft kept as written', reviewed: 'Draft settled', earlier: 'Not through Prose', failed: 'Prose did not answer', skipped: 'Not through Prose' } as const;
 export default defineTool({
   description: outreachTools.polish_draft.description,
   inputSchema: outreachTools.polish_draft.inputSchema,

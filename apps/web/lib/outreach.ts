@@ -4,7 +4,9 @@
 // The agent’s outreach specialist writes the draft (apps/agent/agent/subagents/outreach): one email and one
 // LinkedIn note to one published person, checked against the record and saved beside the account. Nothing
 // is written here. This side does two things for the popup on the overview:
-//   - it reads the saved drafts and says what the popup shows of them (draftView);
+//   - it reads the saved drafts and says what the popup shows of them (draftView). A version is shown only
+//     once Prose has rewritten it and the agent has checked the rewrite (standing), so the popup is never
+//     handed a draft that skipped either, nor a rewrite nobody reviewed;
 //   - it asks the agent for a draft to the person the page recommends, through the agent’s own route.
 // Nothing here sends a message or connects to a mailbox. The rep copies the text.
 //
@@ -33,8 +35,19 @@ export type SavedDraft = {
   findings?: string[];
   // What Prose did with it and how the agent's review settled that. `email` and `linkedin` are a reviewed
   // rewrite of that part, and where one was accepted it is the copy. `parts` is how Prose answered for
-  // each part, and `review` holds a decision for each part the agent compared. See `standing` below.
-  polish?: { at?: string; email?: string; linkedin?: string; parts?: Partial<Record<Part, { result?: string }>>; review?: Partial<Record<Part, unknown>> };
+  // each part, and `review` holds a decision for each part the agent compared. `status`, `detail` and
+  // `candidate` are read only of a record with no `parts`, saved before Prose processed every draft: the
+  // one word that summed it up, what was noted against a part, and a rewrite Prose returned. See `standing`.
+  polish?: {
+    at?: string;
+    status?: string;
+    detail?: string;
+    candidate?: Partial<Record<Part, string>>;
+    email?: string;
+    linkedin?: string;
+    parts?: Partial<Record<Part, { result?: string }>>;
+    review?: Partial<Record<Part, unknown>>;
+  };
 };
 type Part = 'email' | 'linkedin';
 // `status` is open, drafted, no_draft, failed or cancelled. `drafts` are the versions its turn saved or
@@ -50,9 +63,11 @@ export function parseOutreach(text: string | null): OutreachDoc | null {
 
 // ---------------------------------------------------------------- What the popup shows
 export type ShownDraft = { id: string; at: string; subject: string; body: string; linkedin: string; to: { email?: string; linkedin?: string; linkedinHref?: string }; findings: string[] };
-// `writing` is a request still being answered. `last` is the latest request when it ended with no new
-// version: declined is the agent's own reason for not drafting. `fresh` is an account nobody has asked a
-// draft of for this person, which is the only time the popup asks without being told to.
+// `writing` is a request still being answered, or a version whose rewrite the agent is still checking.
+// `last` is why there is no new copy: how the latest request ended when it saved no version, where
+// declined is the agent's own reason for not drafting, or that the latest version has not been through
+// Prose and its review. `fresh` is an account nobody has asked a draft of for this person, which is the
+// only time the popup asks without being told to.
 export type DraftView = { draft?: ShownDraft; writing: boolean; fresh: boolean; last?: { status: 'declined' | 'failed' | 'stopped'; reason: string } };
 
 // The agent reads a request still open after this long as one whose turn never reported its end
@@ -74,21 +89,37 @@ const profile = (url: unknown) => {
 //   waiting  a rewrite has not been reviewed
 //   failed   Prose was asked about a part and did not answer
 //   skipped  Prose was not asked about a part
-// Only a version that is `ready` has copy. A version with no `parts` was saved before Prose processed
-// every draft, and is shown as it was then. An answer this side does not know is read as not processed.
-export type Standing = 'ready' | 'waiting' | 'failed' | 'skipped';
+// Only a version that is `ready` has copy. An answer this side does not know is read as not processed.
+//
+// A version with no `parts` was saved before Prose processed every draft. It is under the same rule, and
+// is not ready for having been shown then: one with no record of Prose at all, or with only a status, is
+// `skipped`, and a rewrite nobody reviewed is `waiting`. It is `ready` only where its own record shows
+// the review of every part (settledThen). The agent reads such a record the same way, and nothing is
+// migrated for it: the saved version is as it was.
+export type DraftStanding = 'ready' | 'waiting' | 'failed' | 'skipped';
 const PARTS = ['email', 'linkedin'] as const;
-export function standing(draft: SavedDraft): Standing {
+type SavedPolish = NonNullable<SavedDraft['polish']>;
+// Whether a record with no `parts` shows for itself that one part came through Prose and the review. The
+// agent's decision on that part's rewrite is on the record. Or the same record holds a decision on the
+// other part, Prose returned no rewrite for this one, and nothing is noted against it: a `detail` names no
+// part, so a record with one settles nothing it holds no decision on. A status alone is never enough.
+const settledThen = (polish: SavedPolish, part: Part) =>
+  Boolean(polish.review?.[part]) || (!polish.candidate?.[part] && !polish.detail && (polish.status === 'accepted' || polish.status === 'declined') && PARTS.some((other) => Boolean(polish.review?.[other])));
+export function standing(draft: SavedDraft): DraftStanding {
   const polish = draft.polish;
   const parts = polish?.parts;
-  if (!parts || typeof parts !== 'object') return 'ready';
+  if (!parts || typeof parts !== 'object') {
+    if (!polish || typeof polish !== 'object') return 'skipped';
+    if (polish.status === 'candidate' && PARTS.some((part) => Boolean(polish.candidate?.[part]) && !polish.review?.[part])) return 'waiting';
+    return PARTS.every((part) => settledThen(polish, part)) ? 'ready' : 'skipped';
+  }
   const results = PARTS.map((part) => parts[part]?.result);
   if (PARTS.some((part) => parts[part]?.result === 'candidate' && !polish?.review?.[part])) return 'waiting';
   if (results.some((result) => !['candidate', 'unchanged', 'refused', 'skipped'].includes(result ?? ''))) return 'failed';
   return results.includes('skipped') ? 'skipped' : 'ready';
 }
 // What the popup says of a latest version that has no copy. The draft's own text is not part of it.
-const HELD: Record<Exclude<Standing, 'ready'>, string> = {
+const HELD: Record<Exclude<DraftStanding, 'ready'>, string> = {
   waiting: 'The draft was written, but its check did not finish.',
   failed: 'The draft was written, but Prose did not answer, so it is not ready to use.',
   skipped: 'The draft was written, but it has not been through Prose, so it is not ready to use.',

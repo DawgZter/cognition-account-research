@@ -2,11 +2,13 @@
 // written straight to a temporary store, Cognition's knowledge is the real skill files, and Prose is a
 // replaced request. These tests hold what drafting promises a rep: a draft is to a published person about
 // a published finding, every figure in it is one a cited source states, a proof Cognition's pages have
-// since changed or retired is refused, feedback is kept and reused and supplies no fact, Prose sees saved
-// copy only and can change wording only, and none of it is part of research or sends anything.
+// since changed or retired is refused, feedback is kept and reused and supplies no fact, Prose is asked
+// about every version as it is saved, sees checked copy only and can change wording only, a version is
+// read back as copy only once Prose has answered and the agent has reviewed what it returned, and none of
+// it is part of research or sends anything.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,7 +150,11 @@ test('a draft is saved only when it is to a published person, cites a finding, a
   assert.equal(existsSync(join(storeDir, 'outreach', domain + '.json')), false);
 
   const first = await save(domain);
-  assert.deepEqual([first.saved, first.id, first.version, first.note], [true, 'ada-lovelace-v1', 1, 'Saved for the rep to review. Nothing was sent.']);
+  assert.deepEqual([first.saved, first.id, first.version], [true, 'ada-lovelace-v1', 1]);
+  // Prose is asked about every version as it is saved. It is not set up here, so the version is saved,
+  // says that Prose was not asked, and has no copy to show: a skipped version is not a reviewed one.
+  assert.deepEqual([first.status, first.processing, first.parts, first.detail, first.copy, first.candidate, first.polish], ['unavailable', 'skipped', { email: 'skipped', linkedin: 'skipped' }, 'Prose is not set up: PROSE_API_KEY is not set.', undefined, undefined, undefined]);
+  assert.match(first.note, /^Saved as version 1\. Nothing was sent\. Prose was not asked, so this version has not been processed and has no copy to show\./);
   // Addressed from the record, with the source a rep opens for each finding and the proof's own source.
   assert.deepEqual(first.to, { name: 'Ada Lovelace', title: 'VP Engineering', email: 'ada@example.com', linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' });
   assert.deepEqual(first.references, [{ finding: JAVA, title: finding.title, url: SOURCE, date: '2026-06-30' }]);
@@ -204,13 +210,29 @@ test('feedback is kept, reaches later drafts on the accounts it applies to, and 
   assert.equal((await outreach.outreachReadback('example.com')).drafts.length, 4);
 });
 
-test('Prose is sent saved copy only, a rewrite that changes a fact is refused, and one that passes waits for the agent’s review', async () => {
+test('Prose is asked about every version as it is saved and sent checked copy only, a rewrite that changes a fact is refused, one that passes waits for the agent’s review, and a version Prose did not process has no copy until it is asked again', async () => {
   const domain = 'example.com';
   const stored = () => saved(domain).drafts.at(-1);
-  // Not set up: the draft stands, and that is the whole answer.
+  // What a caller with no account page is given for the latest version. `copy` is all a rep is shown.
+  const shown = async () => (await outreach.outreachReadback(domain)).drafts[0];
+  const COPY = { subject: 'Java 8 retirement by June 30', body: BODY, linkedin: NOTE };
+  const notSetUp = 'Prose is not set up: PROSE_API_KEY is not set.';
+
+  // The versions saved so far were saved with Prose not set up. Each was asked about all the same, and its
+  // record says Prose was not asked: that is no review, so it has no copy to show and the brief says the
+  // rep has seen none of it.
+  assert.deepEqual([stored().id, stored().polish.status, stored().polish.asks, stored().polish.parts], ['ada-lovelace-v3', 'unavailable', 1, { email: { result: 'skipped', reason: notSetUp }, linkedin: { result: 'skipped', reason: notSetUp } }]);
+  const unasked = await shown();
+  assert.deepEqual([unasked.id, unasked.processing.state, unasked.copy, unasked.email.body], ['ada-lovelace-v3', 'skipped', undefined, BODY]);
+  const before = await outreach.outreachBrief(domain);
+  assert.deepEqual([before.lastDraft.id, before.lastDraft.processing, before.lastDraft.shown], ['ada-lovelace-v3', 'skipped', undefined]);
+  assert.match(before.lastDraft.notShown, /^Prose was not asked, so this version has not been processed and is not shown to a rep\. .* call polish_draft for it/);
+  // With no key the brief says so before a word is written, so nothing is drafted that nobody would be shown.
+  assert.match(before.noProse, /^Prose is not set up on this server \(PROSE_API_KEY is not set\)\. .* Do not draft\./);
+  // Asking again while it is not set up changes nothing but the count.
   const off = await outreach.polishDraft(domain, 'ada-lovelace');
-  assert.deepEqual([off.status, off.email.body, off.linkedin, off.detail], ['unavailable', BODY, NOTE, 'Prose is not set up: PROSE_API_KEY is not set.']);
-  assert.deepEqual([stored().polish.status, stored().email.body], ['unavailable', BODY]);
+  assert.deepEqual([off.status, off.processing, off.email.body, off.linkedin, off.detail, off.copy], ['unavailable', 'skipped', BODY, NOTE, notSetUp, undefined]);
+  assert.deepEqual([stored().polish.status, stored().polish.asks, stored().email.body], ['unavailable', 2, BODY]);
   await assert.rejects(outreach.polishDraft(domain, 'alan-turing'), /No draft is saved for “alan-turing”/);
 
   // The key alone turns it on. Nothing else in the environment changes where the copy goes.
@@ -228,18 +250,37 @@ test('Prose is sent saved copy only, a rewrite that changes a fact is refused, a
     'Is it worth 20 minutes to see whether the last libraries fit the same pattern?',
   ].join('\n\n');
   const betterNote = NOTE.replace('stood out', 'caught my eye').replace('Would value', 'I would value');
-  // A rewrite that passes the mechanical check is a candidate. The draft as written is still the copy.
+  // Once it is set up, asking again brings that same version through. A rewrite that passes the mechanical
+  // check is a candidate, and nothing of the version is shown while it waits.
   const offered = await outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering((_copy, kind) => (kind === 'email' ? `“${betterBody}”` : betterNote)) });
-  assert.deepEqual([offered.status, offered.email.subject, offered.email.body, offered.linkedin, offered.detail], ['candidate', 'Java 8 retirement by June 30', BODY, NOTE, undefined]);
+  assert.deepEqual([offered.status, offered.processing, offered.parts, offered.detail, offered.copy], ['candidate', 'waiting', { email: 'candidate', linkedin: 'candidate' }, undefined, undefined]);
+  // `email` and `linkedin` in a tool's answer are always the draft as written, to compare against.
+  assert.deepEqual([offered.email.subject, offered.email.body, offered.linkedin], ['Java 8 retirement by June 30', BODY, NOTE]);
   assert.deepEqual(offered.candidate, { email: betterBody, linkedin: betterNote });
   // It comes with the evidence the draft cites, to compare each statement against.
   assert.deepEqual([offered.evidence.findings.map((entry) => [entry.id, entry.passages]), offered.evidence.proof], [[[JAVA, [finding.sources[0].passage]]], PROOF]);
-  assert.deepEqual([stored().polish.status, stored().polish.candidate, stored().polish.email, stored().polish.linkedin], ['candidate', { email: betterBody, linkedin: betterNote }, undefined, undefined]);
+  assert.deepEqual([stored().polish.status, stored().polish.asks, stored().polish.candidate, stored().polish.email, stored().polish.linkedin], ['candidate', 3, { email: betterBody, linkedin: betterNote }, undefined, undefined]);
+  // Read back while it waits, it has no copy, and the rewrite nobody has reviewed is not in the answer.
+  const waiting = await shown();
+  assert.deepEqual([waiting.processing.state, waiting.copy, waiting.polish.candidate], ['waiting', undefined, undefined]);
+  assert.ok(!JSON.stringify(await outreach.outreachReadback(domain)).includes('caught my eye'));
+  // A turn that finds a rewrite waiting is handed it again, with no second request to Prose.
+  const again = await outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering(() => 500) });
+  assert.deepEqual([again.processing, again.candidate, stored().polish.asks, sent.length], ['waiting', { email: betterBody, linkedin: betterNote }, 3, 2]);
   // The agent's own review is what makes it the copy. The draft as written stays beside it.
   const compared = 'Same three statements and the same ask; June 30 still dates the retirement.';
   const polished = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: compared }, linkedin: { decision: 'accept', reason: compared } });
-  assert.deepEqual([polished.status, polished.email, polished.linkedin], ['accepted', { subject: 'Java 8 retirement by June 30', body: betterBody }, betterNote]);
+  assert.deepEqual([polished.status, polished.processing, polished.copy, polished.candidate], ['accepted', 'reviewed', { ...COPY, body: betterBody, linkedin: betterNote }, undefined]);
+  assert.deepEqual([polished.email.body, polished.linkedin], [BODY, NOTE]);
   assert.deepEqual([stored().email.body, stored().linkedin, stored().polish.email, stored().polish.linkedin, stored().polish.provider, stored().polish.review.email], [BODY, NOTE, betterBody, betterNote, 'Prose', { decision: 'accept', reason: compared }]);
+  // Now it is read back as copy, and the next brief is handed what the rep was shown beside what was written.
+  const through = await shown();
+  assert.deepEqual([through.processing.state, through.copy], ['reviewed', { ...COPY, body: betterBody, linkedin: betterNote }]);
+  const after = (await outreach.outreachBrief(domain)).lastDraft;
+  assert.deepEqual([after.processing, after.shown, after.notShown, after.email.body], ['reviewed', { ...COPY, body: betterBody, linkedin: betterNote }, undefined, BODY]);
+  // A version that has come through is not asked about again: the review stands until a new version is saved.
+  await assert.rejects(outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering(() => 500) }), /has been through Prose and your review, and that review stands, so there is nothing to ask again/);
+  assert.deepEqual([stored().polish.status, stored().polish.review.email.decision, sent.length], ['accepted', 'accept', 2]);
 
   // What left the server: two requests as Prose documents them, to its one address, with a redirect
   // refused, each a fixed line and one piece of saved copy.
@@ -254,11 +295,30 @@ test('Prose is sent saved copy only, a rewrite that changes a fact is refused, a
   const wire = JSON.stringify(sent.map((request) => request.body));
   for (const kept of ['ada@example.com', 'linkedin.com/in', 'example.com', 'Example Systems', 'VP Engineering', 'The engineering blog gives', 'lead with the deadline', 'test-key', JAVA, PROOF]) assert.ok(!wire.includes(kept), kept);
 
+  // Every save asks Prose itself, with the copy the server has just checked, and the version is written
+  // with the answer. Nothing has to ask for it, and a draft the server refuses is never sent.
+  const saving = (rewrite, over) => outreach.saveDraft(domain, draft(over), { knowledge, prose: { env, http: answering(rewrite) } });
+  sent.length = 0;
+  const auto = await saving((_copy, kind) => (kind === 'email' ? betterBody : betterNote));
+  assert.deepEqual([auto.saved, auto.id, auto.status, auto.processing, auto.candidate, auto.copy, auto.email.body, auto.linkedin], [true, 'ada-lovelace-v4', 'candidate', 'waiting', { email: betterBody, linkedin: betterNote }, undefined, BODY, NOTE]);
+  assert.deepEqual(auto.evidence.findings.map((entry) => entry.id), [JAVA]);
+  assert.match(auto.note, /^Saved as version 4\. Nothing was sent\. Prose has rewritten it\. Each text in `candidate` is a candidate, not the copy, and nothing of this version is shown to the rep yet\./);
+  assert.deepEqual(sent.map((request) => request.body.messages[1].content), [BODY, NOTE]);
+  assert.deepEqual([stored().id, stored().polish.status, stored().polish.asks, (await shown()).id, (await shown()).copy], ['ada-lovelace-v4', 'candidate', 1, 'ada-lovelace-v4', undefined]);
+  await assert.rejects(saving((_copy, kind) => (kind === 'email' ? betterBody : betterNote), { findings: ['invented'] }), /Not published findings: invented/);
+  assert.equal(sent.length, 2);
+  // Declined, the draft as written is the copy, and that is a review like any other.
+  const kept = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'decline', reason: compared }, linkedin: { decision: 'decline', reason: compared } });
+  assert.deepEqual([kept.status, kept.processing, kept.copy, (await shown()).copy], ['declined', 'reviewed', COPY, COPY]);
+
   // A rewrite that changes a figure, or brings in a name, even one that opens a sentence, is not kept.
-  const changed = await outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering((copy, kind) => (kind === 'email' ? copy.replace('6x faster', '9x faster') : copy.replace('Would value connecting.', 'Wayfair did the same. Would value connecting.'))) });
-  assert.deepEqual([changed.status, changed.email.body, changed.linkedin], ['kept', BODY, NOTE]);
+  // Prose answered and nothing is left to review, so the draft as written is the copy.
+  const changed = await saving((copy, kind) => (kind === 'email' ? copy.replace('6x faster', '9x faster') : copy.replace('Would value connecting.', 'Wayfair did the same. Would value connecting.')));
+  assert.deepEqual([changed.status, changed.processing, changed.parts, changed.candidate, changed.copy], ['kept', 'kept', { email: 'refused', linkedin: 'refused' }, undefined, COPY]);
   assert.equal(changed.detail, 'The email body is kept as written, because in the rewrite it changed the numbers (dropped 6, added 9). The LinkedIn note is kept as written, because in the rewrite it added Wayfair.');
-  assert.equal(stored().polish.email, undefined);
+  assert.deepEqual([stored().polish.email, stored().polish.candidate, (await shown()).processing.state], [undefined, undefined, 'kept']);
+  // There is nothing to ask again about a version Prose answered for.
+  await assert.rejects(outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering(() => 500) }), /has been through Prose for every part, so there is nothing to ask again/);
   // So is one that drops the contact, a link, or most of what was said, turns a statement around, or runs over length.
   assert.equal(outreach.keepsFacts(BODY, BODY.replace('Ada, your', 'Your'), ['Ada']), 'it dropped Ada');
   assert.equal(outreach.keepsFacts('We can help with the Java work.', 'We cannot help with the Java work.'), 'it turned a statement around');
@@ -266,20 +326,53 @@ test('Prose is sent saved copy only, a rewrite that changes a fact is refused, a
   assert.equal(outreach.keepsFacts(BODY, 'Ada, Java and Devin come up a lot in June. We should talk about something completely different sometime, perhaps over coffee: 8, 30, 214, 59, 6, 20.'), 'it says something else');
   assert.equal(outreach.keepsFacts(BODY, '  '), 'it came back empty');
   assert.equal(outreach.keepsFacts(BODY, betterBody, ['Ada', 'Example Systems']), null);
-  const long = await outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering((copy, kind) => (kind === 'linkedin' ? copy.replace('stood out', 'stood out' + ' and your post stood out'.repeat(7)) : copy)) });
-  assert.deepEqual([long.status, /The LinkedIn note is kept as written, because in the rewrite the LinkedIn note is \d+ characters and the limit is 300\./.test(long.detail)], ['kept', true]);
+  const long = await saving((copy, kind) => (kind === 'linkedin' ? copy.replace('stood out', 'stood out' + ' and your post stood out'.repeat(7)) : copy));
+  assert.deepEqual([long.status, long.parts, /The LinkedIn note is kept as written, because in the rewrite the LinkedIn note is \d+ characters and the limit is 300\./.test(long.detail)], ['kept', { email: 'unchanged', linkedin: 'refused' }, true]);
 
-  // A provider that fails, redirects, answers without a rewrite or cannot be reached leaves the draft as it was.
+  // A provider that fails, redirects, answers without a rewrite or cannot be reached leaves a version
+  // that is saved as written and says Prose did not answer. That is not a review either: no copy.
   for (const [http, reason] of [
     [answering(() => 500), 'Prose answered 500.'],
     [async () => new Response(null, { status: 307, headers: { location: 'https://elsewhere.example/v1/chat/completions' } }), 'Prose answered with a redirect, and a redirect is not followed.'],
     [async () => Response.json({ output: 'text' }), 'Prose answered without a rewrite.'],
     [async () => { throw new Error('socket hang up'); }, 'Prose could not be reached.'],
   ]) {
-    const down = await outreach.polishDraft(domain, 'ada-lovelace', { env, http });
-    assert.deepEqual([down.status, down.email.body, down.linkedin, down.detail], ['unavailable', BODY, NOTE, reason]);
+    const down = await outreach.saveDraft(domain, draft(), { knowledge, prose: { env, http } });
+    assert.deepEqual([down.saved, down.status, down.processing, down.parts, down.email.body, down.linkedin, down.detail, down.copy], [true, 'unavailable', 'failed', { email: 'failed', linkedin: 'failed' }, BODY, NOTE, reason, undefined]);
+    assert.match(down.note, /Prose did not answer, so this version has not been processed and has no copy to show\. Call polish_draft once to ask Prose again\./);
   }
   assert.deepEqual([stored().email.body, stored().linkedin, stored().polish.status], [BODY, NOTE, 'unavailable']);
+  const down = await shown();
+  assert.deepEqual([down.processing, down.copy], [{ state: 'failed', note: 'Prose was asked and did not answer, so this version has not been processed and is not shown to a rep. Prose could not be reached.' }, undefined]);
+  const stuck = (await outreach.outreachBrief(domain)).lastDraft;
+  assert.deepEqual([stuck.processing, stuck.shown, /call polish_draft for it/.test(stuck.notShown)], ['failed', undefined, true]);
+
+  // One part answered and the other did not. The rewrite is reviewed, and there is still no copy, because
+  // the note has not been processed: a version is shown whole or not at all.
+  const half = await saving((_copy, kind) => (kind === 'email' ? betterBody : 503));
+  assert.deepEqual([half.status, half.processing, half.parts, half.candidate, half.detail, half.copy], ['candidate', 'waiting', { email: 'candidate', linkedin: 'failed' }, { email: betterBody }, 'Prose answered 503.', undefined]);
+  assert.match(half.note, /`parts` names a part Prose has not processed\. After the review, call polish_draft for it\.$/);
+  const partly = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: compared } });
+  assert.deepEqual([partly.status, partly.processing, partly.parts, partly.copy, (await shown()).copy], ['unavailable', 'failed', { email: 'candidate', linkedin: 'failed' }, undefined, undefined]);
+  // Asked again, Prose is sent the note alone, and the review of the body stands.
+  sent.length = 0;
+  const rest = await outreach.polishDraft(domain, 'ada-lovelace', { env, http: answering(() => betterNote) });
+  assert.deepEqual(sent.map((request) => request.body.messages[1].content), [NOTE]);
+  assert.deepEqual([rest.status, rest.processing, rest.parts, rest.candidate, rest.detail, rest.copy], ['candidate', 'waiting', { email: 'candidate', linkedin: 'candidate' }, { linkedin: betterNote }, undefined, undefined]);
+  assert.deepEqual([stored().polish.asks, stored().polish.email, stored().polish.review.email.decision], [2, betterBody, 'accept']);
+  await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'decline', reason: compared }, linkedin: { decision: 'accept', reason: compared } }), /The email body has no rewrite waiting/);
+  const whole = await outreach.reviewPolish(domain, 'ada-lovelace', { linkedin: { decision: 'accept', reason: compared } });
+  assert.deepEqual([whole.status, whole.processing, whole.copy], ['accepted', 'reviewed', { ...COPY, body: betterBody, linkedin: betterNote }]);
+  assert.deepEqual([stored().polish.review.email.decision, stored().polish.review.linkedin.decision, (await shown()).copy], ['accept', 'accept', { ...COPY, body: betterBody, linkedin: betterNote }]);
+
+  // Prose is asked about one version only so many times. After that the way on is a new version.
+  const unreachable = async () => {
+    throw new Error('socket hang up');
+  };
+  await outreach.saveDraft(domain, draft(), { knowledge, prose: { env, http: unreachable } });
+  for (let ask = 2; ask <= 5; ask++) assert.equal((await outreach.polishDraft(domain, 'ada-lovelace', { env, http: unreachable })).processing, 'failed', 'ask ' + ask);
+  await assert.rejects(outreach.polishDraft(domain, 'ada-lovelace', { env, http: unreachable }), /Prose has been asked about this version 5 times and has not processed it\. Do not ask again for it\./);
+  assert.deepEqual([stored().polish.asks, (await shown()).copy], [5, undefined]);
 });
 
 test('a rewrite that keeps every word and moves the meaning stays a candidate until the agent declines or corrects it', async () => {
@@ -314,39 +407,47 @@ test('a rewrite that keeps every word and moves the meaning stays a candidate un
   };
   const drifted = body.replace(ASK, DRIFT);
   const offered = await outreach.polishDraft(domain, 'ada-lovelace', { env, http });
-  // It is offered beside the draft, with the source that says what Monday is. The copy has not changed.
-  assert.deepEqual([offered.status, offered.candidate, offered.email.body, offered.linkedin], ['candidate', { email: drifted }, body, note]);
+  // It is offered beside the draft, with the source that says what Monday is. Nothing of the version is
+  // shown while it waits: neither the rewrite nor, yet, the draft it was made from.
+  assert.deepEqual([offered.status, offered.processing, offered.parts, offered.candidate, offered.email.body, offered.linkedin, offered.copy], ['candidate', 'waiting', { email: 'candidate', linkedin: 'unchanged' }, { email: drifted }, body, note, undefined]);
   assert.deepEqual(offered.evidence.findings[0].passages, ['The Atlas migration covers 12 services. We review progress at Monday planning.']);
   assert.match(offered.note, /a candidate, not the copy/);
-  assert.deepEqual([stored().polish.status, stored().polish.email, await shown()], ['candidate', undefined, { subject: 'Atlas migration and Monday planning', body, linkedin: note }]);
+  assert.deepEqual([stored().polish.status, stored().polish.email, await shown()], ['candidate', undefined, undefined]);
+  assert.ok(!JSON.stringify(await outreach.outreachReadback(domain)).includes('migration on Monday'));
 
   // Nothing settles it by default: every part with a candidate needs a decision and what was compared.
   await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', {}), /The email body has a rewrite waiting\. Accept it, refine it or decline it\./);
   await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: 'fine' } }), /Say what you compared, or what the rewrite changed/);
   const moved = 'Monday moved from the agenda onto the migration, which no source says.';
   await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'decline', reason: moved }, linkedin: { decision: 'accept', reason: moved } }), /The LinkedIn note has no rewrite waiting/);
-  assert.deepEqual([stored().polish.status, (await shown()).body], ['candidate', body]);
+  assert.deepEqual([stored().polish.status, await shown()], ['candidate', undefined]);
 
   // Declined: the draft as written is the copy, and the rewrite is kept only as a record of what was refused.
   const declined = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'decline', reason: moved } });
-  assert.deepEqual([declined.status, declined.email.body, declined.linkedin, declined.note], ['declined', body, note, 'The draft stands as you wrote it.']);
+  assert.deepEqual([declined.status, declined.processing, declined.copy, declined.email.body, declined.linkedin], ['declined', 'reviewed', { subject: 'Atlas migration and Monday planning', body, linkedin: note }, body, note]);
+  assert.match(declined.note, /The draft stands as you wrote it, and `copy` is what to show the rep/);
   assert.deepEqual([stored().polish.status, stored().polish.email, stored().polish.candidate, stored().polish.review.email, (await shown()).body], ['declined', undefined, { email: drifted }, { decision: 'decline', reason: moved }, body]);
   await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: moved } }), /No rewrite is waiting for “ada-lovelace”/);
+  // The decline is a review, and asking Prose again does not replace it.
+  await assert.rejects(outreach.polishDraft(domain, 'ada-lovelace', { env, http }), /has been through Prose and your review, and that review stands/);
+  assert.equal(stored().polish.status, 'declined');
 
-  // Or corrected: the agent puts Monday back where the draft had it. A correction is held to the draft too.
-  await outreach.polishDraft(domain, 'ada-lovelace', { env, http });
-  assert.deepEqual([stored().polish.status, (await shown()).body], ['candidate', body]);
+  // Or corrected, on a new version, which Prose is asked about as it is saved: the agent puts Monday back
+  // where the draft had it. A correction is held to the draft too.
+  const second = await outreach.saveDraft(domain, { person: 'ada-lovelace', email: { subject: 'Atlas migration and Monday planning', body }, linkedin: note, findings: [atlas.id] }, { knowledge, prose: { env, http } });
+  assert.deepEqual([second.id, second.processing, second.candidate, second.copy], ['ada-lovelace-v2', 'waiting', { email: drifted }, undefined]);
+  assert.deepEqual([stored().polish.status, await shown()], ['candidate', undefined]);
   await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'refine', reason: moved } }), /To refine, give the corrected text/);
   await assert.rejects(
     outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'refine', text: body.replace('the 12 services on the agenda', 'the 14 services on the agenda'), reason: moved } }),
     /The corrected email body is not kept, because it changed the numbers \(added 14\)/,
   );
-  assert.deepEqual([stored().polish.status, (await shown()).body], ['candidate', body]);
+  assert.deepEqual([stored().polish.status, await shown()], ['candidate', undefined]);
   const corrected = body.replace(ASK, 'On the Atlas migration: are the 12 services on the agenda for Monday?');
   const refined = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'refine', text: corrected, reason: 'Kept the shorter opening and put Monday back on the agenda.' } });
-  assert.deepEqual([refined.status, refined.email.body, refined.linkedin], ['accepted', corrected, note]);
+  assert.deepEqual([refined.status, refined.processing, refined.copy, refined.email.body], ['accepted', 'reviewed', { subject: 'Atlas migration and Monday planning', body: corrected, linkedin: note }, body]);
   assert.deepEqual([stored().email.body, stored().polish.email, stored().polish.candidate, stored().polish.review.email.decision, await shown()], [body, corrected, { email: drifted }, 'refine', { subject: 'Atlas migration and Monday planning', body: corrected, linkedin: note }]);
-  // The drifted sentence is in no copy a rep is shown, and Prose was asked once for each part of each request.
+  // The drifted sentence is in no copy a rep is shown, and Prose was asked once for each part of each version.
   assert.ok(!JSON.stringify((await outreach.outreachReadback(domain)).drafts.map((entry) => entry.copy)).includes('migration on Monday'));
   assert.equal(asked, 4);
 });
@@ -396,20 +497,20 @@ test('a rewrite may change the greeting, and the recipient, names, figures and d
   const [heyBody, heyNote] = [hey(body).replace('Worth 20 minutes', 'Is it worth 20 minutes'), hey(note).replace('Would value', 'I would value')];
 
   // Both rewrites pass the mechanical check, so nothing is “kept as written”, and both wait as candidates
-  // beside the evidence. The draft as written is still the copy.
+  // beside the evidence. Nothing of the version is shown until they are reviewed.
   const offered = await outreach.polishDraft(domain, 'ada-lovelace', { env: { PROSE_API_KEY: 'test-key' }, http });
-  assert.deepEqual([offered.status, offered.detail, offered.email.body, offered.linkedin], ['candidate', undefined, body, note]);
+  assert.deepEqual([offered.status, offered.detail, offered.email.body, offered.linkedin, offered.copy], ['candidate', undefined, body, note, undefined]);
   assert.deepEqual(offered.candidate, { email: heyBody, linkedin: heyNote });
   assert.deepEqual([offered.evidence.findings.map((entry) => [entry.id, entry.passages]), offered.evidence.proof], [[[JAVA, [finding.sources[0].passage]]], PROOF]);
-  assert.deepEqual([stored().polish.status, stored().polish.email, stored().polish.linkedin, await shown()], ['candidate', undefined, undefined, { subject: 'Java 8 retirement by June 30', body, linkedin: note }]);
+  assert.deepEqual([stored().polish.status, stored().polish.email, stored().polish.linkedin, await shown()], ['candidate', undefined, undefined, undefined]);
   assert.equal(asked, 2);
 
-  // The review is still what adopts it: no decision, no change to the copy.
+  // The review is still what adopts it: no decision, no copy.
   await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', {}), /The email body has a rewrite waiting\. Accept it, refine it or decline it\./);
-  assert.deepEqual([stored().polish.status, (await shown()).body], ['candidate', body]);
+  assert.deepEqual([stored().polish.status, await shown()], ['candidate', undefined]);
   const compared = 'Only the greeting and the ask are reworded; Itaú, Devin, 59, 6x and June 30 stand as cited.';
   const settled = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: compared }, linkedin: { decision: 'accept', reason: compared } });
-  assert.deepEqual([settled.status, settled.email.body, settled.linkedin], ['accepted', heyBody, heyNote]);
+  assert.deepEqual([settled.status, settled.copy.body, settled.copy.linkedin, settled.email.body, settled.linkedin], ['accepted', heyBody, heyNote, body, note]);
   assert.deepEqual([stored().email.body, stored().linkedin, stored().polish.review.email, await shown()], [body, note, { decision: 'accept', reason: compared }, { subject: 'Java 8 retirement by June 30', body: heyBody, linkedin: heyNote }]);
 });
 
@@ -442,11 +543,116 @@ test('Prose is on with its key alone, at one fixed address and model, and copy t
   const http = async () => (calls++, Response.json({ choices: [{ message: { content: 'Anything.' } }] }));
   for (const [copy, reason] of held) {
     assert.equal(prose.unsendable(copy), reason, copy.slice(0, 40));
-    assert.deepEqual(await prose.proseRewrite(copy, 'email', { env: { PROSE_API_KEY: 'k' }, http }), { ok: false, reason: `Not sent to Prose: ${reason}.` });
+    assert.deepEqual(await prose.proseRewrite(copy, 'email', { env: { PROSE_API_KEY: 'k' }, http }), { ok: false, cause: 'not_sent', reason: `Not sent to Prose: ${reason}.` });
   }
   // A date and a count are not a phone number.
   assert.equal(prose.unsendable('We retire every Java 8 service by 2026-06-30, with 214 libraries left.'), null);
   assert.equal(calls, 0);
+
+  // Every way Prose gives no rewrite says which way it was, so the caller never takes a draft Prose did
+  // not process for one it did: not set up, not sent, or asked and unanswered.
+  assert.deepEqual(await prose.proseRewrite(BODY, 'email', { env: {}, http }), { ok: false, cause: 'not_set_up', reason: 'Prose is not set up: PROSE_API_KEY is not set.' });
+  assert.deepEqual(await prose.proseRewrite(BODY, 'email', { env: { PROSE_API_KEY: 'k' }, http: async () => new Response('no', { status: 502 }) }), { ok: false, cause: 'no_answer', reason: 'Prose answered 502.' });
+  assert.deepEqual(await prose.proseRewrite(BODY, 'email', { env: { PROSE_API_KEY: 'k' }, http: async () => Response.json({ choices: [] }) }), { ok: false, cause: 'no_answer', reason: 'Prose answered without a rewrite.' });
+  assert.equal(calls, 0);
+});
+
+test('where a version stands is read from its record: failed, skipped and waiting are never a review, and a version saved before Prose processed every draft is held to the same rule', async () => {
+  const stands = (polish) => {
+    const read = outreach.processingOf({ polish });
+    return [read.state, read.ready];
+  };
+  const base = { provider: 'Prose', at };
+  const parts = (email, linkedin) => ({ ...(email ? { email: { result: email } } : {}), ...(linkedin ? { linkedin: { result: linkedin } } : {}) });
+  const reviewed = { at, email: { decision: 'accept', reason: 'Same statements, same ask.' } };
+  // Every version saved now has an answer on record for each part. Only when Prose answered for both, and
+  // every rewrite it returned was reviewed, is there copy.
+  for (const [polish, expected] of [
+    [{ ...base, status: 'kept', parts: parts('unchanged', 'refused') }, ['kept', true]],
+    [{ ...base, status: 'accepted', parts: parts('candidate', 'unchanged'), candidate: { email: 'x' }, email: 'x', review: reviewed }, ['reviewed', true]],
+    [{ ...base, status: 'declined', parts: parts('candidate', 'unchanged'), candidate: { email: 'x' }, review: { at, email: { decision: 'decline', reason: 'Monday moved.' } } }, ['reviewed', true]],
+    [{ ...base, status: 'candidate', parts: parts('candidate', 'unchanged'), candidate: { email: 'x' } }, ['waiting', false]],
+    [{ ...base, status: 'candidate', parts: parts('candidate', 'candidate'), candidate: { email: 'x', linkedin: 'y' }, email: 'x', review: reviewed }, ['waiting', false]],
+    [{ ...base, status: 'unavailable', parts: parts('failed', 'failed') }, ['failed', false]],
+    [{ ...base, status: 'unavailable', parts: parts('skipped', 'skipped') }, ['skipped', false]],
+    [{ ...base, status: 'unavailable', parts: parts('unchanged', 'skipped') }, ['skipped', false]],
+    [{ ...base, status: 'unavailable', parts: parts('failed', 'skipped') }, ['failed', false]],
+    // A review of one part does not stand in for the part Prose never processed.
+    [{ ...base, status: 'unavailable', parts: parts('candidate', 'failed'), candidate: { email: 'x' }, email: 'x', review: reviewed }, ['failed', false]],
+    // A status that says more than the parts do is not believed, and a part with no answer is not processed.
+    [{ ...base, status: 'accepted', parts: parts('candidate', 'skipped'), email: 'x', review: reviewed }, ['skipped', false]],
+    [{ ...base, status: 'kept', parts: parts('unchanged', undefined) }, ['failed', false]],
+    [{ ...base, status: 'kept', parts: {} }, ['failed', false]],
+  ])
+    assert.deepEqual(stands(polish), expected, JSON.stringify(polish));
+  // The records from when polishing was optional have no `parts`. They are under the rule like any other,
+  // and none is ready for having been readable then: one with no record of Prose at all, or with a status
+  // alone, has not been processed, and a rewrite nobody reviewed waits.
+  assert.deepEqual(stands(undefined), ['earlier', false]);
+  assert.deepEqual(stands({ ...base, status: 'unavailable', detail: 'Prose is not set up: PROSE_API_KEY is not set.' }), ['earlier', false]);
+  assert.deepEqual(stands({ ...base, status: 'kept' }), ['earlier', false]);
+  assert.deepEqual(stands({ ...base, status: 'accepted', email: 'x' }), ['earlier', false]);
+  assert.deepEqual(stands({ ...base, status: 'candidate', candidate: { email: 'x' } }), ['waiting', false]);
+  // Only what the record itself shows for each part is honoured: the agent's decision on a rewrite, and
+  // beside it a part Prose returned no rewrite for, with nothing noted against it.
+  assert.deepEqual(stands({ ...base, status: 'accepted', candidate: { email: 'x' }, email: 'x', review: reviewed }), ['reviewed', true]);
+  assert.deepEqual(stands({ ...base, status: 'accepted', detail: 'Prose answered 500.', candidate: { email: 'x' }, email: 'x', review: reviewed }), ['earlier', false]);
+  assert.deepEqual(stands({ ...base, status: 'accepted', candidate: { email: 'x', linkedin: 'y' }, email: 'x', review: reviewed }), ['earlier', false]);
+
+  // An account whose drafts were saved before the rule, as the document holds them.
+  const domain = 'earlier.example';
+  await researched(domain, { name: 'Earlier Example' });
+  const settledBody = BODY.replace('Worth 20 minutes', 'Is it worth 20 minutes');
+  const old = (key, name, over = {}) => ({ id: key + '-v1', person: key, version: 1, at, to: { name, title: 'Engineering' }, email: { subject: 'Java 8 retirement by June 30', body: BODY }, linkedin: NOTE, findings: [JAVA], feedback: [], ...over });
+  const document = JSON.stringify({
+    domain,
+    drafts: [
+      old('grace-hopper', 'Grace Hopper', { polish: { ...base, status: 'candidate', candidate: { linkedin: 'A rewrite nobody reviewed.' } } }),
+      old('ada-lovelace', 'Ada Lovelace', { polish: { ...base, status: 'accepted', candidate: { email: settledBody }, email: settledBody, review: reviewed } }),
+      // A later version to Grace with no record of Prose at all, as one written before any of this holds none.
+      old('grace-hopper', 'Grace Hopper', { id: 'grace-hopper-v2', version: 2 }),
+    ],
+  });
+  const file = join(storeDir, 'outreach', domain + '.json');
+  mkdirSync(join(storeDir, 'outreach'), { recursive: true });
+  writeFileSync(file, document);
+
+  // Nothing is migrated, and each is read by what its own record shows. The version reviewed then has its
+  // copy. The one with no record of Prose has none, and neither has the one whose rewrite nobody reviewed.
+  const read = await outreach.outreachReadback(domain);
+  assert.deepEqual(read.drafts.map((entry) => [entry.id, entry.processing.state, entry.copy?.body, entry.copy?.linkedin]), [['grace-hopper-v2', 'earlier', undefined, undefined], ['ada-lovelace-v1', 'reviewed', settledBody, NOTE], ['grace-hopper-v1', 'waiting', undefined, undefined]]);
+  assert.ok(!JSON.stringify(read).includes('nobody reviewed'));
+  const brief = (await outreach.outreachBrief(domain, 'grace-hopper')).lastDraft;
+  assert.deepEqual([brief.id, brief.processing, brief.shown], ['grace-hopper-v2', 'earlier', undefined]);
+  assert.match(brief.notShown, /^It was saved before Prose processed every draft, and its record does not show that Prose and the review ran for every part, so this version has not been processed and is not shown to a rep\. .* call polish_draft for it/);
+  // What a rep may send is what a rep may be shown: not the version Prose never processed, though a rep
+  // could read it before.
+  const [toGrace, toAda] = [await outreach.latestDraft(domain, 'grace-hopper'), await outreach.latestDraft(domain, 'ada-lovelace')];
+  assert.deepEqual([toGrace.ready, toGrace.copy, toGrace.draft, toAda.ready, toAda.copy.body], [false, undefined, undefined, true, settledBody]);
+  assert.match(toGrace.note, /^The latest draft to Grace Hopper has not been through Prose and its review, so it has no copy to send\. It was saved before Prose processed every draft/);
+  assert.equal(readFileSync(file, 'utf8'), document);
+
+  // Asked about now, a review made then is not replaced. A version Prose gives nothing for is left exactly
+  // as it was saved, and is as unprocessed as it was: it still has no copy.
+  const env = { PROSE_API_KEY: 'test-key' };
+  await assert.rejects(outreach.polishDraft(domain, 'ada-lovelace', { env, http: async () => new Response('no', { status: 500 }) }), /has been through Prose and your review, and that review stands/);
+  const nothing = await outreach.polishDraft(domain, 'grace-hopper', { env, http: async () => new Response('no', { status: 500 }) });
+  assert.deepEqual([nothing.id, nothing.processing, nothing.copy, nothing.detail], ['grace-hopper-v2', 'earlier', undefined, 'Prose answered 500.']);
+  assert.match(nothing.note, /^Prose did not process it this time, so the version stands as it was: saved before Prose processed every draft, and with no copy to show\./);
+  assert.equal(readFileSync(file, 'utf8'), document);
+  // Once Prose answers, the version has come through like any other: here it returned the same words, so
+  // the draft as written is the copy, and only now can it be shown or sent.
+  const echo = async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content } }] });
+  const through = await outreach.polishDraft(domain, 'grace-hopper', { env, http: echo });
+  assert.deepEqual([through.status, through.processing, through.parts, through.copy.body], ['kept', 'kept', { email: 'unchanged', linkedin: 'unchanged' }, BODY]);
+  const kept = JSON.parse(readFileSync(file, 'utf8')).drafts.find((entry) => entry.id === 'grace-hopper-v2');
+  assert.deepEqual([kept.polish.asks, kept.polish.candidate, kept.email.body, (await outreach.latestDraft(domain, 'grace-hopper')).ready], [1, undefined, BODY, true]);
+
+  // And a version saved now for which Prose did not answer is not sent either, whatever came before it.
+  await outreach.saveDraft(domain, draft({ person: 'grace-hopper', email: { subject: 'Java 8 retirement by June 30', body: BODY.replace('Ada, your', 'Grace, your') }, linkedin: NOTE.replace('Ada, your', 'Grace, your') }), { knowledge, prose: { env, http: async () => new Response('no', { status: 500 }) } });
+  const held = await outreach.latestDraft(domain, 'grace-hopper');
+  assert.deepEqual([held.ready, held.copy, held.draft], [false, undefined, undefined]);
+  assert.match(held.note, /^The latest draft to Grace Hopper has not been through Prose and its review, so it has no copy to send\. Prose was asked and did not answer/);
 });
 
 test('a proof Cognition’s own pages have changed or retired is refused, and the update is what a new draft quotes', async () => {
@@ -513,13 +719,32 @@ test('drafting is its own specialist, asked for by name, and no part of research
   // The account agent and the research specialists have no drafting tool.
   for (const dir of [['tools'], ['subagents', 'buying_group', 'tools'], ['subagents', 'signals', 'tools']]) for (const name of entries(...dir)) assert.doesNotMatch(name, /draft|feedback|polish|prose/i, dir.join('/') + '/' + name);
 
-  // Only drafting reaches Prose, and only its polish tool asks for a rewrite.
+  // Only drafting reaches Prose, and it is asked in one place: the library's own helper, which the save
+  // calls for every version and the polish tool calls again for a version Prose did not process.
   const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
   const files = [...sources(agentDir), ...sources(libDir)];
   const naming = (pattern) => files.filter((file) => pattern.test(readFileSync(file, 'utf8'))).map((file) => file.slice(file.lastIndexOf('/apps/agent/') + 12)).sort();
   assert.deepEqual(naming(/from '[./]+(lib\/)?prose\.ts'/), ['agent/channels/outreach.ts', 'lib/outreach.ts']);
   assert.deepEqual(naming(/\bpolishDraft\(/), ['agent/subagents/outreach/tools/polish_draft.ts', 'lib/outreach.ts']);
   assert.deepEqual(naming(/\bproseRewrite\(/), ['lib/outreach.ts', 'lib/prose.ts']);
+  assert.deepEqual(naming(/\baskProse\(/), ['lib/outreach.ts']);
+  // The order is held in the save itself, whatever a model does: every check first, then Prose, then the
+  // one write that keeps the version with Prose's answer. No tool saves a version any other way, and the
+  // save tool hands the save nothing but the draft and the turn's own stop signal.
+  const library = readFileSync(join(libDir, 'outreach.ts'), 'utf8');
+  const saving = library.slice(library.indexOf('export async function saveDraft('), library.indexOf('// ---------------------------------------------------------------- Feedback'));
+  const [lastCheck, asks, writes] = [saving.indexOf('Not feedback that applies to this account'), saving.indexOf('await askProse('), saving.indexOf('await update<DraftsDoc>(')];
+  assert.ok(lastCheck > 0 && lastCheck < asks && asks < writes, 'the checks, then Prose, then the write');
+  assert.equal([...saving.matchAll(/await askProse\(/g)].length, 1);
+  assert.match(saving, /doc\.drafts = \[\.\.\.doc\.drafts, \{ \.\.\.made, polish \}\]/);
+  assert.deepEqual(naming(/import \{[^}]*\bsaveDraft\b[^}]*\} from '[./]+(lib\/)?outreach\.ts'/), ['agent/subagents/outreach/tools/save_draft.ts']);
+  // Sending reads a draft through one function, which hands out copy only for a version that has come through.
+  assert.deepEqual(naming(/\blatestDraft\(/), ['lib/outreach-delivery.ts', 'lib/outreach.ts']);
+  const sendable = library.slice(library.indexOf('export async function latestDraft('), library.indexOf('// ---------------------------------------------------------------- Readback'));
+  assert.match(sendable, /const stands = processingOf\(draft\);\n  if \(!stands\.ready\) return \{ ready: false as const, note: /);
+  assert.ok(sendable.indexOf('if (!stands.ready) return') < sendable.indexOf('copy: copyOfDraft(draft)'), 'the check comes before any copy is handed out');
+  assert.equal([...library.matchAll(/copyOfDraft\(/g)].length, 4, 'the brief, a tool’s answer, the send path and the readback, each behind the same check');
+  assert.match(text('subagents', 'outreach', 'tools', 'save_draft.ts'), /execute: \(\{ domain, \.\.\.draft \}, ctx\) => saveDraft\(domain, draft, \{ knowledge, prose: \{ signal: ctx\.abortSignal \} \}\),/);
   // The polish tool takes a person and no text, so what Prose is sent cannot come from a model.
   assert.deepEqual(Object.keys(outreachTools.polish_draft.inputSchema.shape), ['domain', 'person']);
   // The library calls nothing but the store, and the adapter makes one request.
@@ -533,9 +758,26 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.match(root, /Nothing is sent\. The rep reviews and sends/);
   const guide = text('subagents', 'outreach', 'instructions.md');
   assert.match(guide, /You send nothing and research nothing/);
-  assert.match(guide, /`polish_draft` is optional and comes last/);
+  // Prose is no choice of the specialist's or the rep's, and what a rep is shown is `copy` and nothing else.
+  assert.match(guide, /Every save goes through Prose\. `save_draft` sends what it saved to Prose itself, so you do not ask for it and cannot skip it/);
+  assert.doesNotMatch(guide, /`polish_draft` is optional/);
+  assert.match(guide, /Prose and your review are not the rep’s to ask for or to waive: every version goes through both/);
+  assert.match(guide, /Never put outreach text in your reply that did not come back as `copy`/);
+  assert.match(guide, /A failed, skipped or waiting version is not a reviewed one\. Never describe it as checked, and never show its text, as you wrote it or as Prose rewrote it/);
+  assert.match(guide, /Give none of the draft’s text, and do not say it was checked/);
+  assert.match(outreachTools.save_draft.description, /is then sent to Prose by the server, the email body and the note and nothing else, on every save: you do not ask for it and cannot skip it/);
+  assert.match(outreachTools.save_draft.description, /with no `copy` there is nothing to show, neither a candidate nor the draft as you wrote it/);
+  assert.match(outreachTools.polish_draft.description, /call this only when a version has not come through/);
+  // Every kind of text a rep could send is a version saved there, and the account agent writes none,
+  // in a Slack thread as anywhere else.
+  assert.match(guide, /a first email, a reply, a follow-up, a LinkedIn message, a connection note, and every revision of one, however small the change/);
+  assert.match(root, /\*\*You write no outreach text\.\*\* Every text a rep could send comes from `outreach`, whatever the rep calls it: an email, a reply, a follow-up, a LinkedIn message, a connection note, and every revision of one/);
+  assert.match(root, /Never write, shorten, translate or reword a draft yourself/);
+  assert.match(root, /A draft that has not been through Prose and its check is not one to hand the rep/);
+  assert.match(text('channels', 'slack.ts'), /Write and reword no outreach text yourself, however small the change: every version comes from outreach/);
+  assert.match(text('subagents', 'outreach', 'agent.ts'), /It is the only writer of outreach text, whatever the rep calls it/);
   // A rewrite is a candidate until this specialist has compared its meaning, and the tool says so too.
-  assert.match(guide, /It returns a candidate, never the copy/);
+  assert.match(guide, /returns a candidate, never the copy/);
   assert.match(guide, /The tool checks the words\. You check the meaning, and nothing else does/);
   assert.match(guide, /\*\*Every qualifier, and what it attaches to\.\*\*/);
   assert.match(guide, /`decline` when in doubt/);
@@ -684,8 +926,19 @@ test('a saved draft that cites a withheld finding is read by nobody, is kept as 
   const before = saved(domain).drafts.find((entry) => entry.id === 'ada-lovelace-v2');
 
   // The handle is held on a provider's word alone, so the finding is withheld, and the version that cites
-  // it with it, although it cites the company's own page too. A rep is read the other version, whole.
+  // it with it, although it cites the company's own page too.
   await held(candidate);
+  // Prose is asked about the version that may be read and is sent nothing of the other. Both were saved
+  // with Prose not set up, so this is also what brings the readable one through.
+  const sent = [];
+  const echo = async (_url, init) => {
+    const copy = JSON.parse(init.body).messages[1].content;
+    sent.push(copy);
+    return Response.json({ choices: [{ message: { content: copy } }] });
+  };
+  const polished = await outreach.polishDraft(domain, 'ada-lovelace', { env: { PROSE_API_KEY: 'test-key' }, http: echo });
+  assert.deepEqual([polished.id, polished.status, polished.processing, sent], ['ada-lovelace-v1', 'kept', 'kept', [blogBody, blogNote]]);
+  // A rep is read the other version, whole.
   const read = await outreach.outreachReadback(domain);
   assert.deepEqual(read.drafts.map((entry) => [entry.id, entry.copy]), [['ada-lovelace-v1', { subject: 'Java 8 retirement by June 30', body: blogBody, linkedin: blogNote }]]);
   assert.ok(!JSON.stringify(read).includes('hard ones'));
@@ -695,24 +948,17 @@ test('a saved draft that cites a withheld finding is read by nobody, is kept as 
   const brief = await outreach.outreachBrief(domain, undefined, yearOn);
   assert.deepEqual([await ids(yearOn), brief.findings.map((entry) => [entry.id, entry.timing.stands]), brief.lastDraft.id, brief.lastDraft.email.body], [['ada-lovelace-v1'], [[JAVA, 'aged']], 'ada-lovelace-v1', blogBody]);
   assert.ok(!JSON.stringify(brief).includes('hard ones'));
-  // Prose is sent the copy of the version that may be read and nothing of the other, and feedback is
-  // about the version the rep could see.
-  const sent = [];
-  const echo = async (_url, init) => {
-    const copy = JSON.parse(init.body).messages[1].content;
-    sent.push(copy);
-    return Response.json({ choices: [{ message: { content: copy } }] });
-  };
-  const polished = await outreach.polishDraft(domain, 'ada-lovelace', { env: { PROSE_API_KEY: 'test-key' }, http: echo });
-  assert.deepEqual([polished.id, polished.status, sent], ['ada-lovelace-v1', 'kept', [blogBody, blogNote]]);
+  // Feedback is about the version the rep could see.
   assert.equal((await outreach.recordFeedback(domain, { text: 'Open with the deadline, not the post.', scope: 'account', person: 'ada-lovelace' })).about, 'ada-lovelace-v1');
   // Nothing was deleted or rewritten, and the next version does not take the withheld one's number.
   assert.deepEqual(saved(domain).drafts.find((entry) => entry.id === 'ada-lovelace-v2'), before);
   assert.equal((await keep()).id, 'ada-lovelace-v3');
   assert.deepEqual([saved(domain).drafts.map((entry) => entry.id), await ids()], [['ada-lovelace-v1', 'ada-lovelace-v2', 'ada-lovelace-v3'], ['ada-lovelace-v3', 'ada-lovelace-v1']]);
 
-  // The public check confirms the handle. The version is read again as it was saved.
+  // The public check confirms the handle. The version is read again as it was saved, which is as a
+  // version Prose was never asked about: being read again does not give it copy to show.
   await held(confirmed);
   const restored = await outreach.outreachReadback(domain);
-  assert.deepEqual([restored.drafts.map((entry) => entry.id), restored.drafts[1].copy], [['ada-lovelace-v3', 'ada-lovelace-v2', 'ada-lovelace-v1'], { subject: 'Last 12 Java 8 services', body, linkedin: note }]);
+  assert.deepEqual(restored.drafts.map((entry) => [entry.id, entry.processing.state]), [['ada-lovelace-v3', 'skipped'], ['ada-lovelace-v2', 'skipped'], ['ada-lovelace-v1', 'kept']]);
+  assert.deepEqual([restored.drafts[1].email, restored.drafts[1].linkedin, restored.drafts[1].copy], [{ subject: 'Last 12 Java 8 services', body }, note, undefined]);
 });

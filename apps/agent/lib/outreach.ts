@@ -35,12 +35,13 @@
 //     compared its meaning and accepted it. A version is read back as copy only once that has run its
 //     course (processingOf). One whose rewrite still waits for the review, one Prose did not answer for
 //     and one Prose was never asked about are each saved, named for which they are, and shown to nobody.
-//     A version saved before this rule is read as it was then.
+//     A version saved before this rule is under it too: it is shown and sent only where its own record
+//     shows the review of every part, and otherwise once it has been brought through like any other.
 //
 // Nothing here sends a message, and nothing here writes to the account record. Drafts and notes are their
 // own documents beside the accounts: outreach/<domain>.json, which also holds the requests, and
-// outreach/feedback.json. The account page reads the first only for its “Draft outreach” popup
-// (apps/web/lib/outreach.ts), and writes neither.
+// outreach/feedback.json. The web draft dialog reads the first. Slack delivery reads the saved draft
+// when a rep opens their private review in lib/outreach-delivery.ts.
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -733,6 +734,14 @@ const written = (draft: Draft, kind: CopyKind) => (kind === 'email' ? draft.emai
 const unprocessed = (part?: PartResult) => !part || part.result === 'failed' || part.result === 'skipped';
 // A part whose rewrite has not been reviewed. A record with no `parts` is from when polishing was optional.
 const pending = (polish: Polish | undefined, kind: CopyKind) => Boolean(polish) && !polish!.review?.[kind] && (polish!.parts ? polish!.parts[kind]?.result === 'candidate' : polish!.status === 'candidate' && Boolean(polish!.candidate?.[kind]));
+// Whether a record with no `parts`, from when polishing was optional, shows for itself that one part came
+// through Prose and the review. It does in two cases and no other. The agent's decision on that part's
+// rewrite is on the record. Or the same record holds a decision on the other part, Prose returned no
+// rewrite for this one, and nothing is noted against it: a part Prose did not answer for, or whose
+// rewrite the server refused, left a `detail`, and a `detail` names no part, so a record with one settles
+// nothing it holds no decision on. A status alone is never enough.
+const settledThen = (polish: Polish, kind: CopyKind) =>
+  Boolean(polish.review?.[kind]) || (!polish.candidate?.[kind] && !polish.detail && (polish.status === 'accepted' || polish.status === 'declined') && KINDS.some((other) => Boolean(polish.review?.[other])));
 
 // Where a version stands with Prose and the review, and whether a rep may be shown it. Every reader of a
 // saved draft asks this, and `ready` is the only thing that lets copy out.
@@ -741,7 +750,13 @@ const pending = (polish: Polish | undefined, kind: CopyKind) => Boolean(polish) 
 //   waiting   a rewrite has not been reviewed
 //   failed    Prose was asked about a part and did not answer
 //   skipped   Prose was not asked about a part
-//   earlier   saved before Prose processed every draft, and read as it was then: nothing is taken from a rep
+//   earlier   saved before Prose processed every draft, with no record that Prose and the review ran for
+//             every part. It is under the rule like any other version: it has no copy until they have
+// A version saved before the rule is not ready for having been readable then. One with no record of Prose
+// at all, or with only a status, is `earlier`, and is brought through like a version saved today: Prose
+// is asked about it as it was saved (polishDraft), or a new version is written. Only what its own record
+// shows for each part is honoured (settledThen), and then it is `reviewed`. Nothing is migrated for this:
+// the saved version is as it was, and what is read of it is what changed.
 export type Processing = { state: 'reviewed' | 'kept' | 'waiting' | 'failed' | 'skipped' | 'earlier'; ready: boolean; note: string };
 const STANDS = {
   reviewed: 'Prose rewrote it, and the outreach agent compared the rewrite with the draft and its evidence and settled it.',
@@ -749,13 +764,17 @@ const STANDS = {
   waiting: 'A rewrite from Prose waits for the outreach agent’s review, so nothing of this version is shown to a rep yet.',
   failed: 'Prose was asked and did not answer, so this version has not been processed and is not shown to a rep.',
   skipped: 'Prose was not asked, so this version has not been processed and is not shown to a rep.',
-  earlier: 'Saved before Prose processed every draft, and read as it was then.',
+  earlier: 'It was saved before Prose processed every draft, and its record does not show that Prose and the review ran for every part, so this version has not been processed and is not shown to a rep.',
 } as const;
 export function processingOf(draft: Pick<Draft, 'polish'>): Processing {
   const polish = draft.polish;
-  const read = (state: Processing['state'], why?: string): Processing => ({ state, ready: state === 'reviewed' || state === 'kept' || state === 'earlier', note: STANDS[state] + (why ? ' ' + why : '') });
+  const read = (state: Processing['state'], why?: string): Processing => ({ state, ready: state === 'reviewed' || state === 'kept', note: STANDS[state] + (why ? ' ' + why : '') });
   const parts = polish?.parts;
-  if (!polish || !parts) return read(polish?.review && (polish.status === 'accepted' || polish.status === 'declined') ? 'reviewed' : 'earlier');
+  if (!polish || !parts) {
+    // A rewrite nobody reviewed waits as it would on a version saved today.
+    if (polish && KINDS.some((kind) => pending(polish, kind))) return read('waiting');
+    return read(polish && KINDS.every((kind) => settledThen(polish, kind)) ? 'reviewed' : 'earlier');
+  }
   const results = KINDS.map((kind) => parts[kind]?.result);
   if (KINDS.some((kind) => pending(polish, kind))) return read('waiting');
   // A part with no answer on the record is read as one Prose did not answer for, never as processed.
@@ -768,6 +787,9 @@ export function processingOf(draft: Pick<Draft, 'polish'>): Processing {
 export const copyOfDraft = (draft: Draft) => ({ subject: draft.email.subject, body: draft.polish?.email ?? draft.email.body, linkedin: draft.polish?.linkedin ?? draft.linkedin });
 // What must survive a rewrite even where it opens a sentence: the contact and the company.
 const protectedOf = (draft: Draft, account: Account | null) => [draft.to.name.split(' ')[0], account?.identity.name ?? ''];
+// The findings a rewrite of a saved version is checked against. Only those that may be read: one a draft
+// cited before it was withheld is not evidence for a rewrite.
+const readableFindings = (account: Account | null) => (account ? standingSignals(account) : undefined)?.findings ?? [];
 // The one word that sums up the parts, for a reader that looks no further.
 const summed = (parts: Parts, review: Polish['review'], settled: Texts): Polish['status'] => {
   const state = processingOf({ polish: { status: 'kept', provider: PROSE, at: '', parts, review } }).state;
@@ -830,7 +852,8 @@ const NEXT = {
     'Prose did not answer, so this version has not been processed and has no copy to show. Call polish_draft once to ask Prose again. If it still does not answer, tell the rep that a draft is saved and is not ready, and why. Show none of its text.',
   skipped:
     'Prose was not asked, so this version has not been processed and has no copy to show. If `detail` names something in the copy, write the copy without it and save a new version. Otherwise tell the rep that a draft is saved and is not ready, and why. Show none of its text.',
-  earlier: 'Saved before Prose processed every draft, and read as it was then. `copy` is what the rep was shown.',
+  earlier:
+    'It was saved before Prose processed every draft, and its record does not show that Prose and your review ran for every part, so it has no copy to show. Call polish_draft once: Prose is asked about it as it was saved, and you settle what it returns with review_polish. If Prose does not answer, tell the rep that a draft is saved and is not ready, and why. Show none of its text.',
 } as const;
 const LEFT = '`parts` names a part Prose has not processed. After the review, call polish_draft for it.';
 function standingOf(draft: Draft, findings: Finding[]) {
@@ -884,24 +907,32 @@ const savePolish = (domain: string, id: string, polish: Polish, listed: { person
 //     evidence, for the review. This is how a turn picks up a review that an earlier turn left undone.
 //   A version that has come through is refused. Its review is the agent's own and is not replaced by
 //     asking again, so the copy changes only with a new version.
-//   A version saved before Prose processed every draft has no part on record, so both are asked about. One
-//     the agent reviewed then is refused like any other reviewed version.
+//   A version saved before Prose processed every draft has no part on record, so both are asked about, and
+//     this is how such a version is brought through. One whose own record shows the review of every part
+//     (processingOf) is refused like any other reviewed version. If Prose gives nothing for it, its record
+//     is not touched: it is as unprocessed as it was, and still has no copy.
 export async function polishDraft(domain: string, personKey: string, deps: ProseDeps = {}, nowMs = Date.now()) {
   const account = await readAccount(domain);
   const draft = latestFor(await draftsOf(domain, account), personKey);
   if (!draft) throw new Error(`No draft is saved for “${personKey}” at ${domain}. Save one with save_draft first.`);
-  // Only findings that may be read: one a draft cited before it was withheld is not evidence for a rewrite.
-  const findings = (account ? standingSignals(account) : undefined)?.findings ?? [];
+  const findings = readableFindings(account);
   const answer = (polish: Polish | undefined) => ({ id: draft.id, email: draft.email, linkedin: draft.linkedin, ...standingOf({ ...draft, polish }, findings) });
   const stands = processingOf(draft).state;
   if (stands === 'waiting') return answer(draft.polish);
-  // A record from when polishing was optional is replaced whole, unless it holds the agent's review.
+  // A record from when polishing was optional is replaced whole, unless it shows the review of every part.
   const before = draft.polish?.parts ? draft.polish : undefined;
   const open = before?.parts ? KINDS.filter((kind) => unprocessed(before.parts?.[kind])) : stands === 'reviewed' ? [] : [...KINDS];
   if (!open.length) throw new Error(`The latest draft for “${personKey}” has been through Prose${stands === 'reviewed' ? ' and your review, and that review stands' : ' for every part'}, so there is nothing to ask again. To change the copy, save a new version with save_draft.`);
   const asks = (before?.asks ?? (before ? 1 : 0)) + 1;
   if (asks > MAX_ASKS) throw new Error(`Prose has been asked about this version ${MAX_ASKS} times and has not processed it. Do not ask again for it. Tell the rep that the draft is saved and is not ready, and why. A new version saved with save_draft is asked about afresh.`);
-  const polish = recordOf(await askProse({ email: written(draft, 'email'), linkedin: written(draft, 'linkedin') }, open, protectedOf(draft, account), deps), asks, before);
+  const asked = await askProse({ email: written(draft, 'email'), linkedin: written(draft, 'linkedin') }, open, protectedOf(draft, account), deps);
+  // A version from before the rule, for which Prose gave nothing this time, is left exactly as it was
+  // saved. It had no copy before the ask and has none after it, and the answer says so.
+  if (!before && KINDS.every((kind) => unprocessed(asked.parts[kind]))) {
+    const why = [...new Set(KINDS.map((kind) => asked.parts[kind]?.reason).filter((reason): reason is string => Boolean(reason)))].join(' ');
+    return { ...answer(draft.polish), ...(why ? { detail: why } : {}), note: 'Prose did not process it this time, so the version stands as it was: saved before Prose processed every draft, and with no copy to show. Tell the rep that a draft is saved and is not ready, and why, or write a new version with save_draft. Show none of its text.' };
+  }
+  const polish = recordOf(asked, asks, before);
   await savePolish(domain, draft.id, polish, { person: draft.person, nowMs });
   return answer(polish);
 }
@@ -945,8 +976,30 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
   const polish: Polish = { ...before, ...settled, review: reviewed, status: before.parts ? summed(before.parts, reviewed, texts) : Object.keys(texts).length ? 'accepted' : 'declined' };
   await savePolish(domain, draft.id, polish, { person: draft.person, nowMs });
   // `email` and `linkedin` are the draft as written, as in every tool's answer. `copy` is what to show.
-  const findings = (account ? standingSignals(account) : undefined)?.findings ?? [];
-  return { id: draft.id, email: draft.email, linkedin: draft.linkedin, ...standingOf({ ...draft, polish }, findings) };
+  return { id: draft.id, email: draft.email, linkedin: draft.linkedin, ...standingOf({ ...draft, polish }, readableFindings(account)) };
+}
+
+// ---------------------------------------------------------------- The draft a rep may send
+// The latest version saved for a person, or for whoever the account's most recent draft is to, with the
+// copy a rep is shown and the contact as the account record holds them today. This is all that sending
+// reads of a draft (lib/outreach-delivery.ts): the text is the saved copy and the recipient is the
+// record's, so neither can come from a model. It reads the records and changes nothing.
+//
+// What may be sent is what may be shown, and no more. A version has copy only once Prose has answered for
+// it and the agent has reviewed what Prose returned (processingOf). One that is waiting, failed or
+// skipped is not ready here either, so it is never put in a review to send, and a review made earlier
+// closes when the press finds the latest version is one of those. No earlier version stands in for it.
+export async function latestDraft(domain: string, personKey?: string) {
+  const account = await readAccount(domain);
+  if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
+  const drafts = await draftsOf(domain);
+  const draft = latestFor(drafts, personKey ?? drafts.at(-1)?.person ?? '');
+  if (!draft) return { ready: false as const, note: personKey ? `No draft is saved for “${personKey}” at ${domain}. Ask for one first.` : `No draft is saved for ${domain}. Ask for one first.` };
+  const person = account.people[draft.person];
+  if (!person?.publishedAt) return { ready: false as const, note: `${draft.to.name} is no longer a published person at ${domain}, so the draft to them is not sent.` };
+  const stands = processingOf(draft);
+  if (!stands.ready) return { ready: false as const, note: `The latest draft to ${draft.to.name} has not been through Prose and its review, so it has no copy to send. ${stands.note} Have outreach bring it through first, which asks Prose again, and give the rep the draft it returns.` };
+  return { ready: true as const, draft, copy: copyOfDraft(draft), to: contactOf(person, domain) };
 }
 
 // ---------------------------------------------------------------- Readback

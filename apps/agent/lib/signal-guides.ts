@@ -43,10 +43,12 @@ export const SIGNAL_GUIDES = {
     name: 'Competing tools',
     source: 'agent/skills/cognition-competition/SKILL.md',
     description:
-      'Use when you search for the agentic tools this company’s engineers use: the names of the coding agents, cloud agents and AI reviewers in the market, as search terms. Search terms only, never evidence that the account uses any of them.',
-    reading: `**What you use.** The product and vendor names, as terms to search this company’s repositories, engineering writing, job posts and public posts for. A tool you would not have thought to look for is the point of reading this.
+      'Use when you search for the agentic tools this company’s engineers use: the names of the coding agents, cloud agents, AI reviewers, on-call and security agents in the market, and where each leaves a trace in a company’s own sources. Search terms and places to look only, never evidence that the account uses any of them.',
+    reading: `**What you use.** The product and vendor names in sections 3 to 5, as terms to search this company’s repositories, engineering writing, job posts and public posts for. A tool you would not have thought to look for is the point of reading this: a reviewer, an on-call or security agent, or an agent platform built in-house, as well as a coding agent. Section 6 says where a tool leaves a trace in a company’s own sources: a bot account on its pull requests, a set-up file in a repository, a role that names it. Those are places to look. What you find there shows what the source you read shows, and no more. A scout has none of this, so when you hand a lane to one, put the names and the traces to look for in your message.
 
-**What you leave.** Every comparison, benchmark, price and positioning line. Whether a tool is better or worse than Devin is not yours to say and never goes on the account page. A tool is recorded only as far as this company’s own sources show its engineers use it.`,
+**What you leave.** Every comparison, benchmark, price, wedge, ranking, threat level and objection. Whether a tool is better or worse than Devin is not yours to say and never goes on the account page. A tool is recorded only as far as this company’s own sources show its engineers use it. That a tool is being shut down is Cognition’s dated note about its vendor. It is a reason to look for that tool here. It is not a finding about this company, and it is no deadline of theirs unless their own source says so.
+
+**When the guide is not enough.** The guide is condensed. \`competitive_reference\` reads the research behind it: ask it for a category when a lane needs more names than the guide gives, or for one tool by name when a source here names something you do not recognise. Read what it returns exactly as you read this guide. It is never a search and never evidence.`,
   },
 } as const satisfies Record<string, Guide>;
 export type SignalGuide = keyof typeof SIGNAL_GUIDES;
