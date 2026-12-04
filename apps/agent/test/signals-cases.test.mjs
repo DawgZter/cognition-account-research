@@ -3,7 +3,7 @@
 // that is decided on a stated day, and the follow-up to an incident. The cases come from ideas in
 // Cognition's guides (the fit signals for reliability pain and for a competitor already in use, the code
 // review and internal agent lines of the competition guide). Nothing from a guide is used as evidence.
-// Everything here is made up: invented companies, people and pages, a temporary store, no provider and no
+// The original cases use invented companies, people and pages. The Modal replay uses public excerpts. All use a temporary store, no provider and no
 // network.
 //
 // Each call goes through the tool's own input schema and then the library, as the tool files do. The first
@@ -149,6 +149,108 @@ const reaches = async (t, domain) => {
   return page;
 };
 const ids = {};
+
+test('a late buying-group customer story leads to scoped Devin and Review records and an expansion question', async () => {
+  const domain = 'modal.com';
+  const org = 'modal-labs';
+  const story = 'https://devin.ai/customers/modal';
+  const pr = 'https://github.com/modal-labs/modal-examples/pull/1637';
+  const reviewUrl = pr + '#pullrequestreview-6158756396';
+  const workflow = "first used Devin to answer technical questions from new sales opportunities using Modal's own code as context";
+  const reviewText = 'Devin Review found 2 findings. Devin automatically fixed all 2 findings.';
+  const session = 'Link to Devin session: https://modal.devinenterprise.com/sessions/dbf16ddf5787409a9679b2cb0e9285ec';
+  web.set(story, workflow);
+  web.set(pr, [session, 'Requested by: @oacharles', reviewText].join('\n'));
+
+  await open(domain, 'Modal');
+  assert.deepEqual((await research.reviewAccount(domain)).buyingGroup, []);
+  const chris = person('Chris Prinz', 'GTM Engineer');
+  chris.buyingRole = { label: 'Practitioner', basis: 'evidence', rationale: 'Named in ' + story };
+  await updateAccount(domain, (account) => { account.people[chris.key] = chris; });
+  const late = await research.reviewAccount(domain);
+  assert.ok(late.buyingGroup[0].rationale.includes(story));
+  assert.deepEqual(late.signals.tools, []);
+
+  const query = signalTools.read_github.inputSchema.parse({ domain, org, pullRequestTerm: 'Devin session' });
+  assert.equal((await signals.readGithub(domain, query, deps)).read, false);
+  const github = {
+    ...deps,
+    http: async (address) => {
+      const url = new URL(address);
+      assert.equal(url.origin, 'https://api.github.com');
+      if (url.pathname === '/orgs/modal-labs') return Response.json({ login: org, blog: 'https://modal.com' });
+      if (url.pathname === '/orgs/modal-labs/repos') return Response.json([]);
+      assert.equal(url.pathname, '/search/issues');
+      assert.equal(url.searchParams.get('q'), 'org:modal-labs is:pr is:public in:title,body "Devin session"');
+      return Response.json({ items: [{ html_url: pr, title: 'Fix 19 broken modal.com docs links in example comments' }], incomplete_results: false });
+    },
+  };
+  assert.equal((await signals.readGithub(domain, { org }, github)).confirmed, true);
+  const before = (await research.reviewAccount(domain)).signals.allowance.githubRequests.used;
+  const search = await signals.readGithub(domain, query, github);
+  assert.deepEqual(search.pullRequests.map((entry) => entry.url), [pr]);
+  assert.equal((await research.reviewAccount(domain)).signals.allowance.githubRequests.used, before + 1);
+  assert.equal((await signals.readGithub(domain, { org, pullRequestTerm: 'x" org:elsewhere' }, deps)).read, false);
+
+  const vendor = cite(story, workflow, 'Cognition describes Chris Prinz using Devin for technical sales questions.', { relation: 'vendor_claim' });
+  const gtm = { name: 'Devin', category: 'Cloud agent', team: 'GTM engineering', people: [{ name: chris.name }], use: vendor.supports, sources: [vendor] };
+  await assert.rejects(tool(domain, { ...gtm, adoption: 'in_use' }), /support “reported” at most/);
+  await tool(domain, { ...gtm, adoption: 'reported' });
+  for (const relation of ['marketing', 'product_integration']) {
+    await assert.rejects(tool(domain, { ...gtm, sources: [{ ...vendor, relation }], adoption: 'reported' }), /not recorded/);
+  }
+  const observed = (url, passage, supports) => cite(url, passage, supports, { relation: 'own_repository', date: '2026-12-02' });
+  const recordPR = (name, category, url, passage, use) => tool(domain, {
+    name, category, team: 'Not stated', adoption: 'in_use', use, sources: [observed(url, passage, use)],
+  });
+  await recordPR('Devin', 'Cloud agent', pr, session, 'Requested session for a docs change in modal-examples.');
+  await recordPR('Devin Review', 'Code review', reviewUrl, reviewText, 'Reviewed the docs change in modal-examples.');
+  const { signals: saved } = await research.reviewAccount(domain);
+  assert.deepEqual(saved.tools.map(({ name, team, adoption }) => [name, team, adoption]), [
+    ['Devin', 'GTM engineering', 'reported'], ['Devin', 'Not stated', 'in_use'], ['Devin Review', 'Not stated', 'in_use'],
+  ]);
+  const [gtmTool, cloudTool, reviewTool] = saved.tools;
+  assert.deepEqual(gtmTool.people, [chris.key]);
+  assert.equal(gtmTool.evidence[0].url, story);
+  assert.equal(cloudTool.evidence[0].url, pr);
+  assert.equal(reviewTool.evidence[0].passage, reviewText);
+  assert.equal(saved.findings.length, 0);
+  const message = 'Cognition describes Chris using Devin for technical sales questions. Ask whether that still helps and which questions his team still handles manually.';
+  await recommend(domain, { person: gtmTool.people[0], message });
+  const account = await readAccount(domain);
+  assert.equal(account.outreach.message, message);
+  assert.deepEqual(account.outreach.findings, []);
+  assert.equal(account.outreach.whyNow, undefined);
+  await close(domain);
+});
+
+test('a customer directory leads to an unfamiliar workflow agent whose scope comes from the practitioner', async () => {
+  const domain = 'bench.example.com';
+  const practitioner = person('Rae Shah', 'Performance Engineer');
+  await open(domain, 'Bench', practitioner);
+  const directory = 'https://optimizer.example.org/customers';
+  const testimonial = 'https://optimizer.example.org/stories/bench';
+  const report = 'https://bench.example.com/engineering/benchmark-runs';
+  const quote = 'Rae Shah used Orbit to tune the inference benchmark for the performance team.';
+  const observation = 'On the performance team I ran Orbit against our inference benchmark to minimize latency while keeping accuracy fixed.';
+  web.set(directory, 'Customers and partners include Bench.');
+  web.set(testimonial, quote);
+  web.set(report, observation);
+
+  const use = { name: 'Orbit', category: 'Workflow automation', team: 'Performance', use: 'Tunes the inference benchmark for latency.', people: [{ name: practitioner.name }] };
+  const logo = cite(directory, web.get(directory), 'Lists the company among customers and partners.', { relation: 'marketing' });
+  await assert.rejects(tool(domain, { ...use, adoption: 'reported', sources: [logo] }), /not recorded/);
+  const study = cite(testimonial, quote, 'The vendor describes a specific benchmark workflow.', { relation: 'vendor_claim' });
+  await tool(domain, { ...use, adoption: 'reported', sources: [study] });
+  const firsthand = cite(report, observation, 'Rae describes the benchmark and the outcome she optimized.', { relation: 'employee_statement', author: { name: practitioner.name } });
+  await tool(domain, { ...use, adoption: 'in_use', sources: [firsthand, study] });
+  const { signals: saved } = await research.reviewAccount(domain);
+  assert.equal(saved.tools.length, 1);
+  assert.deepEqual([saved.tools[0].name, saved.tools[0].team, saved.tools[0].adoption], ['Orbit', 'Performance', 'in_use']);
+  assert.deepEqual(new Set(saved.tools[0].evidence.map((source) => source.url)), new Set([report, testimonial]));
+  assert.equal(saved.findings.length, 0);
+  await close(domain);
+});
 
 test('a developer-tools company: the launch is refused, its own agent is a tool, and with no finding nobody drafts', async (t) => {
   await open(A, 'Tindle', person('Ines Okafor', 'Staff Engineer'), person('Jonas Feld', 'VP of Engineering'));

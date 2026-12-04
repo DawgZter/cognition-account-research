@@ -1354,6 +1354,7 @@ export async function reviewAccount(domain: string) {
       title: person.title,
       role: person.buyingRole?.label,
       basis: person.buyingRole?.basis,
+      rationale: person.buyingRole?.rationale,
       firstContact: person.key === account.recommendation?.person || undefined,
       email: person.email.status,
       phone: person.phone.status,

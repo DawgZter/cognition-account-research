@@ -524,8 +524,8 @@ async function github(path: string, deps: SignalDeps): Promise<any> {
     await sleep(600, undefined, { signal: deps.signal });
   }
 }
-export type GithubQuery = { org: string; repo?: string };
-// Reads a GitHub organisation's public repositories, or one repository's agent set-up files. The
+export type GithubQuery = { org: string; repo?: string; pullRequestTerm?: string };
+// Lists public repositories, reads agent setup files, or searches a confirmed organisation’s public PRs. The
 // organisation is confirmed as the company's when its profile lists the account's domain, or when it
 // carries the company's name and a page on the company's own site links to it (lib/github-orgs.ts). What
 // an earlier run saved for it is kept as it was saved and read by that rule. A repository of an
@@ -535,10 +535,26 @@ export async function readGithub(domain: string, query: GithubQuery, deps: Signa
   const org = clean(query.org).replace(/^@/, '');
   const repo = clean(query.repo);
   if (!ORG_NAME.test(org) || (repo && !REPO_NAME.test(repo))) return { read: false as const, error: 'Give the organisation’s name as it appears in its GitHub address, and a repository’s name if you want one.' };
-  const wanted = repo ? 3 : 2;
+  const term = query.pullRequestTerm?.trim();
+  if (query.pullRequestTerm !== undefined) {
+    if (!term || !/^[\p{L}\p{N} ._@/\[\]-]{1,80}$/u.test(term)) return { read: false as const, error: 'Give one product name, bot name or session marker to search for.' };
+    if (!ownedOrgs(account).some((entry) => entry.name.toLowerCase() === org.toLowerCase())) return { read: false as const, error: 'Confirm the organisation before searching its pull requests.' };
+  }
+  const wanted = term ? 1 : repo ? 3 : 2;
   if (!(await reserve(domain, 'githubReads', wanted))) return { read: false as const, error: `This run allows ${githubAllowance()} GitHub requests and has used them.` };
-  const done = await startStep(domain, repo ? `Read ${org}/${repo} on GitHub` : `List the public repositories of ${org}`, 'GitHub');
+  const scope = repo ? `${org}/${repo}` : org;
+  const action = term ? `Search public pull requests in ${scope} for ${term}` : repo ? `Read ${scope} on GitHub` : `List the public repositories of ${org}`;
+  const done = await startStep(domain, action, 'GitHub');
   try {
+    if (term) {
+      const q = `${repo ? 'repo' : 'org'}:${scope} is:pr is:public in:title,body "${term}"`;
+      const params = new URLSearchParams({ q, sort: 'created', order: 'desc', per_page: '5' });
+      const result = await github('/search/issues?' + params, deps);
+      if (!Array.isArray(result?.items)) throw new Error('GitHub returned no search response.');
+      const pullRequests = result.items.map((item: { html_url: string; title: string }) => ({ url: item.html_url, title: item.title }));
+      await done('done', `${pullRequests.length} public pull request leads`);
+      return { read: true as const, pullRequests, incomplete: result.incomplete_results === true, note: 'Read the PR and check who requested the work or performed the review before citing it.' };
+    }
     if (!repo) {
       const profile = await github(`/orgs/${org}`, deps);
       if (!profile) {
@@ -1095,7 +1111,13 @@ export function signalsReadback(account: Account, nowMs = Date.now()) {
       strongest: finding === lead || undefined,
       confirmedInThisRun: inRun(finding.confirmedAt),
     })),
-    tools: signals.tools.map((tool) => ({ id: tool.id, name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use, sources: tool.sources.length, confirmedInThisRun: inRun(tool.confirmedAt) })),
+    tools: signals.tools.map((tool) => ({
+      id: tool.id, name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use,
+      people: tool.people.map((person) => person.key ?? person.name),
+      sources: tool.sources.length,
+      evidence: tool.sources.map(({ url, date, relation, passage }) => ({ url, date, relation, passage })),
+      confirmedInThisRun: inRun(tool.confirmedAt),
+    })),
     // Every account the record holds, with whether it stands as the company's today (lib/github-orgs.ts).
     // One that does not is a candidate: read_github says whether its profile ties it to the company.
     githubOrganisations: signals.orgs.map((org) => ({ name: org.name, confirmed: Boolean(orgStanding(org, companyOf(account))) })),
