@@ -1,9 +1,16 @@
 // The research operations. Agent tools and the scripted pass both call these, so every path records
 // the same evidence in the same way. Each operation writes to the account as soon as its lookup settles.
+//
+// An operation does what its caller asked for and starts nothing else. Reading the roster reads the
+// roster: the reporting tree, the photos a people list arrives with, the photo pass over the rows, the
+// contact card of a published person and the portrait on it are each their own operation, behind a tool
+// the agent chooses to call (or a step the scripted pass lists). Nothing is launched when a turn ends,
+// and recording a pass's outcome looks nothing up. What a run may spend is counted on the run, whoever
+// asks: see contactAllowance, portraitAllowance and orgPhotoBudget.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { deployed, playRef, ProviderError, runPlay } from './deepline.ts';
-import { enrichPhoto, saveListedPhotos, startOrgPhotoPass } from './photos.ts';
+import { enrichPhoto, orgPhotoCounts, orgPhotoPassAlive, orgPhotoWork, portraitAllowance, reconcileRowPortraits, saveListedPhotos, startOrgPhotoPass } from './photos.ts';
 import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle } from './roles.ts';
@@ -468,18 +475,31 @@ async function lookUpPhone(domain: string, person: Person, company: string | und
     return settle(domain, person.key, 'phone', { status: 'error', source: 'Deepline person-to-phone', detail: failure(error) });
   }
 }
-// Email and phone settle independently, and both are looked up unless a caller names one. A value that is
-// already found and validated is reused, not bought again, and so is the answer to a lookup this run has
-// already made. Anything else is looked up: a field never tried, and one an earlier run missed, failed on
-// or left for lack of allowance, which is how a refresh retries it.
-export async function enrichContact(domain: string, key: string, fields: Field[] = ['email', 'phone'], signal?: AbortSignal) {
-  const account = await openAccount(domain);
+// A published person's contact card has three fields: a work email, a phone and a portrait. Each is its
+// own lookup with its own allowance in a run, and each is made only when the caller names it. The card
+// as a whole is what the scripted pass and the buying-group play ask for.
+export type CardField = Field | 'photo';
+export const CONTACT_CARD: CardField[] = ['email', 'phone', 'photo'];
+// The fields settle independently. A value that is already found and validated is reused, not bought
+// again, and so is the answer to a lookup this run has already made. Anything else that was asked for is
+// looked up: a field never tried, and one an earlier run missed, failed on or left for lack of allowance,
+// which is how a refresh retries it. A field that was not asked for is left exactly as it stands.
+export async function enrichContact(domain: string, key: string, fields: CardField[] = CONTACT_CARD, signal?: AbortSignal) {
+  return enrichCard(await openAccount(domain), key, fields, signal);
+}
+// The same for an account already read. Everything up to the first lookup happens without waiting on
+// anything, so when a caller starts several people one after another from one read, their claims on the
+// run's allowance are made in the order they were started. That is what lets a round of the group play
+// give its allowance to the people ranked first (contactRounds).
+async function enrichCard(account: Account, key: string, fields: CardField[], signal?: AbortSignal) {
+  const domain = account.domain;
   const person = account.people[key];
   if (!person?.publishedAt) throw new Error(`Publish “${key}” before looking up contact details.`);
-  const wanted = [...new Set(fields)].filter((field) => !(person[field].status === 'found' && (field === 'phone' || person[field].validated)) && !triedInRun(account, key, field));
+  const asked = new Set(fields);
+  const wanted = (['email', 'phone'] as const).filter((field) => asked.has(field) && !(person[field].status === 'found' && (field === 'phone' || person[field].validated)) && !triedInRun(account, key, field));
   await Promise.all([
-    // The portrait is part of enriching a person, so it is read here without being asked for.
-    enrichPhoto(domain, person, signal),
+    // The portrait is a field of the card like the other two: read when it is asked for, and not otherwise.
+    asked.has('photo') ? enrichPhoto(domain, person, signal) : undefined,
     ...wanted.map(async (field) => {
       if (!(await reserve(domain, key, field))) return;
       const done = await startStep(domain, `Look up ${field === 'email' ? 'work email' : 'phone'} for ${person.name}`, 'Deepline person-to-' + field);
@@ -490,7 +510,7 @@ export async function enrichContact(domain: string, key: string, fields: Field[]
   ]);
   const after = (await readAccount(domain))!.people[key];
   const view = (field: ContactField) => ({ status: field.status, value: field.value, validated: field.validated, detail: field.detail });
-  return { key, email: view(after.email), phone: view(after.phone), photo: after.photo?.status ?? 'skipped' };
+  return { key, email: view(after.email), phone: view(after.phone), photo: after.photo ? { status: after.photo.status, detail: after.photo.detail } : { status: 'skipped' as const, detail: 'No portrait lookup has been made for this person.' } };
 }
 // How the buying group's contact fields stand: each one found, not found by the provider, failed, or not
 // looked up, with the people still short of a field.
@@ -510,30 +530,76 @@ export function contactOutcomes(account: Account) {
     }
   return { people: published(account).length, fields: published(account).length * 2, ...outcome, open };
 }
-// Work email and phone for everyone published, whoever asked for what along the way. A pass ends with
-// this, so no member of the buying group is left with a field nobody tried: each ends as found, not found,
-// failed, or not looked up for a stated reason. People a rep would call first go first, in case the
-// allowance runs out. A refresh runs it again and so retries what earlier runs did not find.
-// `own` names the run a caller is acting for, the way settleRun does. A turn that ends late, after another
-// run has started for the account, finds a run that is not its own and spends nothing.
-export async function completeContacts(domain: string, signal?: AbortSignal, own?: { runId?: string; sessionId?: string }) {
+// What the open run has spent of each contact allowance, and what it has left.
+export function contactAllowances(account: Account) {
+  const of = (allowed: number, used = 0) => ({ allowed, used, left: Math.max(0, allowed - used) });
+  return { email: of(contactAllowance('email'), account.run.lookups.email), phone: of(contactAllowance('phone'), account.run.lookups.phone), photo: of(portraitAllowance(), account.run.lookups.photo) };
+}
+// How the buying group's contact cards stand, as a caller reads it back: the email and phone outcomes
+// above, the portraits beside them, the fields a lookup in this run could still settle, and the allowance
+// left to do it with. Read from the record, so it costs nothing and can be asked for at any point.
+export function contactReadback(account: Account, progress?: { done: number; of: number }) {
+  const outcomes = contactOutcomes(account);
+  const portraits = { found: 0, missing: 0, failed: 0, notLookedUp: 0 };
+  for (const person of published(account)) {
+    const status = person.photo?.status;
+    if (status === 'found') portraits.found++;
+    else if (status === 'missing') portraits.missing++;
+    else if (status === 'error') portraits.failed++;
+    else portraits.notLookedUp++;
+  }
+  // A field this run has already asked about is settled for the run. The rest of what is open can be asked for.
+  const retryable = outcomes.open.filter((entry) => !triedInRun(account, entry.key, entry.field)).length;
+  // Lookups this run started that have no answer saved: still out, or cut off when a step was interrupted.
+  // A field is asked once in a run, so one that was cut off stays as it is until a refresh asks again.
+  const unanswered = (account.run.tried ?? []).filter((entry) => {
+    const at = entry.lastIndexOf(':');
+    const field: ContactField | undefined = account.people[entry.slice(0, at)]?.[entry.slice(at + 1) as Field];
+    return field !== undefined && !(field.checkedAt && field.checkedAt >= account.run.startedAt);
+  }).length;
+  return { ...outcomes, retryable, unanswered, portraits, allowance: contactAllowances(account), ...(progress ? { progress } : {}) };
+}
+// The contact cards of everyone published, in rounds of three people, as a play with no judgment in it:
+// the agent calls it when it wants the group covered, and the scripted pass lists it as a step. Each
+// round's lookups are saved as they settle, and the play hands back how the group stands after every
+// round, so a caller sees the cards fill in and a play cut short has still said how far it got.
+//
+// People a rep would call first go first, in case an allowance runs out: the ones the caller names in
+// `priority`, then the first contact an earlier pass recommended, then by buying role. A field found
+// earlier, or already asked about in this run, is not bought again, so calling the play twice in a run
+// costs nothing the second time, and calling it in a refresh retries what earlier runs did not find.
+export type GroupLookup = { fields?: CardField[]; priority?: string[] };
+export async function* contactRounds(domain: string, options: GroupLookup = {}, signal?: AbortSignal) {
   const account = await openAccount(domain);
-  if (own && (own.runId ? own.runId !== account.run.id : Boolean(own.sessionId && account.run.sessionId && own.sessionId !== account.run.sessionId)))
-    throw new Error(`The open run for ${domain} is not this turn’s run. Nothing was looked up.`);
+  const fields = options.fields?.length ? options.fields : CONTACT_CARD;
+  const named = options.priority ?? [];
   const order = (person: Person) => {
+    const asked = named.indexOf(person.key);
+    if (asked >= 0) return asked - named.length - 1;
     const at = contactOrder.indexOf(person.buyingRole?.label ?? '');
     return person.key === account.recommendation?.person ? -1 : at < 0 ? contactOrder.length : at;
   };
   const people = published(account).sort((a, b) => order(a) - order(b));
-  for (let i = 0; i < people.length; i += 3)
+  yield contactReadback(account, { done: 0, of: people.length });
+  for (let i = 0; i < people.length; i += 3) {
+    // One read for the round, so the three people's claims on the allowance are made in rank order.
+    // A run that closed in the meantime is found here, and the play stops instead of failing each person.
+    const current = await openAccount(domain);
     await Promise.all(
       people.slice(i, i + 3).map((person) =>
-        enrichContact(domain, person.key, ['email', 'phone'], signal).catch((error) => {
+        enrichCard(current, person.key, fields, signal).catch((error) => {
           rethrowAbort(error);
         }),
       ),
     );
-  return contactOutcomes((await readAccount(domain))!);
+    yield contactReadback((await readAccount(domain))!, { done: Math.min(i + 3, people.length), of: people.length });
+  }
+}
+// The same play run to its end, for a caller that wants only where the group stands afterwards.
+export async function completeContacts(domain: string, options: GroupLookup = {}, signal?: AbortSignal) {
+  let last: ReturnType<typeof contactReadback> | undefined;
+  for await (const round of contactRounds(domain, options, signal)) last = round;
+  return last!;
 }
 
 // ---------------------------------------------------------------- Org chart
@@ -584,20 +650,20 @@ export function orgChartSource(env: NodeJS.ProcessEnv = process.env): OrgProvide
 }
 const orgSource = (provider?: OrgProvider) => (provider === 'deepline' ? 'Deepline people index' : 'ZoomInfo org chart');
 const providerOf = (chart: Account['orgChart']): OrgProvider => chart.provider ?? 'zoominfo';
-// Reads the people of the company and, beside them, its reporting tree. The two come from different
-// providers and are saved apart: the roster in `orgChart`, the tree in `orgTree`. Neither waits on the
-// other and neither fails the other, so an account always keeps whichever was read.
-export async function loadOrgChart(domain: string, options: { department?: string } = {}, signal?: AbortSignal) {
-  const [summary, reportingLines] = await Promise.all([
-    loadRoster(domain, options, signal),
-    loadOrgTree(domain, signal).catch((error): TreeNote => {
-      rethrowAbort(error);
-      return { status: 'error', source: THE_ORG_SOURCE, detail: failure(error), note: NO_TREE_NOTE };
-    }),
-  ]);
-  return { ...summary, reportingLines };
+// Reads the people of the company: the roster, saved in `orgChart`. It reads nothing else. The reporting
+// tree comes from another provider and has its own read (readReportingTree), and the photo pass over the
+// rows has its own launch (enrichRosterPhotos). `reportingLines` only says whether a tree is saved, from
+// the record, so the caller knows where that stands without a call being made for it.
+//
+// One thing can ride along, and only when the caller asks with `copyPhotos`: a people list arrives with a
+// photo link for most rows, and the links are not kept. Copying them is free and has to happen with this
+// read. Left uncopied, those rows are looked up by name later, by the photo pass, at provider cost.
+export type RosterOptions = { department?: string; copyPhotos?: boolean };
+export async function loadOrgChart(domain: string, options: RosterOptions = {}, signal?: AbortSignal) {
+  const summary = await loadRoster(domain, options, signal);
+  return { ...summary, reportingLines: treeNote((await readAccount(domain))?.orgTree) };
 }
-async function loadRoster(domain: string, options: { department?: string } = {}, signal?: AbortSignal) {
+async function loadRoster(domain: string, options: RosterOptions = {}, signal?: AbortSignal) {
   const current = await openAccount(domain);
   const read = current.orgChart;
   const source = orgChartSource();
@@ -614,7 +680,6 @@ async function loadRoster(domain: string, options: { department?: string } = {},
       linkOrgRows(a);
     });
     await done('skipped', kept);
-    orgPhotoPass(domain);
     return orgSummary(account);
   }
   if (source === 'off') {
@@ -663,30 +728,31 @@ async function loadRoster(domain: string, options: { department?: string } = {},
   if (result.status !== 'available') await done(result.status === 'error' ? 'failed' : 'skipped', result.detail);
   else if (source === 'deepline') await done('done', `${result.rows.length} people listed` + (result.truncated ? ', the index may hold more' : ''));
   else await done('done', `${result.rows.length} people in ${new Set(result.rows.map((row) => row.department)).size} departments`);
-  if (result.status === 'available') {
-    // A people list arrives with its photos. They are copied now, within a time limit a server can afford,
-    // and whatever is left is the photo pass's to finish.
-    if (result.photoLinks?.size) {
-      const copying = await startStep(domain, 'Copy profile photos for the people listed', label);
-      const { saved } = await saveListedPhotos(domain, result.photoLinks, { deadlineAt: Date.now() + 60_000, signal }).catch((error) => {
-        rethrowAbort(error);
-        return { saved: 0 };
-      });
-      await copying('done', `${saved} of ${result.rows.length} copied`);
-    }
-    orgPhotoPass(domain);
-  }
-  return orgSummary((await readAccount(domain))!);
+  // A people list arrives with its photos. When the caller asked for them, they are copied now, within a
+  // time limit a server can afford, and whatever is left is the photo pass's to finish. When it did not,
+  // nothing is copied and the summary says what was passed up.
+  const offered = result.status === 'available' ? (result.photoLinks?.size ?? 0) : 0;
+  let listedPhotos: { offered: number; copied: number; note: string } | undefined;
+  if (result.status === 'available' && offered && options.copyPhotos) {
+    const copying = await startStep(domain, 'Copy profile photos for the people listed', label);
+    const { saved } = await saveListedPhotos(domain, result.photoLinks!, { deadlineAt: Date.now() + 60_000, signal }).catch((error) => {
+      rethrowAbort(error);
+      return { saved: 0 };
+    });
+    await copying('done', `${saved} of ${result.rows.length} copied`);
+    listedPhotos = { offered, copied: saved, note: 'Copied from the links the list arrived with. Rows without a photo are left for the photo pass over the org chart.' };
+  } else if (offered)
+    listedPhotos = { offered, copied: 0, note: 'The list arrived with profile photos and they were not copied, because this read did not ask for them. The links are not kept. The photo pass over the org chart can still find these photos by name, at provider cost.' };
+  const summary = orgSummary((await readAccount(domain))!);
+  return listedPhotos ? { ...summary, listedPhotos } : summary;
 }
 // Photos for everyone on the chart, the most senior first. The pass works through every row in batches
 // of 25 and saves each batch, so research is not held up and the page fills in as it goes. No contact
 // details are looked up for these rows.
 //   ORG_PHOTO_BATCHES_PER_RUN  cap the batches one run starts (unset: all rows; 0: none)
-//   ORG_PHOTO_GAP_LOOKUPS      follow-up lookups for rows the index did not settle (default 200)
-//
-// A process that stays up (a local server, a script) starts the pass here and leaves it running. A deployed
-// function cannot: work it leaves behind is frozen when the request ends. There the research channel starts
-// a durable pass of its own (agent/lib/photo-pass.ts) when the run settles, and this does nothing.
+//   ORG_PHOTO_GAP_LOOKUPS      follow-up lookups one run starts for rows the index did not settle (default 200)
+// Both are held per run: a pass launched in a run counts what it starts on that run (lib/photos.ts), and
+// a second launch in the same run is given only what the first left.
 export function orgPhotoBudget(env: NodeJS.ProcessEnv = process.env) {
   const cap = env.ORG_PHOTO_BATCHES_PER_RUN;
   const number = (name: string, fallback: number) => {
@@ -695,13 +761,73 @@ export function orgPhotoBudget(env: NodeJS.ProcessEnv = process.env) {
   };
   return { maxBatches: cap === undefined || cap === '' ? undefined : number('ORG_PHOTO_BATCHES_PER_RUN', 0), gapLookups: number('ORG_PHOTO_GAP_LOOKUPS', 200) };
 }
-// `durable` means something outside this process finishes the pass, so nothing is started here.
+// `durable` means a workflow of its own finishes the pass (lib/photo-pass.ts), in slices that each end
+// inside a function's lifetime. `in-process` means the server that launched it keeps it running.
 export const photoPassMode = (env: NodeJS.ProcessEnv = process.env): 'durable' | 'in-process' => (env.ORG_PHOTO_PASS === 'durable' || (deployed(env) && env.ORG_PHOTO_PASS !== 'in-process') ? 'durable' : 'in-process');
-function orgPhotoPass(domain: string) {
-  if (photoPassMode() === 'durable') return;
-  const { maxBatches, gapLookups } = orgPhotoBudget();
-  if (maxBatches === 0) return;
-  void startOrgPhotoPass(domain, { maxBatches, gapLookups });
+// Where the photo pass over the roster stands and what this run may still spend on it, read from the record.
+//   pass   not_started · running · paused (rows waiting, or it stopped on an error) · done · stopped (marked
+//          as running, and silent for longer than a live pass can be)
+export function rosterPhotoReadback(account: Account) {
+  const budget = orgPhotoBudget();
+  const used = account.run.lookups;
+  const batchesLeft = budget.maxBatches === undefined ? undefined : Math.max(0, budget.maxBatches - (used.orgPhotoBatches ?? 0));
+  const followUpsLeft = Math.max(0, budget.gapLookups - (used.orgPhotoGaps ?? 0));
+  const state = account.orgChart.photos;
+  return {
+    ...orgPhotoCounts(account),
+    // Rows the index did not settle that one follow-up lookup each could, within what the run has left.
+    followUps: orgPhotoWork(account, followUpsLeft).gaps,
+    pass: !state ? ('not_started' as const) : state.status === 'running' && !orgPhotoPassAlive(account) ? ('stopped' as const) : state.status,
+    ...(state?.error ? { error: state.error } : {}),
+    allowance: { batchesLeft: batchesLeft ?? ('all rows' as const), followUpsLeft },
+  };
+}
+// How a server whose passes are durable starts one. It is handed in by the caller, because the module
+// that starts workflow runs may not be imported from here: the workflow itself imports this file
+// (lib/photo-pass-start.ts has both sides).
+export type DurablePhotoStart = (domain: string, grant: { maxBatches: number | null; gapLookups: number; runId: string }) => Promise<{ started: boolean; reason?: string; runId?: string }>;
+// Launches the photo pass over the roster for the open run, or says why there is nothing to launch. The
+// caller chose to: nothing else starts a pass. It returns at once with where the rows stand. The pass
+// carries on by itself, saves each batch as it settles, and outlives the call and the run. Calling again
+// reads how far it has got, and joins a pass at work instead of starting a second one.
+export async function enrichRosterPhotos(domain: string, options: { durable?: DurablePhotoStart } = {}) {
+  const opened = await openAccount(domain);
+  let account = opened;
+  const answer = (launched: boolean, note: string, latest: Account = account) => ({ launched, note, ...rosterPhotoReadback(latest) });
+  if (account.orgChart.status !== 'available' || !account.orgChart.rows.length) return answer(false, 'No org chart is saved for this account, so there are no rows to find photos for. Read the org chart first.');
+  const budget = orgPhotoBudget();
+  if (budget.maxBatches === 0) return answer(false, 'The photo pass over the org chart is turned off on this server (ORG_PHOTO_BATCHES_PER_RUN is 0).');
+  // What the record already holds is put on the rows first, at no cost: a row for a published person
+  // takes that person's portrait, and so needs no lookup of its own.
+  await reconcileRowPortraits(domain);
+  account = (await readAccount(domain)) ?? opened;
+  const state = rosterPhotoReadback(account);
+  if (state.pass === 'running') return answer(false, 'A photo pass is already at work on this org chart. Rows are saved as they settle. Call again to read how far it has got.');
+  const batchesLeft = state.allowance.batchesLeft === 'all rows' ? undefined : state.allowance.batchesLeft;
+  const rows = batchesLeft === 0 ? 0 : state.waiting;
+  if (!rows && !state.followUps)
+    return answer(false, state.waiting ? `This run’s allowance of ${budget.maxBatches} photo ${budget.maxBatches === 1 ? 'batch' : 'batches'} is used. ${state.waiting} ${state.waiting === 1 ? 'row is' : 'rows are'} left for a refresh.` : 'Every row on the org chart has been looked up. Nothing is left for a photo pass to do.');
+  const grant = { maxBatches: batchesLeft ?? null, gapLookups: state.allowance.followUpsLeft, runId: account.run.id };
+  const going = `It carries on after this call returns and after the run ends, 25 names to a batch, and each batch is saved as it settles. Call again to read how far it has got.`;
+  if (photoPassMode() === 'durable') {
+    // A deployed function cannot leave work behind it: whatever it leaves is frozen when the request ends.
+    if (!options.durable) return answer(false, 'On this server a durable worker finishes the photo pass, and this caller cannot start one.');
+    try {
+      const started = await options.durable(domain, grant);
+      return answer(started.started, started.started ? 'A durable photo pass has started. ' + going : `No pass was started: ${started.reason ?? 'the worker declined'}.`, (await readAccount(domain))!);
+    } catch (error) {
+      rethrowAbort(error);
+      // Said on the account, where the page and the next caller read it, and never a failure of the run.
+      const detail = 'The photo pass could not start: ' + String((error as Error)?.message ?? error).slice(0, 200);
+      const after = await updateAccount(domain, (a) => {
+        if (a.orgChart.status !== 'available') return false;
+        a.orgChart.photos = { status: 'paused', updatedAt: now(), error: detail };
+      });
+      return answer(false, detail, after);
+    }
+  }
+  void startOrgPhotoPass(domain, { maxBatches: batchesLeft, gapLookups: grant.gapLookups, runId: grant.runId });
+  return answer(true, 'The photo pass has started. ' + going);
 }
 // What a model needs from the chart to choose its next lookup.
 function orgSummary(account: Account) {
@@ -709,6 +835,17 @@ function orgSummary(account: Account) {
   if (chart.status !== 'available') return { status: chart.status, detail: chart.detail };
   const departments: Record<string, number> = {};
   for (const row of chart.rows) departments[row.department || 'Unassigned'] = (departments[row.department || 'Unassigned'] ?? 0) + 1;
+  // A people list places nobody in a department. What the index does state for a position is its
+  // function, so the people it confirms on the staff are counted by that. It is the nearest a list comes
+  // to the shape of the team: how many of the people read are in engineering, and what else is there.
+  // It counts the rows read, which for a large company is the first part of the list.
+  const functions: Record<string, number> = {};
+  if (chart.provider === 'deepline')
+    for (const row of chart.rows) {
+      if (row.employment?.status !== 'current' || nonEmployee(row.employment.employmentType)) continue;
+      const name = row.employment.function ?? 'Not stated';
+      functions[name] = (functions[name] ?? 0) + 1;
+    }
   return {
     status: 'available' as const,
     provider: orgSource(chart.provider),
@@ -721,6 +858,7 @@ function orgSummary(account: Account) {
     filter: chart.filter,
     truncated: chart.truncated,
     departments,
+    ...(chart.provider === 'deepline' ? { functions } : {}),
     // The most senior rows of each department, enough to choose who to look at next.
     rows: [...chart.rows]
       .sort((a, b) => (a.tier || 99) - (b.tier || 99) || (a.subTier || 99) - (b.subTier || 99))
@@ -808,7 +946,7 @@ export function saveOrgTree(account: Account, result: OrgTreeResult, from: TreeO
 
 // What a model is told about the tree: that it exists and is not its to extend. The lines themselves are
 // on the account page and are not handed over as people to publish.
-const NO_TREE_NOTE = 'No reporting tree is saved for this account. No reporting line may be stated or inferred.';
+const NO_TREE_NOTE = 'No reporting tree is saved for this account. Reading one is its own lookup (read_reporting_tree). Until one is saved, no reporting line may be stated or inferred.';
 type TreeNote = { status: OrgTree['status']; source: string; positions?: number; readAt?: string; detail?: string; note: string };
 const treeNote = (tree?: OrgTree): TreeNote =>
   tree?.status === 'available'
@@ -822,9 +960,11 @@ const treeNote = (tree?: OrgTree): TreeNote =>
       }
     : { status: tree?.status ?? 'not_run', source: THE_ORG_SOURCE, detail: tree?.detail, note: NO_TREE_NOTE };
 
-// Reads the tree once in a run and saves it. A refresh reads it again, which is also how a read that
-// failed or found no chart is retried. The read itself retries a slow or failing answer (lib/theorg.ts).
-// A server with no key for The Org says so as the step's result and keeps any tree already saved.
+// Reads the tree once in a run and saves it, when a caller asks for it: the reporting-tree tool or the
+// scripted pass. Nothing else reads it, so a run in which nobody asked keeps the tree it had, or none.
+// A refresh that asks reads it again, which is also how a read that failed or found no chart is retried.
+// The read itself retries a slow or failing answer (lib/theorg.ts). A server with no key for The Org
+// says so as the step's result and keeps any tree already saved.
 //
 // One run makes one request for the tree, whoever asks and from wherever:
 //   in one process   callers acting for the same run share one read (treeReads).
@@ -947,16 +1087,17 @@ async function readOrgTree(domain: string, current: Account, signal?: AbortSigna
   } else await done(result.status === 'error' ? 'failed' : 'skipped', result.detail + (tree.status === 'available' ? ' The tree already on the page was kept.' : ''));
   return treeNote(tree);
 }
-// The tree for a run whose turn ended without reading it, such as an agent pass that never opened the org
-// chart. `own` names the run the caller is acting for, as in completeContacts: a turn that ends after
-// another run has started reads nothing.
-export async function completeOrgTree(domain: string, signal?: AbortSignal, own?: { runId?: string; sessionId?: string }) {
+// The read behind the reporting-tree tool: The Org's tree for the open run, or what the record holds when
+// there is nothing to ask. A failure of the read is the answer, said in the same shape, and never an
+// error for the caller to handle: the tree already saved, if any, is still the account's.
+export async function readReportingTree(domain: string, signal?: AbortSignal): Promise<TreeNote> {
   const account = await openAccount(domain);
-  if (own && (own.runId ? own.runId !== account.run.id : Boolean(own.sessionId && account.run.sessionId && own.sessionId !== account.run.sessionId)))
-    throw new Error(`The open run for ${domain} is not this turn’s run. Nothing was read.`);
   // A domain that did not resolve to a company has no chart to ask for.
-  if (account.identity.status !== 'resolved') return treeNote(account.orgTree);
-  return loadOrgTree(domain, signal);
+  if (account.identity.status !== 'resolved') return { ...treeNote(account.orgTree), detail: account.orgTree?.detail ?? 'The domain has not resolved to a company, so The Org was not asked.' };
+  return loadOrgTree(domain, signal).catch((error): TreeNote => {
+    rethrowAbort(error);
+    return { status: 'error', source: THE_ORG_SOURCE, detail: failure(error), note: NO_TREE_NOTE };
+  });
 }
 
 // Puts a tree into a saved account without a research run: from a saved response of The Org's request, or
@@ -1005,8 +1146,11 @@ export async function recordGap(domain: string, question: string, reason: string
   return { recorded: true };
 }
 export type Outcome = { recommendation?: { person: string; rationale: string }; coverage: Coverage[]; stopReason: string };
-export async function finishPass(domain: string, outcome: Outcome, basis: 'agent' | 'scripted', signal?: AbortSignal) {
-  await updateAccount(domain, (a) => {
+// Records the outcome of a pass and looks nothing up. It hands back how the buying group's contact fields
+// stand, from the record, so the caller can see what the pass is leaving behind and decide whether to ask
+// for it. Fields nobody looked up are shown on the page as not looked up, which is what they are.
+export async function finishPass(domain: string, outcome: Outcome, basis: 'agent' | 'scripted') {
+  const account = await updateAccount(domain, (a) => {
     const known = (key: string) => Boolean(a.people[key]?.publishedAt);
     if (outcome.recommendation) {
       if (!known(outcome.recommendation.person)) throw new Error(`“${outcome.recommendation.person}” is not a published person.`);
@@ -1015,25 +1159,115 @@ export async function finishPass(domain: string, outcome: Outcome, basis: 'agent
     a.coverage = outcome.coverage.map((entry) => ({ ...entry, people: entry.people.filter(known) }));
     a.stopReason = outcome.stopReason;
   });
-  // The outcome is on the page before the remaining lookups start, so a pass cut short still shows it.
-  const contacts = await completeContacts(domain, signal).catch((error) => {
-    rethrowAbort(error);
-    return null;
-  });
-  return { recorded: true, ...(contacts ? { contacts: { people: contacts.people, fields: contacts.fields, found: contacts.found, notFound: contacts.missing, failed: contacts.failed, notLookedUp: contacts.notLookedUp } } : {}) };
+  const contacts = contactReadback(account);
+  return {
+    recorded: true,
+    contacts: { people: contacts.people, fields: contacts.fields, found: contacts.found, notFound: contacts.missing, failed: contacts.failed, notLookedUp: contacts.notLookedUp, retryable: contacts.retryable },
+    ...(isOpen(account.run) && contacts.retryable
+      ? { note: `Recording the outcome looked nothing up. ${contacts.retryable} email or phone ${contacts.retryable === 1 ? 'field has' : 'fields have'} not been asked for in this run and can still be looked up (enrich_buying_group). Left as they are, they show on the page as not looked up.` }
+      : {}),
+  };
+}
+
+// ---------------------------------------------------------------- Readback
+// Where the account stands, read from the record: no provider is asked and nothing is spent. It is how a
+// caller sees what a pass has done so far, and how a refresh, or a run picking up after one that stopped,
+// learns what is left before it chooses what to ask for. `outstanding` lists what an enrichment step
+// could still do in the open run. It is a list of options, not of obligations, and nothing acts on it.
+export async function reviewAccount(domain: string) {
+  const account = await readAccount(domain);
+  if (!account) return { saved: false as const, note: `No account is saved for ${domain}. A record is made when research starts from the account page.` };
+  const run = account.run;
+  const open = isOpen(run);
+  const since = (at?: string) => Boolean(at && at > run.startedAt);
+  const order = (person: Person) => {
+    const at = contactOrder.indexOf(person.buyingRole?.label ?? '');
+    return person.key === account.recommendation?.person ? -1 : at < 0 ? contactOrder.length : at;
+  };
+  const group = published(account).sort((a, b) => order(a) - order(b));
+  const contacts = contactReadback(account);
+  const chart = account.orgChart;
+  const photos = rosterPhotoReadback(account);
+  const tree = account.orgTree;
+  const resolved = account.identity.status === 'resolved';
+  const portraitsLeft = group.filter((person) => person.photo?.status !== 'found' && !since(person.photo?.checkedAt)).length;
+
+  const outstanding: string[] = [];
+  if (!resolved) outstanding.push('The company is not resolved, so nothing else can be looked up for it yet.');
+  else {
+    if (!since(chart.checkedAt)) outstanding.push(chart.status === 'available' ? `The org chart was last read on ${(chart.checkedAt ?? '').slice(0, 10)} and has not been read in this run.` : 'The org chart has not been read.');
+    if (!since(tree?.triedAt)) outstanding.push(tree?.status === 'available' ? `The reporting tree shown was read on ${(tree.checkedAt ?? '').slice(0, 10)} and has not been read again in this run.` : 'No reporting tree has been asked for in this run.');
+    if (contacts.retryable) outstanding.push(`${contacts.retryable} email or phone ${contacts.retryable === 1 ? 'field' : 'fields'} of the buying group can still be looked up in this run (${contacts.allowance.email.left} email and ${contacts.allowance.phone.left} phone lookups left).`);
+    if (contacts.unanswered) outstanding.push(`${contacts.unanswered} contact ${contacts.unanswered === 1 ? 'lookup' : 'lookups'} started in this run ${contacts.unanswered === 1 ? 'has' : 'have'} no answer saved: still out, or cut off. A field is asked once in a run, so a refresh is what retries one that was cut off.`);
+    if (portraitsLeft) outstanding.push(`${portraitsLeft} of the buying group ${portraitsLeft === 1 ? 'has' : 'have'} no portrait and none has been looked up in this run (${contacts.allowance.photo.left} portrait lookups left).`);
+    if (chart.status === 'available' && photos.pass !== 'running' && (photos.waiting || photos.followUps))
+      outstanding.push(`${photos.waiting} org chart ${photos.waiting === 1 ? 'row is' : 'rows are'} waiting for a photo lookup and ${photos.followUps} could take a follow-up, and no photo pass is at work` + (photos.error ? ` (the last one stopped: ${photos.error})` : '') + '.');
+  }
+  return {
+    saved: true as const,
+    run: { kind: run.kind, status: run.status, open, mode: run.mode, startedAt: run.startedAt, ...(run.error ? { error: run.error } : {}) },
+    // What the company lookups returned that bears on who to look for: how big it is, what it does and how old it is.
+    company: {
+      status: account.identity.status,
+      name: account.identity.name,
+      industry: account.identity.industry,
+      headcount: account.identity.headcount,
+      does: account.identity.summary ?? account.identity.description,
+      foundedYear: account.identity.foundedYear,
+      fundingStage: account.identity.fundingStage,
+      hq: account.identity.hq,
+      detail: account.identity.detail,
+    },
+    buyingGroup: group.map((person) => ({
+      key: person.key,
+      name: person.name,
+      title: person.title,
+      role: person.buyingRole?.label,
+      basis: person.buyingRole?.basis,
+      firstContact: person.key === account.recommendation?.person || undefined,
+      email: person.email.status,
+      phone: person.phone.status,
+      photo: person.photo?.status ?? ('skipped' as const),
+    })),
+    // People a lookup returned who are not published. They are not on the page.
+    candidates: Object.values(account.people).filter((person) => !person.publishedAt).length,
+    contacts: { people: contacts.people, fields: contacts.fields, found: contacts.found, notFound: contacts.missing, failed: contacts.failed, notLookedUp: contacts.notLookedUp, retryable: contacts.retryable, unanswered: contacts.unanswered, open: contacts.open.slice(0, 24), portraits: contacts.portraits, allowance: contacts.allowance },
+    orgChart:
+      chart.status === 'available'
+        ? { status: chart.status, provider: orgSource(chart.provider), rows: chart.rows.length, readInThisRun: since(chart.checkedAt), readAt: chart.checkedAt, filter: chart.filter, truncated: chart.truncated, detail: chart.detail, photos }
+        : { status: chart.status, detail: chart.detail },
+    reportingTree: { ...treeNote(tree), askedInThisRun: since(tree?.triedAt) },
+    searches: account.searches.filter((search) => since(search.at)).map((search) => ({ question: search.question, found: search.found, newPeople: search.newPeople, ...(search.error ? { error: search.error } : {}) })),
+    outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
+    outstanding: open ? outstanding : [],
+    ...(open ? {} : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),
+  };
 }
 
 // ---------------------------------------------------------------- Scripted pass
 // The fixed sequence used when no reasoning model is configured. It applies no judgment: every role
 // comes from a title rule and is labelled that way on the page.
-export async function runScriptedPass(domain: string, signal?: AbortSignal) {
+//
+// It is a play, and every step of it is written here. The enrichment steps are the same operations the
+// agent's tools call, asked for by name: the roster with the photos it arrives with, the photo pass over
+// its rows, the reporting tree, and the whole contact card for everyone published. Nothing runs because
+// something else did, and nothing is left for the end of the turn to pick up.
+export async function runScriptedPass(domain: string, signal?: AbortSignal, steps: { durable?: DurablePhotoStart } = {}) {
   if (!(await claimRun(domain))) return { resolved: false, people: 0, skipped: 'This run is already in progress or has finished. Nothing was looked up again.' };
   const identity = await resolveAccount(domain, signal);
   if (!identity.resolved) {
     await recordGap(domain, 'Which company is this?', identity.detail ?? 'The domain did not resolve to a company.');
     return { resolved: false, people: 0 };
   }
-  await Promise.all([loadOrgChart(domain, {}, signal), ...baselineSearches.map((search) => findPeople(domain, search, signal))]);
+  // The roster, then the photo pass over it, which carries on beside the rest and after the run. A pass
+  // that cannot start is recorded on the account and never stops the research.
+  const roster = async () => {
+    await loadOrgChart(domain, { copyPhotos: true }, signal);
+    await enrichRosterPhotos(domain, steps).catch((error) => {
+      rethrowAbort(error);
+    });
+  };
+  await Promise.all([roster(), readReportingTree(domain, signal), ...baselineSearches.map((search) => findPeople(domain, search, signal))]);
   let account = (await readAccount(domain))!;
   const candidates = Object.values(account.people)
     .filter((person) => !person.publishedAt && person.foundBy.length)
@@ -1044,15 +1278,16 @@ export async function runScriptedPass(domain: string, signal?: AbortSignal) {
     await publishPerson(domain, { key: person.key, role, relevance: `Returned for “${person.foundBy[0]}”` + (person.evidence.role[0] ? ' · ' + person.evidence.role[0] : '') });
   account = (await readAccount(domain))!;
   const ranked = published(account).sort((a, b) => contactOrder.indexOf(a.buyingRole!.label) - contactOrder.indexOf(b.buyingRole!.label));
-  // Work email and phone for everyone published, three people at a time, in the order a rep would call them.
-  await completeContacts(domain, signal);
+  const first = ranked.find((person) => !person.needsReview) ?? ranked[0];
+  // The whole contact card for everyone published: work email, phone and portrait, three people at a
+  // time, the first contact leading and the rest in the order a rep would call them.
+  await completeContacts(domain, { fields: CONTACT_CARD, priority: first ? [first.key] : [] }, signal);
 
   const withRole = (label: string) => ranked.filter((person) => person.buyingRole!.label === label).map((person) => person.key);
   const coverage = (role: string, label: string, question: string): Coverage =>
     withRole(label).length
       ? { role, status: 'searched', people: withRole(label), note: 'Title match only. No source shows this person in the role.' }
       : { role, status: 'searched', people: [], note: `“${question}” returned no current match.` };
-  const first = ranked.find((person) => !person.needsReview) ?? ranked[0];
   const searches = account.searches.filter((search) => search.at >= account.run.startedAt);
   const failed = searches.filter((search) => search.error).length;
   await finishPass(
@@ -1072,7 +1307,6 @@ export async function runScriptedPass(domain: string, signal?: AbortSignal) {
         'The scripted pass ran its three fixed role searches and stopped. It does not follow up on what it finds.' + (failed ? ` ${failed} of ${searches.length} searches failed and can be retried with a refresh.` : ''),
     },
     'scripted',
-    signal,
   );
   return { resolved: true, people: ranked.length };
 }

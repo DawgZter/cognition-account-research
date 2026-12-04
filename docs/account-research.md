@@ -25,11 +25,11 @@ Keep source links and dates with the relevant intent signal or post. Omit the st
 
 ## Reporting lines
 
-Reporting lines come from The Org and from nowhere else. A research run or a refresh asks The Org once for the account's domain (`GET https://api.theorg.com/v1.2/companies/org-chart?domain={domain}&section=orgChart`, with the server's `THE_ORG_API_KEY` in the `X-Api-Key` header) and saves what comes back as the account's `orgTree`: each position, the manager id The Org gave it, the request it came from and when it was read. The tree is drawn on the overview and on the Org chart tab as an expandable chart, above the roster of people the account already holds.
+Reporting lines come from The Org and from nowhere else. When the agent asks for the tree in a research run or a refresh (the `read_reporting_tree` tool, or the scripted pass, which lists it as a step), the server asks The Org once for the account's domain (`GET https://api.theorg.com/v1.2/companies/org-chart?domain={domain}&section=orgChart`, with the server's `THE_ORG_API_KEY` in the `X-Api-Key` header) and saves what comes back as the account's `orgTree`: each position, the manager id The Org gave it, the request it came from and when it was read. A run in which nobody asks keeps the tree the account had, or none. The tree is drawn on the overview and on the Org chart tab as an expandable chart, above the roster of people the account already holds.
 
 The tree adds nobody to the account and moves nobody. A position on it cannot be published into the buying group. A position is joined to a person or roster row already on the account only when the whole name matches and exactly one position, at most one person and at most one row carry that name. Anyone The Org names differently, or does not name, stays where they were and is listed as having no reporting line stated. A manager is never read from a tier, a title, the order of a list or anything a model writes.
 
-A slow or failing answer is retried within the read. A refusal, a missing chart or a server with no key is recorded as the lookup's result on Activity. A refresh that cannot read the tree keeps the one already saved, with the date it was read. An account saved before the tree existed gets one on its next refresh.
+A slow or failing answer is retried within the read. A refusal, a missing chart or a server with no key is recorded as the lookup's result on Activity. A refresh that cannot read the tree keeps the one already saved, with the date it was read. An account saved before the tree existed gets one when a refresh asks for it.
 
 To add a tree to one saved account without a research run, use `npm run org-tree` in `apps/agent`. With `--from` it takes the tree from a saved response of the request above and calls no provider. It changes the account's tree and nothing else, never creates an account, and writes only with `--write`.
 
@@ -39,6 +39,48 @@ npm run org-tree -- tldraw.com --from /path/to/saved-response.json --write
 ```
 
 The command writes to whichever account store its environment selects, as the apps do: the local files by default, or the hosted store when it is run with `ACCOUNT_STORE=blob` and that store's `BLOB_READ_WRITE_TOKEN`.
+
+## Enrichment is asked for, never launched
+
+Every enrichment step in a run is one the agent called a tool for. Nothing is looked up because a turn ended, because an outcome was recorded, or as a side effect of another lookup. The account agent and the buying-group specialist have the same four tools, and the scripted pass runs the same operations as a fixed play with each step written out.
+
+| Step | Tool | What it does | What holds its spend |
+| --- | --- | --- | --- |
+| Contact cards | `enrich_buying_group`, and `enrich_contact` for one person | Work email, phone and portrait for published people. The caller names the fields. The group play works three people at a time, the ones named in `priority` first, and hands back how the group stands after each round. | `RESEARCH_MAX_EMAIL_LOOKUPS`, `RESEARCH_MAX_PHONE_LOOKUPS` and `RESEARCH_MAX_PHOTO_LOOKUPS` for the run. A field is looked up once in a run, whoever asks. |
+| Reporting tree | `read_reporting_tree` | One request to The Org, saved as the account's tree. | One request in a run, whoever asks. |
+| Roster photos | `enrich_roster_photos` | Launches the photo pass over the org chart rows and returns at once. The pass carries on after the call and after the run, a batch at a time. | `ORG_PHOTO_BATCHES_PER_RUN` and `ORG_PHOTO_GAP_LOOKUPS`, counted on the run the pass was launched in, so a second launch in the same run gets only what the first left. |
+| Photos a people list arrives with | `read_org_chart` with `copyListedPhotos` | Copies the photos while the links are in hand. The links are never kept, so the caller has to say yes or no with the read. | No provider cost. Up to a minute of the read. |
+| Where the account stands | `review_account` | Reads the record: the buying group and each person's fields, the allowances left, the roster and its photo pass, the tree, and what a step could still do. | Nothing. It asks no provider. |
+
+What a run does not ask for is not done. When the run closes, a contact field nobody looked up is shown as not looked up, an account with no tree shows none, and rows without a photo show initials.
+
+A refresh starts a new run with fresh allowances and the same rule. The agent reads where the account stands first, sees what an earlier run left (fields that missed or were never tried, a tree not read, rows waiting, a photo pass that stopped on an error) and chooses what to take up. A run that stopped part-way is replaced by the next refresh, and nothing it left unfinished resumes by itself. A photo pass that is already at work is joined by a second launch, never doubled.
+
+There is no HTTP route for the photo pass. `POST /eve/v1/research/photos` was removed: it was described as a resume, but it started a new pass for any saved account with rows waiting, with the server's whole budget and no run to count it on, and nothing in the web app called it. A pass that paused is taken up by the next run in which the agent calls `enrich_roster_photos`, within that run's allowance. Outside research, the only way to look up photos is the operator's own command, `npm run photos` in `apps/agent`, which runs what its flags say and nothing more.
+
+## Personas plan the search and prove nothing
+
+The buying-group specialist plans its role searches from Cognition's ICP and persona guide. There is one copy of the guide, `apps/agent/agent/skills/cognition-icp-personas/SKILL.md`. The account agent loads it as a skill, and the specialist, which cannot load its parent's skills, mounts the same file as a skill of its own (`agent/subagents/buying_group/skills/cognition-icp-personas.ts` imports its text at build time). Edit the guide once and both agents read the change.
+
+On a first pass the specialist loads the guide and its own method skill, `cognition-buying-center`, before its first role search. The method fits the guide to the account: it reads the size and shape of the engineering team from the company facts and the org chart, decides which rows of the buying-center map this company plausibly has as separate jobs, refines a search that missed, and ranks the people found. A small team gets a small group, with one person plausibly holding several roles. It is not given an enterprise buying group.
+
+A persona is a hypothesis about the account. It is never evidence of authority, of a reporting line or of a fact about the company. A title that matches a persona still gets a title-based role, reporting lines still come only from The Org, and a recommendation that rests on a persona says so.
+
+## The research model
+
+The account agent and the buying-group specialist run the same model with the same settings (`lib/agent-model.ts`, from the choice in `lib/model.ts`). On a deployed server that is GPT-6.2 Sol through AI Gateway (`openai/gpt-6.2-sol`), at medium reasoning, on OpenAI's Ultrafast service tier.
+
+| Setting | How it is sent | Why this way |
+| --- | --- | --- |
+| Model | The Gateway id `openai/gpt-6.2-sol` as the agent's `model`. | The deployment reaches AI Gateway with the project's own identity and needs no key. |
+| Reasoning | `reasoning: "medium"` on the agent. | Eve passes it with each model call as the AI SDK's own reasoning option. The one exception is Eve's own recovery: a reply that came back empty because it ran out of output is asked for once more at low. |
+| Service tier | `modelOptions.providerOptions.openai.serviceTier: "ultrafast"`. | Ultrafast is OpenAI's `service_tier: "ultrafast"`, a tier of its own. Eve and the Gateway client send OpenAI's provider options to Gateway untouched, and the OpenAI adapter sends this one as `service_tier`. Gateway's unified `gateway.serviceTier` accepts only `flex` and `priority` and replaces the provider's tier when it is set, so it is left unset. |
+
+The tier is asked for by its exact name. Nothing substitutes priority, the SDK's `fast` alias for it, or the `openai/gpt-6.2-sol-fast` catalog model. If Gateway or OpenAI refuses the tier, the model call fails and the run is recorded as failed with that error. [OpenAI Ultrafast mode](https://developers.openai.com/api/docs/guides/ultrafast-mode)
+
+`RESEARCH_MODEL` names another choice: `scripted` for the fixed pass with no model, `openai:gpt-6.2-sol` for the same model and settings on `OPENAI_API_KEY` without Gateway, or any other Gateway id or `anthropic[:id]`, `openai[:id]`, `chatgpt[:id]`, which run as named on the provider's defaults with no reasoning or tier set. With no `RESEARCH_MODEL`, a server that has `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` uses that key before Gateway, and a machine with no credential runs the scripted pass. Eve reads the agent's model when it builds, so a changed setting takes effect on the next deployment.
+
+`GET /eve/v1/research` reports the choice as `model`, `reasoning` and `serviceTier`, and each run record keeps the label it was admitted with, for example `openai/gpt-6.2-sol via AI Gateway, medium reasoning, ultrafast tier`. These are what the server asks for. The tier a call was actually served on is in the provider's response.
 
 ## Engineering tools and competitive context
 

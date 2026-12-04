@@ -79,6 +79,9 @@ test('the store, the people source and the model follow where the server runs', 
 
   // A Vercel deployment reaches AI Gateway with the project's identity, so no key means the Gateway, not the scripted pass.
   assert.deepEqual([modelChoice({ VERCEL: '1' }).mode, modelChoice({ VERCEL: '1' }).provider], ['agent', 'gateway']);
+  // That model is GPT-6.2 Sol, and the label a run record keeps says how it is asked to run.
+  assert.equal(modelChoice({ VERCEL: '1' }).label, 'openai/gpt-6.2-sol via AI Gateway, medium reasoning, ultrafast tier');
+  // A model named in the settings is used as named, with nothing added to it.
   assert.equal(modelChoice({ VERCEL: '1', RESEARCH_MODEL: 'anthropic/claude-opus-5.5' }).label, 'anthropic/claude-opus-5.5 via AI Gateway');
   assert.equal(modelChoice({}).mode, 'scripted');
 });
@@ -177,6 +180,23 @@ test('research on a server fills the hosted store, lists real people and places 
   const summary = await research.loadOrgChart('example.com');
   assert.match(summary.note, /A match is not an employee/);
   assert.deepEqual(summary.rows.filter((row) => row.employment !== 'current').map((row) => [row.name, row.employment]), [['Vera Rubin', 'affiliated'], ['Mary Jackson', 'unconfirmed']]);
+  // That read did not ask for the list's photos, so none was copied, and it says what was passed up.
+  assert.deepEqual([summary.listedPhotos.offered, summary.listedPhotos.copied], [5, 0]);
+
+  // The photo pass over the rows is the caller's to launch. On a server it is a durable worker's to
+  // finish, so a caller with no way to start one starts nothing and says so.
+  const unable = await research.enrichRosterPhotos('example.com');
+  assert.deepEqual([unable.launched, /durable worker/.test(unable.note), saved('example.com').orgChart.photos], [false, true, undefined]);
+  // A caller that can start one hands it what this run has left to spend, and the run it is counted on.
+  const grants = [];
+  const launched = await research.enrichRosterPhotos('example.com', {
+    durable: async (domain, grant) => {
+      grants.push([domain, grant]);
+      return { started: true, runId: 'wrun_fake' };
+    },
+  });
+  assert.deepEqual([launched.launched, launched.waiting, launched.followUps, launched.pass], [true, 0, 2, 'not_started']);
+  assert.deepEqual(grants, [['example.com', { maxBatches: null, gapLookups: 200, runId: saved('example.com').run.id }]]);
   await research.settleRun('example.com', 'completed');
 });
 

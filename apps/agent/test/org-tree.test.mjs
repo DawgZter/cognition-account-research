@@ -214,6 +214,12 @@ test('a run saves the tree beside the roster with where it came from, and adds n
   await research.findPeople(domain, { question: 'Who evaluates developer tooling?', roles: ['Head of Developer Productivity'] });
   for (const key of ['ada-lovelace', 'edsger-dijkstra']) await research.publishPerson(domain, { key, relevance: 'Returned by a role search for engineering.' });
   const summary = await research.loadOrgChart(domain);
+  // Reading the roster reads the roster. The Org is asked nothing until the tree is asked for, and the
+  // roster's own answer says only that no tree is saved yet.
+  assert.deepEqual([orgCalls.length, (await readAccount(domain)).orgTree, summary.reportingLines.status], [0, undefined, 'not_run']);
+  assert.match(summary.reportingLines.note, /No reporting tree is saved/);
+  assert.ok(!(await readAccount(domain)).run.steps.some((step) => /^Read reporting lines/.test(step.label)));
+  const lines = await research.readReportingTree(domain);
   let account = await readAccount(domain);
 
   // The roster is read as before, and the tree is its own record with its own provenance.
@@ -251,14 +257,15 @@ test('a run saves the tree beside the roster with where it came from, and adds n
   // Activity says what was read, and the model is told the tree exists and is not its to extend.
   const step = stepFor(account);
   assert.deepEqual([step.label, step.status, step.source, step.detail], ['Read reporting lines for Example Systems', 'done', 'The Org', '7 positions, 5 reporting lines']);
-  assert.deepEqual([summary.status, summary.reportingLines.status, summary.reportingLines.source, summary.reportingLines.positions], ['available', 'available', 'The Org', 7]);
-  assert.match(summary.reportingLines.note, /not a list of candidates/);
-  assert.equal(summary.reportingLines.nodes, undefined);
+  assert.deepEqual([summary.status, lines.status, lines.source, lines.positions], ['available', 'available', 'The Org', 7]);
+  assert.match(lines.note, /not a list of candidates/);
+  assert.equal(lines.nodes, undefined);
 
-  // Asked again in the same run, by the model or as the turn ends, nothing is read twice.
-  await research.loadOrgChart(domain);
-  await research.completeOrgTree(domain, undefined, { runId: account.run.id });
-  await assert.rejects(research.completeOrgTree(domain, undefined, { runId: 'another-run' }), /not this turn’s run/);
+  // Asked again in the same run, by either agent, nothing is read twice. The roster's answer now says a tree is saved.
+  const reread = await research.loadOrgChart(domain);
+  assert.deepEqual([reread.reportingLines.status, reread.reportingLines.positions], ['available', 7]);
+  assert.deepEqual(await research.readReportingTree(domain), lines);
+  await research.loadOrgTree(domain);
   assert.equal(orgCalls.length, 1);
   assert.equal((await readAccount(domain)).run.steps.filter((entry) => /^Read reporting lines/.test(entry.label)).length, 1);
 
@@ -298,7 +305,7 @@ test('a refresh that cannot read the tree keeps the one saved, with the date it 
   // A server with no key reads nothing, keeps the tree and says so as the step's result.
   delete process.env.THE_ORG_API_KEY;
   await admit(domain);
-  await research.loadOrgChart(domain);
+  await research.readReportingTree(domain);
   account = await readAccount(domain);
   assert.equal(orgCalls.length - seen, 3);
   assert.deepEqual([account.orgTree.status, account.orgTree.nodes.length, account.orgTree.checkedAt], ['available', 7, before.checkedAt]);
@@ -329,6 +336,7 @@ test('an account saved before the tree existed gets one from a saved response, a
   await research.findPeople(domain, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
   await research.publishPerson(domain, { key: 'ada-lovelace', relevance: 'Leads engineering.' });
   await research.loadOrgChart(domain);
+  await research.readReportingTree(domain);
   let account = await readAccount(domain);
   assert.deepEqual([account.orgTree.status, account.orgTree.nodes, account.orgTree.detail], ['unavailable', [], 'The Org is not set up on this server: THE_ORG_API_KEY is not set.']);
   assert.deepEqual([stepFor(account).status, stepFor(account).source], ['skipped', 'The Org']);
@@ -378,9 +386,9 @@ test('an account saved before the tree existed gets one from a saved response, a
   await admit(domain);
   const open = await research.seedOrgTree(domain, { ...seed, write: true, force: true });
   assert.deepEqual([open.written, /^Research is open for saved\.example/.test(open.reason)], [false, true]);
-  // That run, on a server that has the key, reads The Org and the live tree takes the seeded one's place.
+  // That run, on a server that has the key, reads The Org when it is asked to, and the live tree takes the seeded one's place.
   process.env.THE_ORG_API_KEY = KEY;
-  await research.loadOrgChart(domain);
+  await research.readReportingTree(domain);
   await research.settleRun(domain, 'completed');
   account = await readAccount(domain);
   assert.deepEqual([account.orgTree.origin, account.orgTree.file, account.orgTree.seededAt, account.orgTree.detail], ['api', undefined, undefined, undefined]);

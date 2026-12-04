@@ -181,10 +181,13 @@ export async function saveConfirmedPhoto(domain: string, key: string, confirmed:
   const saved = await savePhoto(domain, key, picture, signal);
   return (await settlePhoto(domain, key, { status: 'found', source: 'LinkedIn · signed-in profile', ...saved })).people[key].photo!;
 }
+// Portrait lookups one run may start for the buying group.
+export const portraitAllowance = () => allowance('RESEARCH_MAX_PHOTO_LOOKUPS', 12);
 // Inside a run: once per person, within the run's allowance. A saved portrait is never bought again.
+// Nothing calls this on a person's behalf: a portrait is looked up when a caller asks for that field.
 export async function enrichPhoto(domain: string, person: Person, signal?: AbortSignal) {
   if (person.photo?.status === 'found') return;
-  const max = allowance('RESEARCH_MAX_PHOTO_LOOKUPS', 12);
+  const max = portraitAllowance();
   let granted = false;
   await updateAccount(domain, (a) => {
     granted = false;
@@ -237,6 +240,10 @@ export type OrgPhotoOptions = {
   worker?: string;
   // Seconds a single play may take. Shorter inside a slice than for a command left running in a terminal.
   playTimeoutSeconds?: number;
+  // The research run the pass was launched in. Each batch and follow-up lookup it starts is counted on
+  // that run, so launching again in the same run cannot spend past the run's allowance. Only the operator's
+  // own command (`npm run photos`) starts a pass outside a run. It names none and is held to the flags it was given.
+  runId?: string;
 };
 export type OrgPhotoResult = ReturnType<typeof orgPhotoCounts> & { batches: number; credits: number; gaps?: number; gapsLeft?: number; error?: string; yielded?: boolean };
 // A pass is alive while it keeps writing: it marks itself at least every 30 seconds.
@@ -246,6 +253,16 @@ const heldByAnother = (account: Account, worker?: string) => {
   return Boolean(state?.status === 'running' && state.worker && state.worker !== worker && Date.now() - Date.parse(state.updatedAt) < PASS_ALIVE_MS);
 };
 const running = (worker?: string) => ({ status: 'running' as const, updatedAt: now(), ...(worker ? { worker } : {}) });
+// Whether a pass is at work on the account now: marked as running, and not silent for longer than a live pass can be.
+export const orgPhotoPassAlive = (account: Account, nowMs = Date.now()) => {
+  const state = account.orgChart.photos;
+  return Boolean(state?.status === 'running' && nowMs - Date.parse(state.updatedAt) < PASS_ALIVE_MS);
+};
+// Counts one batch or one follow-up lookup on the run a pass was launched in, while that is still the
+// account's run. The count is made on the record itself, in the write that starts the lookup.
+const spend = (account: Account, runId: string | undefined, kind: 'orgPhotoBatches' | 'orgPhotoGaps') => {
+  if (runId && account.run.id === runId) account.run.lookups[kind] = (account.run.lookups[kind] ?? 0) + 1;
+};
 const ENRICH = 'contextdev_post_people_enrich';
 // Rows the index did not settle that one more lookup could: not yet asked of Context.dev, and not a shared name.
 const gapRows = (account: Account) =>
@@ -265,14 +282,10 @@ export async function enrichOrgPhotos(domain: string, options: OrgPhotoOptions =
     clearInterval(beat);
   }
 }
-async function runOrgPhotoPass(domain: string, options: OrgPhotoOptions): Promise<OrgPhotoResult> {
-  const batchSize = Math.min(25, Math.max(1, options.batchSize ?? 25));
-  const worker = options.worker;
-  const inTime = () => !options.deadlineAt || Date.now() < options.deadlineAt;
-  let account = await readAccount(domain);
-  if (!account || account.orgChart.status !== 'available') return { ...orgPhotoCounts(account ?? ({ orgChart: { rows: [] } } as unknown as Account)), batches: 0, credits: 0 };
-  if (heldByAnother(account, worker)) return { ...orgPhotoCounts(account), batches: 0, credits: 0, yielded: true };
-
+// Brings the rows' portraits in line with what the account already holds. It asks no provider and fetches
+// nothing: both steps only read the record. A pass does it before it looks anything up, and a caller that
+// finds no row left to look up does it too, so a row is kept right whether or not a pass has work.
+export async function reconcileRowPortraits(domain: string) {
   // A row for someone already published reuses that person's portrait. Nothing is looked up twice.
   await updateAccount(domain, (a) => {
     let reused = false;
@@ -304,6 +317,16 @@ async function runOrgPhotoPass(domain: string, options: OrgPhotoOptions): Promis
     }
     return withdrawn ? undefined : false;
   });
+}
+async function runOrgPhotoPass(domain: string, options: OrgPhotoOptions): Promise<OrgPhotoResult> {
+  const batchSize = Math.min(25, Math.max(1, options.batchSize ?? 25));
+  const worker = options.worker;
+  const inTime = () => !options.deadlineAt || Date.now() < options.deadlineAt;
+  let account = await readAccount(domain);
+  if (!account || account.orgChart.status !== 'available') return { ...orgPhotoCounts(account ?? ({ orgChart: { rows: [] } } as unknown as Account)), batches: 0, credits: 0 };
+  if (heldByAnother(account, worker)) return { ...orgPhotoCounts(account), batches: 0, credits: 0, yielded: true };
+
+  await reconcileRowPortraits(domain);
 
   let batches = 0;
   // Deepline credits the plays reported for this pass, for the caller to show.
@@ -314,6 +337,7 @@ async function runOrgPhotoPass(domain: string, options: OrgPhotoOptions): Promis
     if (!rows.length) break;
     await updateAccount(domain, (a) => {
       a.orgChart.photos = running(worker);
+      spend(a, options.runId, 'orgPhotoBatches');
     });
     const settled = new Map<string, { photo: Photo; linkedinUrl?: string }>();
     try {
@@ -393,6 +417,7 @@ async function runOrgPhotoPass(domain: string, options: OrgPhotoOptions): Promis
       if (target) target.photo = { ...photo, checkedAt: now() };
       // Each follow-up that lands also says the pass is still going.
       a.orgChart.photos = running(worker);
+      spend(a, options.runId, 'orgPhotoGaps');
     });
   });
   const after = await updateAccount(domain, (a) => {
@@ -444,10 +469,11 @@ export function orgPhotoWork(account: Account | null, gapLookups: number) {
   return { waiting: pending(account).length, gaps: gapLookups > 0 ? gapRows(account).length : 0 };
 }
 
-// The pass a research run starts. It keeps going after the run that read the chart has finished, one
-// batch at a time, and each batch is saved as it lands so the page fills in. One pass per account at a
-// time: a second chart read, another session or a refresh joins the pass already under way, and rows
-// settled earlier are never looked up again.
+// The pass a process that stays up leaves running. It is started by a caller that chose to: the roster
+// photo tool, the scripted pass, a script. It keeps going after the run it was launched in has finished,
+// one batch at a time, and each batch is saved as it lands so the page fills in. One pass per account at
+// a time: a second launch joins the pass already under way, and rows settled earlier are never looked
+// up again.
 const underway = new Map<string, Promise<unknown>>();
 export function startOrgPhotoPass(domain: string, options: OrgPhotoOptions = {}) {
   const running = underway.get(domain);

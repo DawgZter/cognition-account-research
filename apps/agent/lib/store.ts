@@ -163,8 +163,9 @@ export type OrgChart = {
   // What the latest read returned: the allowance, ZoomInfo's reported total, and the people actually kept.
   fetched?: { limit: number; companyTotal?: number; reported?: number; pages: number; returned: number; unique: number; repeated: number; unnamed: number; order: string };
   rows: OrgRow[];
-  // Where the photo pass over the rows stands. It runs on after the research run that started it, a batch
-  // at a time. "paused" means rows are still waiting and the next research run or `npm run photos` carries on.
+  // Where the photo pass over the rows stands. A pass starts when a research tool or `npm run photos`
+  // launches one, and runs on after the research run it was launched in, a batch at a time. "paused" means
+  // rows are still waiting for the next launch. Nothing resumes it by itself.
   // `worker` names the durable pass that holds it, so two passes never work the same rows.
   photos?: { status: 'running' | 'paused' | 'done'; updatedAt: string; error?: string; worker?: string };
   // Only edges a provider states. Tier data never creates one, and neither does anything a model writes.
@@ -186,8 +187,9 @@ export type Run = {
   summary?: string;
   // Set when the scripted pass takes the run, so a message delivered twice cannot run it twice.
   claimedAt?: string;
-  // Paid contact lookups started in this run, counted against the run's allowance.
-  lookups: { email: number; phone: number; photo?: number; orgPhotoBatches?: number };
+  // Paid lookups started in this run, counted against the run's allowances: contact fields and portraits
+  // for the buying group, and the batches and follow-up lookups of an org chart photo pass launched for it.
+  lookups: { email: number; phone: number; photo?: number; orgPhotoBatches?: number; orgPhotoGaps?: number };
   // The contact fields a lookup was started for in this run, as "<person key>:<field>", so none is bought twice.
   tried?: string[];
   // Held while one server reads the reporting tree for this run, so every other server working the run

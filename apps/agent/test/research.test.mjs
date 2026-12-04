@@ -23,7 +23,7 @@ Object.assign(process.env, {
 for (const name of ['VERCEL', 'ZOOMINFO_ORG_CHART', 'RESEARCH_MODEL', 'DEEPLINE_STUB_FAIL', 'THE_ORG_API_KEY']) delete process.env[name];
 
 const { normalizeDomain, sameSite } = await import('../lib/domain.ts');
-const { modelChoice, requestedDomain, scriptedModel } = await import('../lib/model.ts');
+const { modelChoice, modelSettings, requestedDomain, scriptedModel } = await import('../lib/model.ts');
 const { roleFromTitle } = await import('../lib/roles.ts');
 const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
@@ -82,6 +82,37 @@ test('the model choice follows the configured credential and falls back to the s
   assert.deepEqual(modelChoice({ RESEARCH_MODEL: 'openai/gpt-6-luna-fast' }), { mode: 'agent', provider: 'gateway', id: 'openai/gpt-6-luna-fast', label: 'openai/gpt-6-luna-fast via AI Gateway' });
   assert.equal(requestedDomain('Research the account at domain vercel.com. This is the first pass.'), 'vercel.com');
   assert.equal(requestedDomain('Research Arcwell'), undefined);
+});
+
+test('the research model is GPT-6.2 Sol at medium reasoning on the ultrafast tier, asked for by that name', () => {
+  // The label is what the status route reports and what a run record keeps, so it names all three.
+  const sol = { mode: 'agent', provider: 'gateway', id: 'openai/gpt-6.2-sol', label: 'openai/gpt-6.2-sol via AI Gateway, medium reasoning, ultrafast tier', reasoning: 'medium', serviceTier: 'ultrafast' };
+  // With only a Gateway identity it is the default, and naming it says the same thing.
+  assert.deepEqual(modelChoice({ AI_GATEWAY_API_KEY: 'x' }), sol);
+  assert.deepEqual(modelChoice({ VERCEL: '1' }), sol);
+  assert.deepEqual(modelChoice({ RESEARCH_MODEL: 'openai/gpt-6.2-sol' }), sol);
+  assert.deepEqual(modelChoice({ RESEARCH_MODEL: 'gateway:openai/gpt-6.2-sol' }), sol);
+  // The same model on an OpenAI key carries the same settings.
+  const direct = { mode: 'agent', provider: 'openai', id: 'gpt-6.2-sol', label: 'openai/gpt-6.2-sol, medium reasoning, ultrafast tier', reasoning: 'medium', serviceTier: 'ultrafast' };
+  assert.deepEqual(modelChoice({ RESEARCH_MODEL: 'openai:gpt-6.2-sol' }), direct);
+
+  // What goes with each model call: Eve's reasoning field, and the tier as OpenAI's own option. Gateway's
+  // unified tier knows only flex and priority and would replace this one, so it is never set.
+  const settings = modelSettings(sol);
+  assert.deepEqual(settings, { reasoning: 'medium', modelOptions: { providerOptions: { openai: { serviceTier: 'ultrafast' } } } });
+  assert.deepEqual(modelSettings(direct), settings);
+  assert.equal('gateway' in settings.modelOptions.providerOptions, false);
+
+  // Nothing stands in for the tier. The "-fast" model is a different model and is not chosen or given the
+  // settings unless it is named, and any other named model runs as named on its provider's defaults.
+  for (const named of ['openai/gpt-6.2-sol-fast', 'openai/gpt-6-luna-fast', 'anthropic/claude-opus-5.5', 'anthropic', 'chatgpt:gpt-6.2-sol']) {
+    const choice = modelChoice({ RESEARCH_MODEL: named });
+    assert.deepEqual([choice.reasoning, choice.serviceTier, modelSettings(choice)], [undefined, undefined, {}], named);
+    assert.doesNotMatch(choice.label, /reasoning|tier/, named);
+  }
+  // The scripted pass stays the scripted pass, even where a Gateway identity is present.
+  assert.deepEqual(modelChoice({ VERCEL: '1', AI_GATEWAY_API_KEY: 'x', RESEARCH_MODEL: 'scripted' }), { mode: 'scripted', label: 'Scripted pass (no model)' });
+  assert.deepEqual(modelSettings(modelChoice({ RESEARCH_MODEL: 'scripted' })), {});
 });
 
 test('without a model, a research request becomes one call to the scripted pass and samples still work', async () => {
@@ -280,10 +311,14 @@ test('an evidence role needs a source, and nothing a model writes becomes a repo
   const portrait = await research.lookUpPhoto(domain, 'alan-turing');
   assert.deepEqual([portrait.status, portrait.file, portrait.source], ['found', 'alan-turing.jpg', 'LinkedIn profile photo, Crustdata’s copy']);
 
-  // The agent has no way to record who reports to whom: no tool, and no function behind one.
+  // The agent has no way to record who reports to whom: no tool, and no function behind one. The one tool
+  // that concerns reporting lines asks The Org to state them, and takes a domain and nothing to write.
   assert.equal(research.recordReportingLine, undefined);
   const tools = readdirSync(new URL('../agent/subagents/buying_group/tools/', import.meta.url));
-  assert.ok(tools.includes('publish_person.ts') && !tools.some((name) => /report/i.test(name)));
+  assert.ok(tools.includes('publish_person.ts'));
+  assert.deepEqual(tools.filter((name) => /report/i.test(name)), ['read_reporting_tree.ts']);
+  const { enrichmentTools } = await import('../lib/tool-input.ts');
+  assert.deepEqual(Object.keys(enrichmentTools.read_reporting_tree.inputSchema.shape), ['domain']);
   assert.deepEqual(account.orgChart.reportingLines, []);
 });
 
@@ -363,6 +398,12 @@ test('a company within the allowance is read whole, and stays whole on later rea
     await start(domain);
     await research.resolveAccount(domain);
     await research.loadOrgChart(domain);
+    // Reading the chart reads the chart. No photo is looked up for a row until the pass is launched.
+    await research.orgPhotosSettled(domain);
+    const read = (await readAccount(domain)).orgChart;
+    assert.deepEqual([read.photos, read.rows.some((row) => row.photo)], [undefined, false]);
+    const launch = await research.enrichRosterPhotos(domain);
+    assert.deepEqual([launch.launched, launch.total, launch.waiting], [true, 5, 5]);
     await research.orgPhotosSettled(domain);
     await research.settleRun(domain, 'completed');
     let chart = (await readAccount(domain)).orgChart;
@@ -380,6 +421,9 @@ test('a company within the allowance is read whole, and stays whole on later rea
     await research.loadOrgChart(domain);
     // A department read during the same run adds nothing and does not turn the chart back into a partial one.
     await research.loadOrgChart(domain, { department: 'Sales' });
+    // The pass is launched for the one row that is new. Everyone settled before stays settled.
+    const again = await research.enrichRosterPhotos(domain);
+    assert.deepEqual([again.launched, again.waiting], [true, 1]);
     await research.orgPhotosSettled(domain);
     await research.settleRun(domain, 'completed');
     chart = (await readAccount(domain)).orgChart;
@@ -442,7 +486,7 @@ test('a long follow-up phase keeps marking the pass alive until it finishes', as
   assert.deepEqual((await readAccount(domain)).orgChart.photos, after.photos);
 });
 
-test('a pass ends with a work email and a phone lookup for everyone published, each with an explicit outcome', async () => {
+test('contact details are looked up when they are asked for, within the run’s allowance, each with an explicit outcome', async () => {
   const domain = 'contacts.example';
   process.env.ZOOMINFO_ORG_CHART = 'off';
   // An allowance too small for the group, to see what is said about the fields it does not reach.
@@ -452,15 +496,32 @@ test('a pass ends with a work email and a phone lookup for everyone published, e
     await research.resolveAccount(domain);
     for (const search of [{ question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] }, { question: 'Who uses it?', roles: ['Staff Software Engineer'] }]) await research.findPeople(domain, search);
     for (const key of ['ada-lovelace', 'grace-hopper', 'barbara-liskov']) await research.publishPerson(domain, { key, relevance: 'Returned by a role search for engineering.' });
-    // The model asked for one person's email and nothing else.
+    // The model asked for one person's email and nothing else. That is all that is looked up: no phone,
+    // and no portrait riding along.
     await research.enrichContact(domain, 'ada-lovelace', ['email']);
-    const before = (await readAccount(domain)).run.lookups;
-    assert.deepEqual([before.email, before.phone], [1, 0]);
-    // Finishing the pass looks up the rest: every field nobody tried, once.
-    const finished = await research.finishPass(domain, { recommendation: { person: 'grace-hopper', rationale: 'Senior enough to sponsor the purchase.' }, coverage: [{ role: 'Sponsor', status: 'searched', people: ['grace-hopper'], note: 'Title match only.' }], stopReason: 'Two searches returned the same people.' }, 'agent');
-    assert.deepEqual(finished.contacts, { people: 3, fields: 6, found: 3, notFound: 2, failed: 0, notLookedUp: 1 });
     let account = await readAccount(domain);
-    // Ada's email was not bought twice, and the recommended contact's phone was looked up first.
+    assert.deepEqual([account.run.lookups.email, account.run.lookups.phone, account.run.lookups.photo], [1, 0, undefined]);
+    assert.equal(account.people['ada-lovelace'].photo, undefined);
+    assert.ok(!account.run.steps.some((step) => /profile photo/.test(step.label)));
+
+    // Recording the outcome records it. Nothing is looked up, and the caller is told what is being left.
+    const outcome = { recommendation: { person: 'grace-hopper', rationale: 'Senior enough to sponsor the purchase.' }, coverage: [{ role: 'Sponsor', status: 'searched', people: ['grace-hopper'], note: 'Title match only.' }], stopReason: 'Two searches returned the same people.' };
+    const recorded = await research.finishPass(domain, outcome, 'agent');
+    assert.deepEqual(recorded.contacts, { people: 3, fields: 6, found: 1, notFound: 0, failed: 0, notLookedUp: 5, retryable: 5 });
+    assert.match(recorded.note, /looked nothing up\. 5 email or phone fields have not been asked for in this run/);
+    account = await readAccount(domain);
+    assert.deepEqual([account.run.lookups.email, account.run.lookups.phone, account.recommendation.person], [1, 0, 'grace-hopper']);
+
+    // The play for the whole group, asked for by name, hands back how the group stands after each round.
+    const rounds = [];
+    for await (const round of research.contactRounds(domain, { fields: ['email', 'phone'], priority: ['grace-hopper'] })) rounds.push(round);
+    assert.deepEqual(rounds.map((round) => [round.progress.done, round.progress.of, round.found]), [[0, 3, 1], [3, 3, 3]]);
+    const finished = rounds.at(-1);
+    assert.deepEqual([finished.people, finished.fields, finished.found, finished.missing, finished.failed, finished.notLookedUp], [3, 6, 3, 2, 0, 1]);
+    // What the run has left is part of the answer: the phone allowance is spent, and one field can still be asked for.
+    assert.deepEqual([finished.allowance.email, finished.allowance.phone, finished.retryable], [{ allowed: 12, used: 3, left: 9 }, { allowed: 2, used: 2, left: 0 }, 1]);
+    account = await readAccount(domain);
+    // Ada's email was not bought twice, and the person named first had her phone looked up before the allowance ran out.
     assert.deepEqual([account.run.lookups.email, account.run.lookups.phone], [3, 2]);
     assert.deepEqual(account.run.tried.slice(0, 1), ['ada-lovelace:email']);
     const fields = (key) => [account.people[key].email.status, account.people[key].phone.status];
@@ -469,16 +530,22 @@ test('a pass ends with a work email and a phone lookup for everyone published, e
     assert.match(account.people['barbara-liskov'].phone.detail, /This run allows 2 phone lookups and had used them/);
     assert.deepEqual(research.contactOutcomes(account).open.map((entry) => entry.key + ':' + entry.field + ':' + entry.status), ['grace-hopper:phone:missing', 'barbara-liskov:email:missing', 'barbara-liskov:phone:skipped']);
     // Asking again in the same run buys nothing.
-    await research.completeContacts(domain);
-    assert.deepEqual([(await readAccount(domain)).run.lookups.email, (await readAccount(domain)).run.lookups.phone], [3, 2]);
-    // A turn that is not this run's own looks nothing up.
-    await assert.rejects(research.completeContacts(domain, undefined, { runId: 'another-run' }), /not this turn’s run/);
+    await research.completeContacts(domain, { fields: ['email', 'phone'] });
+    account = await readAccount(domain);
+    assert.deepEqual([account.run.lookups.email, account.run.lookups.phone, account.run.lookups.photo], [3, 2, undefined]);
+    // The portrait is a field of its own, with its own allowance, looked up when it is named.
+    const portraits = await research.completeContacts(domain, { fields: ['photo'] });
+    account = await readAccount(domain);
+    assert.deepEqual([account.run.lookups.email, account.run.lookups.phone, account.run.lookups.photo], [3, 2, 3]);
+    assert.deepEqual([portraits.portraits.notLookedUp, portraits.allowance.photo], [0, { allowed: 12, used: 3, left: 9 }]);
+    // Recording the outcome again says where the fields stand now, still without looking anything up.
+    assert.deepEqual((await research.finishPass(domain, outcome, 'agent')).contacts, { people: 3, fields: 6, found: 3, notFound: 2, failed: 0, notLookedUp: 1, retryable: 1 });
     await research.settleRun(domain, 'completed');
 
-    // A refresh on the existing account retries what was missed, failed or never reached, and only that.
+    // A refresh on the existing account retries what was missed, failed or never reached, when it is asked to, and only that.
     delete process.env.RESEARCH_MAX_PHONE_LOOKUPS;
     assert.equal((await admit(domain)).run.kind, 'refresh');
-    const again = await research.completeContacts(domain);
+    const again = await research.completeContacts(domain, { fields: ['email', 'phone'] });
     account = await readAccount(domain);
     assert.deepEqual([account.run.lookups.email, account.run.lookups.phone], [1, 2]);
     assert.deepEqual([fields('ada-lovelace'), fields('grace-hopper'), fields('barbara-liskov')], [['found', 'found'], ['found', 'missing'], ['missing', 'found']]);

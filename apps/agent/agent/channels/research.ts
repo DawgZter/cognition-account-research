@@ -13,8 +13,7 @@ import { deeplineStatus, deployed, playStatus } from '../../lib/deepline.ts';
 import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
 import { peopleLimit } from '../../lib/people.ts';
-import { startDurablePhotoPass } from '../../lib/photo-pass-start.ts';
-import { admitRun, completeContacts, completeOrgTree, contactAllowance, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
+import { admitRun, contactAllowance, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
 import { newRun, storeKind, updateAccount } from '../../lib/store.ts';
 import { theOrgStatus } from '../../lib/theorg.ts';
 import { orgChartLimit } from '../../lib/zoominfo.ts';
@@ -50,23 +49,17 @@ function notReady() {
   const deepline = deeplineStatus();
   if (!deepline.ready) problems.push('Deepline: ' + deepline.via + '.');
   if (storeKind() === 'blob' && !process.env.BLOB_READ_WRITE_TOKEN) problems.push('Account store: BLOB_READ_WRITE_TOKEN is not set. Connect a private Vercel Blob store to the project.');
-  if (deployed() && modelChoice().mode === 'scripted') problems.push('Model: RESEARCH_MODEL is “scripted”. A deployed server needs a model, such as anthropic/claude-opus-5.5 through AI Gateway.');
+  if (deployed() && modelChoice().mode === 'scripted') problems.push('Model: RESEARCH_MODEL is “scripted”. A deployed server needs a model, such as openai/gpt-6.2-sol through AI Gateway.');
   return problems;
 }
-// After a run settles, the org chart photo pass carries on by itself. A failure to start it is recorded
-// on the account and never fails the run that just finished.
-async function continuePhotos(domain: string) {
-  if (photoPassMode() !== 'durable') return;
-  try {
-    await startDurablePhotoPass(domain);
-  } catch (error) {
-    const detail = 'The photo pass could not start: ' + String((error as Error)?.message ?? error).slice(0, 200);
-    await updateAccount(domain, (account) => {
-      if (account.orgChart.status !== 'available') return false;
-      account.orgChart.photos = { status: 'paused', updatedAt: new Date().toISOString(), error: detail };
-    }).catch(() => undefined);
-  }
-}
+// What the agent is asked to do. The channel starts a turn and records how it ends, and that is all it
+// does: every lookup in a run is one the agent asked for through a tool. So the message for a refresh
+// says what a refresh is for and leaves the choosing to the agent, which reads where the account stands
+// (review_account) before it spends anything. Nothing here retries a lookup on the agent's behalf.
+const requestFor = (domain: string, kind: 'first' | 'refresh') =>
+  kind === 'refresh'
+    ? `Refresh the account at domain ${domain}. Keep what the account page already has. Start by reading where the account stands, which lists what an earlier run left unfinished: contact fields nobody looked up or that missed, a reporting tree not read, org chart rows still waiting for a photo. Then recheck the company, look for people who are still missing, and choose which of the unfinished lookups are worth making now. Nothing is retried unless you ask for it.`
+    : `Research the account at domain ${domain}. This is the first pass for this account.`;
 
 export default defineChannel<SessionState, { state: SessionState }>({
   state: { runId: '' },
@@ -95,6 +88,9 @@ export default defineChannel<SessionState, { state: SessionState }>({
         plays: plays.plays,
         mode: choice.mode,
         model: choice.label,
+        // What every model call asks for beside the model. Null means the provider's own default.
+        reasoning: choice.reasoning ?? null,
+        serviceTier: choice.serviceTier ?? null,
         store: storeKind(),
         // Research runs without The Org. An account then has no reporting tree, and its page says so.
         providers: { deepline: deeplineStatus().via, people: orgChartSource(), photoPass: photoPassMode(), reportingLines: theOrgStatus().via },
@@ -131,10 +127,7 @@ export default defineChannel<SessionState, { state: SessionState }>({
       const choice = modelChoice();
       const { admitted, run } = await admitRun(domain, (kind) => newRun(kind, choice.mode, choice.label), STALE_MS);
       if (!admitted) return json({ ok: true, domain, started: false, sessionId: run.sessionId });
-      const message =
-        run.kind === 'refresh'
-          ? `Refresh the account at domain ${domain}. Keep what the account page already has, recheck the company, read the org chart again, and look for people who are still missing. Finish the pass even when nobody new is found: finishing looks up every contact detail an earlier run missed, failed on or never tried.`
-          : `Research the account at domain ${domain}. This is the first pass for this account.`;
+      const message = requestFor(domain, run.kind);
       try {
         // The run's id makes a retried request the same message, never a second turn.
         // The address is the account on this release, so the run happens on the code and settings that admitted it.
@@ -150,26 +143,20 @@ export default defineChannel<SessionState, { state: SessionState }>({
         return json({ ok: false, domain, error: detail }, 502);
       }
     }),
-    // Carries on the org chart photo pass for a saved account without starting research: the page's way
-    // to resume a pass that paused.
-    POST('/eve/v1/research/photos', async (request) => {
-      const caller = await authenticate(request);
-      if (caller instanceof Response) return caller;
-      const body = (await request.json().catch(() => null)) as { domain?: unknown } | null;
-      const result = normalizeDomain(body?.domain);
-      if (!result.ok) return json({ ok: false, error: result.error }, 400);
-      if (photoPassMode() !== 'durable') return json({ ok: false, error: 'On this server the photo pass runs with research, or from “npm run photos”.' }, 409);
-      const problems = notReady();
-      if (problems.length) return json({ ok: false, error: problems.join(' ') }, 503);
-      try {
-        return json({ ok: true, domain: result.domain, ...(await startDurablePhotoPass(result.domain)) }, 202);
-      } catch (error) {
-        return json({ ok: false, domain: result.domain, error: 'The photo pass could not start: ' + String((error as Error)?.message ?? error).slice(0, 300) }, 502);
-      }
-    }),
+    // There is no route that starts or carries on the org chart photo pass. One used to sit here as a
+    // "resume", and it was not one: called for any saved account with rows waiting, it started a new pass
+    // nobody in a run had asked for, with the server's whole budget and no run to count it on. Nothing in
+    // the web app called it. A pass is now launched in one way only, by an agent calling
+    // enrich_roster_photos inside an open run, within what that run has left. A pass that paused is taken
+    // up the same way, by the next run that chooses to (review_account lists the rows still waiting).
   ],
   events: {
     // The page reads run status from the account record, so every way a turn can end is written there.
+    //
+    // Closing the run is the whole of it. This handler makes no lookup and starts no work: no contact
+    // detail, no reporting tree and no photo pass is launched because a turn ended. Whatever the agent did
+    // not ask for stays as it is, and closing the run marks a field nobody looked up as not looked up
+    // (closeRun in lib/research.ts), which is what the page then shows. A refresh is how it is taken up.
     async 'turn.settled'(event, ctx) {
       const domain = accountOf(ctx);
       if (!domain) return;
@@ -178,18 +165,9 @@ export default defineChannel<SessionState, { state: SessionState }>({
       // Only the run this turn was for. A session left on an earlier release can end its turn after a newer
       // release has started the account's next run, and that run is not this turn's to close.
       const own = runOf(ctx);
-      // A pass that ended without recording its outcome has not looked up the contact details it left.
-      // They are looked up here, for a limited time, so the buying group never depends on the model
-      // remembering to finish. After a pass that did finish there is nothing left and this does nothing.
-      // Only for this turn's own run: a turn that ends after a newer run has started looks nothing up.
-      if (outcome === 'completed' && (own.runId || own.sessionId)) await completeContacts(domain, AbortSignal.timeout(120_000), own).catch(() => undefined);
-      // The same for the reporting tree: a pass that never opened the org chart has not read it. One read,
-      // for this turn's own run, and nothing when the pass already made it.
-      if (outcome === 'completed' && (own.runId || own.sessionId)) await completeOrgTree(domain, AbortSignal.timeout(45_000), own).catch(() => undefined);
       if (outcome === 'completed') await settleRun(domain, 'completed', { ...own, summary: replyOf(ctx.view, turnId) });
       else if (error || outcome === 'failed') await settleRun(domain, 'failed', { ...own, error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
       else await settleRun(domain, 'cancelled', own);
-      await continuePhotos(domain);
     },
     async 'session.ended'(event, ctx) {
       const domain = accountOf(ctx);

@@ -3,7 +3,7 @@
 // The agent is copied to a temporary directory first, so this never collides with a running `eve dev`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -149,8 +149,23 @@ test('with no org chart provider the people come from Deepline, and photos finis
   assert.ok(row('dl-alan-turing').photo.tried.includes('contextdev_post_people_enrich'));
   assert.equal(chart.photos.worker, undefined);
 
-  // Asking again when nothing is waiting starts nothing.
-  const again = await (await post('example.com', '/eve/v1/research/photos')).json();
-  assert.deepEqual([again.ok, again.started], [true, false]);
+  // That pass was launched inside the run, by the play, and counted on it: two follow-up lookups, no batch.
+  assert.deepEqual([done.run.lookups.orgPhotoBatches, done.run.lookups.orgPhotoGaps], [undefined, 2]);
+
+  // No HTTP route starts or carries on a photo pass. The one that used to answer here started a new pass
+  // for any saved account with rows waiting, with a fresh budget and no run behind it. Put rows back in
+  // waiting, as a paused pass would leave them, and ask as that route was asked: nothing is accepted,
+  // nothing is looked up, and the record is exactly as it was.
+  const file = join(store, 'example.com.json');
+  const paused = saved('example.com');
+  for (const entry of paused.orgChart.rows) delete entry.photo;
+  paused.orgChart.photos = { status: 'paused', updatedAt: paused.updatedAt };
+  writeFileSync(file, JSON.stringify(paused, null, 2));
+  const before = readFileSync(file, 'utf8');
+  const asked = await post('example.com', '/eve/v1/research/photos');
+  assert.ok(asked.status >= 400, 'the photo route answered ' + asked.status);
+  // Long enough for a pass to have marked itself and settled a row, had one been started.
+  await sleep(3000);
+  assert.equal(readFileSync(file, 'utf8'), before);
   assert.ok(copy);
 });
