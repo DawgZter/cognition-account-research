@@ -81,7 +81,8 @@ export type Finding = { id: string; title: string; summary: string; unknown?: st
 export type AgenticTool = { id: string; name: string; vendor?: string; category: string; team: string; adoption: string; use: string; people: SignalPerson[]; questions: string[]; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
 export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; tools: AgenticTool[]; top?: string; stopReason?: string };
 // Who to write to and what about, as the account agent put it together. `findings` are the ones it rests on.
-export type Outreach = { person: string; message: string; whyNow?: string; findings: string[]; at: string; runId: string };
+// `whyNowBasis` is the one source the reason was recorded on, and `until` the moment that basis runs to.
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; event?: string; until: string }; findings: string[]; at: string; runId: string };
 export type LiveAccount = {
   schema: number;
   domain: string;

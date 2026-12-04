@@ -17,7 +17,7 @@
 //     allowance of reads, and nothing is read outside an open run.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
-import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation } from './store.ts';
+import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type WhyNowBasis } from './store.ts';
 // The shape of a verified X handle on the record. Only the type is taken, so nothing of that module runs here.
 import type { XHandleRecord } from './x-signals.ts';
 
@@ -389,14 +389,14 @@ function correctSaved(a: Account, stale: Stale): boolean {
     const adoption: AgenticTool['adoption'] = carried ? tool.adoption : sources.some((source) => OWN_VOICE.includes(source.relation)) ? 'mentioned' : 'reported';
     return [{ ...tool, sources, adoption, people: namesNobody(sources) ? [] : tool.people }];
   });
-  // A recommendation does not go on citing a finding that was taken down, nor a reason to write now
-  // that rested on it.
+  // A recommendation does not go on citing a finding that was taken down, nor giving a reason to write
+  // now whose own source was. The reason stays only while the source it was recorded on is still held,
+  // and no other source is put in its place.
   if (changed && a.outreach) {
-    const held = a.outreach.findings.filter((id) => signals.findings.some((finding) => finding.id === id));
-    if (held.length !== a.outreach.findings.length) {
-      a.outreach.findings = held;
-      if (!signals.findings.some((finding) => held.includes(finding.id) && findingDate(finding))) a.outreach.whyNow = undefined;
-    }
+    a.outreach.findings = a.outreach.findings.filter((id) => signals.findings.some((finding) => finding.id === id));
+    const basis = a.outreach.whyNowBasis;
+    const held = basis && a.outreach.findings.includes(basis.finding) && signals.findings.some((finding) => finding.id === basis.finding && finding.sources.some((source) => source.url === basis.url));
+    if (!held) Object.assign(a.outreach, { whyNow: undefined, whyNowBasis: undefined });
   }
   return changed;
 }
@@ -913,7 +913,8 @@ export function signalsReadback(account: Account) {
       date: findingDate(finding) || undefined,
       people: finding.people.map((person) => person.key ?? person.name),
       team: finding.team,
-      sources: finding.sources.map((source) => ({ url: source.url, date: source.date, relation: source.relation, author: source.author?.name })),
+      // With the passage, so a reason to write now can be rested on the one source whose words say it.
+      sources: finding.sources.map((source) => ({ url: source.url, date: source.date, relation: source.relation, author: source.author?.name, passage: source.passage })),
       strongest: index === 0 || undefined,
       confirmedInThisRun: inRun(finding.confirmedAt),
     })),
@@ -930,15 +931,102 @@ export function settleSignals(account: Account, detail: string) {
   Object.assign(account.signals, { status: held ? 'available' : 'error', finishedAt: now(), detail });
 }
 
+// ---------------------------------------------------------------- A reason to write now
+// A reason to write now is optional, and most recommendations have none. One that is given is a claim
+// about the present, so it is tied to the one source it rests on: a source of a finding the recommendation
+// cites, named by its address, with the passage saved for it. That is what a rep opens to check the
+// reason, and no other source stands in for it, however recent. Whether the passage bears on the reason
+// is the agent's to judge. Whether that source can carry a reason today is checked here (presentBasis).
+//
+// The finding's own `date` is not asked: it is the caller's word, with no page of its own behind it. Nor is
+// the day a page was read, which says nothing about when it was written: an archived job post reads as
+// well today as when it was live. Work that began in an earlier year is not held against a source that
+// wrote about it this month, and an old page is not held against a deadline it states for this week.
+//
+// A date is the period it names, at the precision it states, and is never given a day it does not state
+// (span). A source is recent when its day or month reaches into the window. A year alone does not say
+// when in it, so it shows nothing recent. An event has passed once its period is over: a day at the end
+// of that day, a month at the end of the month, a year at the end of the year.
+export const WHY_NOW_DAYS = 92;
+const DAY_MS = 864e5;
+const span = (date: string): [number, number] => {
+  const [year, month, dayOfMonth] = date.split('-').map(Number);
+  return [Date.UTC(year, (month || 1) - 1, dayOfMonth || 1), dayOfMonth ? Date.UTC(year, month - 1, dayOfMonth + 1) : month ? Date.UTC(year, month, 1) : Date.UTC(year + 1, 0, 1)];
+};
+// Whether a passage states a date in its own words, at the precision given and no finer: the year, the
+// month by its English name, the day by its number, or the whole day written as YYYY-MM-DD. A passage
+// that names no year takes it from its source's date: the date meant is the next one after the source
+// was written. So “by December 11” in a post from an earlier year is not this December.
+function statesDate(passage: string, date: string, written?: string) {
+  const words = ' ' + wordsOf(passage) + ' ';
+  const has = (pattern: string) => new RegExp(` (${pattern}) `).test(words);
+  const [year, month, dayOfMonth] = date.split('-');
+  if (!month) return has(year);
+  if (dayOfMonth && has(`${year} ${month} ${dayOfMonth}`)) return true;
+  const name = MONTHS[Number(month) - 1];
+  const yearKnown = has(year) || (Boolean(written) && span(date)[0] >= span(written!)[0] && span(date)[0] < span(written!)[0] + 366 * DAY_MS);
+  return yearKnown && has(`${name}|${name.slice(0, 3)}`) && (!dayOfMonth || has(`${Number(dayOfMonth)}(st|nd|rd|th)?`));
+}
+const NOT_RECENT =
+  'This source is not dated, to the month or the day, within the last three months, so by itself it shows nothing about today. If its passage states an event that is still ahead, give that date in `event`. Otherwise leave whyNow out: a recommendation needs none.';
+// What one source can carry as a reason to write now, on the day asked, and until when. There are two ways
+// and no third. The source itself is recent: then the reason stands for a quarter from the source's date.
+// Or the source is older and its passage states an event that has not passed: then the reason stands
+// until the event has. This is the whole policy. It is worked out once, when a reason is recorded, and
+// `until` is saved with it, so a reader compares one date and works nothing out again.
+export function presentBasis(source: Pick<SignalSource, 'date' | 'passage'>, event: string | undefined, nowMs = Date.now()): { until: string; event?: string } | { error: string } {
+  if (event === undefined) {
+    const until = source.date && source.date.length >= 7 ? span(source.date)[1] + WHY_NOW_DAYS * DAY_MS : 0;
+    return until > nowMs ? { until: new Date(until).toISOString() } : { error: NOT_RECENT };
+  }
+  const stated = sourceDate(event, nowMs + 366 * DAY_MS);
+  if (!stated) return { error: `“${clean(event).slice(0, 40)}” is not a date an event could fall on here. Give YYYY-MM-DD, YYYY-MM or YYYY as the passage states it, no more than a year ahead, or leave whyNow out.` };
+  if (!statesDate(source.passage ?? '', stated, source.date))
+    return { error: `The passage saved for this source does not state ${stated}. An event counts only at the precision the passage’s own words give it, with its year either written there or following from the source’s date. Give the date as the passage states it, or leave whyNow out.` };
+  const until = span(stated)[1];
+  return until > nowMs ? { until: new Date(until).toISOString(), event: stated } : { error: `${stated} has passed, so it is not a reason to write now. Leave whyNow out, or rest it on a source that says where things stand today.` };
+}
+const NOT_TIED =
+  'A reason to write now names the finding and the source it rests on: `finding` is the id of a finding you cite, and `source` is the address of one of that finding’s own sources, as review_account lists it. A recent source of another finding does not carry it. Name them, or leave whyNow out.';
+const REASON_WITHHELD =
+  'A reason to write now was saved with this recommendation and is withheld. The source it was recorded on no longer carries it: it has aged, the event it stated has passed, or the reason was saved before this was checked. Do not use it or restate it, and do not rest it on another source yourself. A research run records a current one.';
+// The recommendation as a reader may use it on the day it reads. The saved record is left as it was
+// written. Its reason is handed on only until the day its recorded basis runs to, with that basis beside
+// it. Nothing else is looked for to hold it up: a reason whose own source has gone stale is withheld even
+// if the account holds a newer source, since that is not what it was recorded on. A reason saved with no
+// basis, as it was before this was checked, is withheld too. The reader is told when one is.
+export function standingOutreach(account: Account, nowMs = Date.now()) {
+  const saved = account.outreach;
+  if (!saved) return undefined;
+  const basis = saved.whyNowBasis;
+  const stands = Boolean(saved.whyNow && basis?.until && Date.parse(basis.until) > nowMs);
+  return { person: saved.person, message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
+}
+
 // ---------------------------------------------------------------- Recommended outreach
-export type OutreachInput = { person: string; message: string; whyNow?: string; findings?: string[] };
+// A reason to write now, tied to what it rests on: one finding among those cited, one source of that
+// finding by its address, and, when the source is not recent, the date of the event its passage states.
+// A bare sentence, as an earlier form of the tool took it, names no source and is refused.
+export type WhyNowInput = { reason: string; finding: string; source: string; event?: string };
+export type OutreachInput = { person: string; message: string; whyNow?: WhyNowInput | string; findings?: string[] };
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[\p{Lu}“"‘'(])/u).filter(Boolean).length;
+function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, nowMs: number): WhyNowBasis {
+  const named = typeof why === 'string' ? undefined : why;
+  const finding = held.find((entry) => entry.id === named?.finding && cited.includes(entry.id));
+  const address = publicUrl(named?.source);
+  const source = finding && address.ok ? finding.sources.find((entry) => entry.canonical === canonicalUrl(address.url)) : undefined;
+  if (!finding || !source) throw new Error(NOT_TIED);
+  const basis = presentBasis(source, named!.event, nowMs);
+  if ('error' in basis) throw new Error(basis.error);
+  return { finding: finding.id, url: source.url, passage: source.passage, date: source.date, ...basis };
+}
 // Records who the rep should write to and what about. It is the account agent's reading of the verified
-// people and the findings, in one or two sentences, and never a message to send. A reason to write now
-// has to rest on a dated finding. The person need not be the author of any source cited.
-export async function recommendOutreach(domain: string, input: OutreachInput) {
+// people and the findings, in one or two sentences, and never a message to send. A reason to write now is
+// optional. When one is given it is tied to the source it rests on (above), and what it rests on is saved
+// with it and handed back. The person need not be the author of any source cited.
+export async function recommendOutreach(domain: string, input: OutreachInput, nowMs = Date.now()) {
   const message = clean(input.message);
-  const whyNow = clean(input.whyNow);
+  const whyNow = clean(typeof input.whyNow === 'string' ? input.whyNow : input.whyNow?.reason);
   if (/^(hi|hello|hey|dear)\b|^subject:/i.test(message)) throw new Error('This is a note to the rep about who to contact and why, not a message to send. Say it in one or two plain sentences.');
   if (sentences(message) > 2) throw new Error('Use one or two sentences.');
   if (whyNow && sentences(whyNow) > 1) throw new Error('Give the reason to write now in one sentence.');
@@ -951,8 +1039,8 @@ export async function recommendOutreach(domain: string, input: OutreachInput) {
     const cited = [...new Set(input.findings ?? [])];
     const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
     if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
-    if (whyNow && !held.some((finding) => cited.includes(finding.id) && findingDate(finding))) throw new Error('A reason to write now needs a dated finding behind it. Cite that finding, or leave whyNow out.');
-    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, findings: cited.slice(0, 4), at: now(), runId: a.run.id };
+    const basis = whyNow ? basisFor(held, cited.slice(0, 4), input.whyNow!, nowMs) : undefined;
+    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), at: now(), runId: a.run.id };
   });
-  return { recorded: true, person: out.saved!.person, findings: out.saved!.findings };
+  return { recorded: true, person: out.saved!.person, findings: out.saved!.findings, ...(out.saved!.whyNowBasis ? { whyNowRestsOn: out.saved!.whyNowBasis } : {}) };
 }

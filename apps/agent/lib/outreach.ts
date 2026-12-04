@@ -33,7 +33,7 @@ import { dirname, join } from 'node:path';
 import { normalizeDomain } from './domain.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, type CopyKind, type ProseDeps } from './prose.ts';
-import { latestDate, orderedFindings } from './signals.ts';
+import { latestDate, orderedFindings, standingOutreach } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -290,8 +290,10 @@ export async function outreachBrief(domain: string, personKey?: string) {
     ready: true as const,
     company: { name: account.identity.name, industry: account.identity.industry, headcount: account.identity.headcount, does: account.identity.summary ?? account.identity.description },
     contact: { key: person.key, firstName: person.firstName, ...contactOf(person, domain), role: person.buyingRole?.label, roleBasis: person.buyingRole?.basis, context: person.relevance, team: person.team },
-    // The account agent's note to the rep on who to write to and what to raise.
-    recommended: account.outreach ? { person: account.outreach.person, message: account.outreach.message, whyNow: account.outreach.whyNow, findings: account.outreach.findings } : undefined,
+    // The account agent's note to the rep on who to write to and what to raise. A brief is read on any
+    // later day, so a saved reason to write now comes with it only while it still rests on current
+    // evidence. Otherwise the brief says it is withheld, and a draft gives no reason of that kind.
+    recommended: standingOutreach(account),
     findings: findings.map((finding, index) => ({
       id: finding.id,
       title: finding.title,

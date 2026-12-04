@@ -15,7 +15,7 @@ import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle, scriptedContext } from './roles.ts';
 import { placeLead, SEMANTIC_MAX_RESULTS, SEMANTIC_SOURCE, semanticLeads, semanticQuery, semanticSearchAllowance } from './semantic-people.ts';
-import { settleSignals, signalsReadback } from './signals.ts';
+import { settleSignals, signalsReadback, standingOutreach } from './signals.ts';
 import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run, type SemanticLead } from './store.ts';
 import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgRetry, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { groupOnX } from './x-coverage.ts';
@@ -1382,8 +1382,10 @@ export async function reviewAccount(domain: string) {
     // (lib/x-coverage.ts). The two specialists work at the same moment, so a person published late can
     // be missed by the one that reads public posts. This is where that shows.
     ...(open ? { buyingGroupOnX: groupOnX(account) } : {}),
-    // Who the account agent last recommended writing to, and whether that was in this run.
-    outreach: account.outreach ? { person: account.outreach.person, message: account.outreach.message, whyNow: account.outreach.whyNow, findings: account.outreach.findings, recordedInThisRun: account.outreach.runId === run.id } : undefined,
+    // Who the account agent last recommended writing to, and whether that was in this run. A saved reason
+    // to write now is handed on only while it still rests on current evidence, and is said to be withheld
+    // when it does not.
+    outreach: account.outreach ? { ...standingOutreach(account)!, recordedInThisRun: account.outreach.runId === run.id } : undefined,
     outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
     outstanding: open ? outstanding : [],
     ...(open ? {} : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),

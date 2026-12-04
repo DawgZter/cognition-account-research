@@ -95,12 +95,27 @@ export const signalTools = {
   },
   recommend_outreach: {
     description:
-      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, put together from the verified buying group and the published findings. It is a note to the rep, never a message to send. Give a reason to write now only when a dated finding supports one, and cite the findings it rests on by id. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation.',
+      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, put together from the verified buying group and the published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation.',
     inputSchema: z.object({
       domain: domainInput,
       person: z.string().describe('Key of a published person, from review_account’s buying group.'),
       message: z.string().min(30).max(360).describe('One or two plain sentences for the rep: who this is and what to raise with them, from what is verified. No greeting, no pitch, no persona, no method.'),
-      whyNow: z.string().max(200).optional().describe('One sentence on why this is timely, only when a dated finding supports it. Leave out otherwise.'),
+      whyNow: z
+        .object({
+          reason: z.string().min(12).max(200).describe('One sentence on why this is timely today, saying no more than the source’s passage does.'),
+          finding: z.string().max(64).describe('The id of the one finding, among those you cite, that the reason rests on.'),
+          source: z.string().min(12).describe('The address of the one source of that finding whose passage says it, as review_account lists it. A recent source of another finding does not carry the reason.'),
+          event: z
+            .string()
+            .optional()
+            .describe(
+              'Only when the source is older than three months and its passage states something that falls today or is still ahead, such as a deadline: that date, as the passage’s own words give it and no finer. YYYY-MM-DD when it names the day, YYYY-MM when it names only the month, YYYY when only the year. Leave out when the source itself is recent.',
+            ),
+        })
+        .optional()
+        .describe(
+          'Optional. Leave it out unless one source shows a reason to write today: most recommendations have none, and nothing is lost by that. It is accepted in two cases. The source you name is dated, to the month or the day, within the last three months. Or the source is older and its passage states an event that has not passed, which you give in `event`. Anything else is refused: an old source with no such event, such as a job post from an earlier year, a date the passage does not state, or one that has passed. Put such a matter to the rep as something to ask.',
+        ),
       findings: z.array(z.string()).max(4).optional().describe('Ids of the published findings this rests on. They are linked beside the recommendation.'),
     }),
   },

@@ -92,11 +92,11 @@ const record: any = {
 const base = '/accounts/northwind.example';
 const data = fromLive(record);
 const m = createModel(data);
-// The model of a record with one thing about it changed.
-const changed = (from: any, change: (account: any) => void) => {
+// The model of a record with one thing about it changed, read today or on the day given.
+const changed = (from: any, change: (account: any) => void, now?: number) => {
   const account = structuredClone(from);
   change(account);
-  return createModel(fromLive(account));
+  return createModel(fromLive(account, now));
 };
 
 test('a researched account is drawn from its own record, at its own addresses', () => {
@@ -289,7 +289,7 @@ const repoFile = cited('https://github.com/northwind/platform/blob/HEAD/AGENTS.m
 const vendorPage = cited('https://vendor.example.dev/customers/northwind', 'vendor.example.dev', 'Northwind rolled it out to every engineer.', { relation: 'vendor_claim', date: '2026-03', supports: 'The vendor names Northwind as a customer.' });
 const stamp = { recordedAt: '2026-12-07T10:03:00.000Z', confirmedAt: '2026-12-07T10:03:00.000Z', runId: 'run-2' };
 const earlier = { recordedAt: '2026-12-01T09:00:30.000Z', confirmedAt: '2026-12-01T09:00:30.000Z', runId: 'run-1' };
-const researched = (change: (account: any) => void = () => {}) =>
+const researched = (change: (account: any) => void = () => {}, now?: number) =>
   changed(record, (account) => {
     account.signals = {
       status: 'available',
@@ -310,7 +310,7 @@ const researched = (change: (account: any) => void = () => {}) =>
     };
     account.outreach = { person: 'mae', message: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: 'The retirement date is June 30.', findings: ['java-8', 'gone'], at: '2026-12-07T10:04:55.000Z', runId: 'run-2' };
     change(account);
-  });
+  }, now);
 
 test('signals are listed strongest first and then by date, each with every source it rests on', () => {
   const s = researched();
@@ -389,8 +389,16 @@ test('agentic tools are one record per tool and team, labelled by how far their 
 
 test('the recommended outreach names one published person, with the signals it rests on', () => {
   const s = researched();
-  // One person, the agent's note as written, a reason to write now, and only the signals the account holds.
-  assert.deepEqual(s.outreach(), { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: 'The retirement date is June 30.', signals: ['java-8'] });
+  // One person, the agent's note as written, and only the signals the account holds. This record gives a
+  // reason to write now and no basis for it, as records did before the reason was tied to a source. The
+  // page leaves such a reason out.
+  const note = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', signals: ['java-8'] };
+  assert.deepEqual(s.outreach(), { ...note, whyNow: undefined });
+  // Recorded on the page that states the June 30 date, the reason is shown until that day is over and
+  // not after, whatever else the account holds. The page compares one saved moment and works out nothing.
+  const tied = (account: any) => void (account.outreach.whyNowBasis = { finding: 'java-8', url: blog.url, passage: blog.passage, date: '2026-04-02', event: '2026-06-30', until: '2026-07-01T00:00:00.000Z' });
+  assert.deepEqual(researched(tied, Date.UTC(2026, 5, 30, 23)).outreach(), { ...note, whyNow: 'The retirement date is June 30.' });
+  assert.deepEqual([researched(tied, Date.UTC(2026, 6, 1)).outreach(), researched(tied).outreach()], [{ ...note, whyNow: undefined }, { ...note, whyNow: undefined }]);
   // The person recommended need not be the author of a source. Annie wrote none of them.
   const other = researched((account) => void (account.outreach.person = 'annie'));
   assert.equal(other.outreach()!.person, 'annie');

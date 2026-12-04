@@ -324,13 +324,19 @@ test('the recommended outreach is one published person and a short note that cit
   await assert.rejects(signals.recommendOutreach(domain, { person: 'ada-lovelace', message: note, findings: ['invented'] }), /Not published findings: invented/);
   await assert.rejects(signals.recommendOutreach(domain, { person: 'ada-lovelace', message: 'Hi Ada, I saw your team is retiring Java 8 and wanted to reach out about Devin.' }), /not a message to send/);
   await assert.rejects(signals.recommendOutreach(domain, { person: 'ada-lovelace', message: 'Ada leads engineering. She owns the migration. Ask her about staffing. Then ask about budget.' }), /one or two sentences/);
-  // A reason to write now needs a dated finding behind it.
-  await assert.rejects(signals.recommendOutreach(domain, { person: 'ada-lovelace', message: note, whyNow: 'The retirement date is June 30.' }), /needs a dated finding behind it/);
+  // A reason to write now names the finding and the source it rests on. A sentence alone is refused.
+  await assert.rejects(signals.recommendOutreach(domain, { person: 'ada-lovelace', message: note, whyNow: 'The retirement date is June 30.', findings: [id] }), /names the finding and the source it rests on/);
+  // The engineering page states the June 30 date. While that day was ahead it was a reason to write.
+  // Given on any later day it is refused, because the date has passed.
+  const whyNow = { reason: 'The retirement date is June 30.', finding: id, source: JAVA, event: '2026-06-30' };
+  await assert.rejects(signals.recommendOutreach(domain, { person: 'ada-lovelace', message: note, whyNow, findings: [id] }), /2026-06-30 has passed/);
 
   // The person recommended is not the author of the source: Grace wrote the post, Ada is who to write to.
-  const saved = await signals.recommendOutreach(domain, { person: 'ada-lovelace', message: note, whyNow: 'The retirement date is June 30.', findings: [id, id] });
-  assert.deepEqual(saved, { recorded: true, person: 'ada-lovelace', findings: [id] });
+  // The answer hands back what the reason rests on: the page, its passage, and the day it runs to.
+  const saved = await signals.recommendOutreach(domain, { person: 'ada-lovelace', message: note, whyNow, findings: [id, id] }, Date.UTC(2026, 5, 10));
+  assert.deepEqual([saved.recorded, saved.person, saved.findings, saved.whyNowRestsOn], [true, 'ada-lovelace', [id], { finding: id, url: JAVA, passage: javaPassage, date: '2026-04-02', until: '2026-07-01T00:00:00.000Z', event: '2026-06-30' }]);
   const account = await readAccount(domain);
+  assert.deepEqual(account.outreach.whyNowBasis, saved.whyNowRestsOn);
   assert.deepEqual([account.outreach.person, account.outreach.message, account.outreach.whyNow, account.outreach.findings, account.outreach.runId], ['ada-lovelace', note, 'The retirement date is June 30.', [id], account.run.id]);
   assert.ok(account.signals.findings[0].sources.every((entry) => entry.author?.key !== 'ada-lovelace'));
   // With nothing to cite it is still a name and a sentence, with no reason to write now.

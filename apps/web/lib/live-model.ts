@@ -136,7 +136,11 @@ export function orderFindings(signals?: Signals): Finding[] {
   return [top, ...findings.filter((finding) => finding !== top).sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title))];
 }
 
-export function fromLive(account: LiveAccount): Dataset {
+// `nowMs` is the moment the page is read. One thing depends on it: a saved reason to write now is shown
+// only until the moment its recorded basis runs to. The agent works that moment out when it records the
+// reason (presentBasis in apps/agent/lib/signals.ts) and saves it as `until`, so nothing is worked out
+// here. A reason with no basis, as records saved before that check have, is left out.
+export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const id = account.identity;
   const name = displayName(account);
   const active = isActive(account);
@@ -349,7 +353,8 @@ export function fromLive(account: LiveAccount): Dataset {
   ];
   // A section with nothing in it says why, in a few words: research is reading now, it stopped, or it found none.
   const readingSignals = held?.status === 'pending' && active;
-  const outreach = account.outreach && published.has(account.outreach.person) ? { person: account.outreach.person, text: account.outreach.message, whyNow: account.outreach.whyNow, signals: account.outreach.findings.filter((key) => signalRecords[key]) } : null;
+  const whyNow = Date.parse(account.outreach?.whyNowBasis?.until ?? '') > nowMs ? account.outreach?.whyNow : undefined;
+  const outreach = account.outreach && published.has(account.outreach.person) ? { person: account.outreach.person, text: account.outreach.message, whyNow, signals: account.outreach.findings.filter((key) => signalRecords[key]) } : null;
 
   // ---------------------------------------------------------------- Org chart
   const card = (row: OrgRow, tag?: string): TierCard => {

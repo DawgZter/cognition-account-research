@@ -1,0 +1,336 @@
+// Three commercial cases beyond a dated migration, run offline through the real publish and recommendation
+// code: a developer-tools company that builds its product with its own agent, a team's trial of a tool
+// that is decided on a stated day, and the follow-up to an incident. The cases come from ideas in
+// Cognition's guides (the fit signals for reliability pain and for a competitor already in use, the code
+// review and internal agent lines of the competition guide). Nothing from a guide is used as evidence.
+// Everything here is made up: invented companies, people and pages, a temporary store, no provider and no
+// network.
+//
+// Each call goes through the tool's own input schema and then the library, as the tool files do. The first
+// three tests are a careful reading of each case, and end with what reaches Signals, Agentic tools and the
+// recommended outreach. The fourth is a refresh of the same accounts that labels the same pages
+// carelessly, and holds what the code then lets through. The last holds a reason to write now to the one
+// source it names. Between them they show where the line runs:
+//
+//   held in code   a page cited as what the company sells supports no finding and no tool, a vendor's page
+//                  supports "reported" at most, a source cannot carry a date still to come, only a
+//                  published finding can be cited, and a reason to write now rests on one named source of
+//                  a cited finding that is recent, or whose passage states an event that has not passed,
+//                  and is withheld from a reader once that source no longer carries it
+//   the caller's   the relation a page is cited under, the date a page is said to state, the strength of a
+//                  finding, which finding leads, whether anything is left to carry, and whether a source's
+//                  passage bears on the reason given with it. The code takes each as given
+//
+// No test here can show that a model reads a page the careful way. That takes a research run.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+for (const name of ['VERCEL', 'ACCOUNT_STORE', 'ACCOUNT_STORE_PREFIX', 'RESEARCH_MODEL', 'GITHUB_TOKEN', 'RESEARCH_MAX_SOURCE_READS', 'RESEARCH_MAX_GITHUB_READS']) delete process.env[name];
+process.env.ACCOUNT_STORE_DIR = join(mkdtempSync(join(tmpdir(), 'signals-cases-')), 'accounts');
+
+const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
+const research = await import('../lib/research.ts');
+const signals = await import('../lib/signals.ts');
+const { signalTools } = await import('../lib/signal-tools.ts');
+const { outreachBrief } = await import('../lib/outreach.ts');
+
+// ---------------------------------------------------------------- Three invented companies' public pages
+// Dates are counted from the day the tests run, so a day still to come stays to come.
+const day = (offset) => new Date(Date.now() + offset * 864e5).toISOString().slice(0, 10);
+const [RELEASED, UPDATED, WRITTEN, POSTED, REVIEWED, DECISION] = [day(-3), day(-6), day(-9), day(-12), day(-21), day(30)];
+// A roadmap dated to a month about seven months back, and the day it sets, three days ahead, as a page
+// would write it: “December 12”, with no year.
+const [ROADMAPPED, DEADLINE] = [day(-210).slice(0, 7), day(3)];
+const inWords = (date) => new Date(date + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+// The moment a day is over, which is when a reason resting on an event of that day stops standing.
+const endOf = (date) => new Date(Date.parse(date) + 864e5).toISOString();
+const [A, B, C] = ['devtools.example.com', 'trial.example.com', 'oncall.example.com'];
+const LAUNCH = `https://${A}/blog/agent-2`;
+const BUILT = `https://${A}/engineering/built-with-the-agent`;
+const NOTES = `https://${B}/engineering/notes/reviewer-trial`;
+const VENDOR = 'https://sable.example.dev/customers/calder-logistics';
+const REVIEW = `https://${C}/engineering/checkout-outage-review`;
+const ROLE = `https://${C}/careers/site-reliability-engineer`;
+const STATUS = `https://status.${C}/incidents/checkout`;
+const OLD_ROLE = `https://${C}/careers/archive/release-engineer`;
+const UPDATE = `https://${C}/engineering/release-checklist-update`;
+const ROADMAP = `https://${C}/engineering/roadmap`;
+const said = {
+  roadmap: `The manual release checklist is switched off on ${inWords(DEADLINE)}, and every release after that day goes through the pipeline.`,
+  update: 'Half of the manual release checklist is automated now, and the other half still takes a release engineer a full day.',
+  launch: 'Tindle Agent 2.0 is out today. It plans a change, edits the files and opens the pull request for you.',
+  built: 'Every engineer here writes most changes with Tindle Agent, and the agent opens about half of our pull requests.',
+  trial: `The payments team is trialling Sable Review on the ledger repository. We decide on ${DECISION} whether to keep it.`,
+  vendor: 'Calder Logistics is rolling out Sable Review to every engineering team.',
+  review: 'Nine of the fourteen follow-up actions are still open, and the three that change alert routing are due before the holiday freeze.',
+  role: 'You will join the on-call rotation and help close the follow-up actions from this year’s incidents.',
+  status: 'Resolved. Checkout has been operating normally since the fix was deployed.',
+  oldRole: 'You will help us retire the manual release checklist.',
+};
+const web = new Map([
+  [LAUNCH, `# Tindle Agent 2.0\n\n${said.launch}`],
+  [BUILT, `# We build the agent with the agent\n\nBy Ines Okafor\n\n${said.built}`],
+  [NOTES, `# Trialling an AI reviewer on the ledger\n\nBy Tomas Reyes\n\n${said.trial} Review queue time is the number we are watching.`],
+  [VENDOR, said.vendor],
+  [REVIEW, `# Checkout outage: what we are changing\n\nBy Sofia Marin\n\n${said.review}`],
+  [ROLE, `Site reliability engineer. ${said.role}`],
+  [STATUS, said.status],
+  [OLD_ROLE, `Release engineer. ${said.oldRole}`],
+  [UPDATE, `# Where the release checklist stands\n\n${said.update}`],
+  [ROADMAP, `# Engineering roadmap\n\n${said.roadmap}`],
+]);
+const deps = {
+  read: async (url) => {
+    if (!web.has(url)) throw new Error('The page returned 404.');
+    return { content: web.get(url), url };
+  },
+  http: async () => assert.fail('no case here asks GitHub or X'),
+};
+const cite = (url, passage, supports, over = {}) => ({ url, passage, relation: 'company_engineering', supports, ...over });
+const launch = cite(LAUNCH, said.launch, 'The company released version 2.0 of the agent it sells.', { relation: 'marketing' });
+const built = cite(BUILT, said.built, 'Ines Okafor says every engineer writes most changes with the company’s own agent.', { date: WRITTEN, author: { name: 'Ines Okafor', role: 'Staff Engineer' } });
+const notes = cite(NOTES, said.trial, 'The payments team is trialling the reviewer and decides on a stated day.', { date: POSTED, author: { name: 'Tomas Reyes', role: 'Engineering Manager, Payments' } });
+const vendor = cite(VENDOR, said.vendor, 'The vendor says the company is rolling the reviewer out to every team.', { relation: 'vendor_claim' });
+const review = cite(REVIEW, said.review, 'Sofia Marin’s review lists nine follow-up actions as open, three of them due before the freeze.', { date: REVIEWED, author: { name: 'Sofia Marin', role: 'Director of Site Reliability' } });
+const role = cite(ROLE, said.role, 'An open site reliability role is asked to help close this year’s incident follow-ups.', { relation: 'job_posting' });
+const archived = cite(OLD_ROLE, said.oldRole, 'The role was to retire the manual release checklist.', { relation: 'job_posting', date: '2025-05' });
+const update = cite(UPDATE, said.update, 'The engineering pages say half of the release checklist is still done by hand.', { date: UPDATED });
+const roadmap = cite(ROADMAP, said.roadmap, 'The roadmap sets the day the manual release checklist is switched off.', { date: ROADMAPPED });
+
+// ---------------------------------------------------------------- The tools, as the agents call them
+// Input is parsed by the tool's own schema and handed to the library, which is all a tool file does.
+const call = (name, run) => async (domain, input) => {
+  const { domain: site, ...rest } = signalTools[name].inputSchema.parse({ domain, ...input });
+  return run(site, rest);
+};
+const finding = call('publish_finding', (site, input) => signals.publishFinding(site, input, deps));
+const tool = call('publish_tool', (site, input) => signals.publishTool(site, input, deps));
+const finish = call('finish_signals', (site, input) => signals.finishSignals(site, input));
+const recommend = call('recommend_outreach', (site, input) => signals.recommendOutreach(site, input));
+
+// The buying group is seeded as saved records, as test/outreach.test.mjs does. Who is found and published
+// is another specialist's work and is not what these cases are about.
+const AT = '2026-12-01T00:00:00.000Z';
+const person = (name, title) => ({ key: name.toLowerCase().replace(/ /g, '-'), name, firstName: name.split(' ')[0], lastName: name.split(' ').slice(1).join(' '), title, source: 'test', foundBy: [], evidence: { role: [], company: [], identity: [] }, observedAt: AT, publishedAt: AT, email: { status: 'skipped' }, phone: { status: 'skipped' } });
+const admit = async (domain) => assert.equal((await research.admitRun(domain, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).admitted, true);
+const open = async (domain, name, ...people) => {
+  await admit(domain);
+  await updateAccount(domain, (account) => {
+    account.identity = { status: 'resolved', source: 'test', name };
+    account.people = Object.fromEntries(people.map((entry) => [entry.key, entry]));
+  });
+};
+const close = (domain) => research.settleRun(domain, 'completed');
+// What the account page has to show, read from the saved record: Signals in the order they are listed,
+// Agentic tools, and the recommended outreach. It is printed with the test's result.
+const reaches = async (t, domain) => {
+  const account = await readAccount(domain);
+  const read = signals.signalsReadback(account);
+  const page = {
+    signals: read.findings.map((entry) => [entry.id, entry.kind, entry.strength, entry.date, entry.people]),
+    tools: read.tools.map((entry) => [entry.id, entry.adoption]),
+    outreach: account.outreach ? [account.outreach.person, account.outreach.findings, account.outreach.whyNow] : undefined,
+  };
+  t.diagnostic(`${domain} ${JSON.stringify(page)}`);
+  return page;
+};
+const ids = {};
+
+test('a developer-tools company: the launch is refused, its own agent is a tool, and with no finding nobody drafts', async (t) => {
+  await open(A, 'Tindle', person('Ines Okafor', 'Staff Engineer'), person('Jonas Feld', 'VP of Engineering'));
+  // Held in code: cited as what it is, the launch post is the product, and is no finding however it is rated.
+  await assert.rejects(finding(A, { title: 'Tindle Agent 2.0 opens the pull request itself', summary: 'The company announced a version of its agent that plans a change, edits the files and opens the pull request.', kind: 'Tooling', strength: 'strong', sources: [launch] }), /shows what the company sells/);
+  // Engineers building with their own product is a tool in their hands. The launch post adds nothing to it.
+  const own = await tool(A, { name: 'Tindle Agent', vendor: 'Tindle', category: 'Coding agent', team: 'Company-wide', adoption: 'in_use', use: 'The company’s own product: every engineer writes most changes with it, and it opens about half of the pull requests.', people: [{ name: 'Ines Okafor' }], questions: ['Which engineering work is the agent not trusted with yet?'], sources: [built, launch] });
+  assert.deepEqual([own.id, own.adoption, own.sources, own.leftOut.length], ['tindle-agent--company-wide', 'in_use', 1, 1]);
+  assert.match(own.leftOut[0].reason, /shows what the company sells/);
+  const done = await finish(A, { stopReason: 'Read the blog and the engineering pages. Both are about the product itself.' });
+  assert.deepEqual([done.status, done.findings.length, done.tools.length], ['available', 0, 1]);
+
+  // The recommendation is still a person and a question. With no finding there is no source for a reason
+  // to write now to rest on, and a tool is not a finding it can cite. Given without one, as most are, it
+  // is recorded as before.
+  const note = 'Jonas Feld leads engineering at a company that builds its own coding agent and writes most changes with it. Ask him which work the team still does by hand.';
+  await assert.rejects(recommend(A, { person: 'jonas-feld', message: note, whyNow: { reason: 'Version 2.0 of the agent shipped this week.', finding: own.id, source: BUILT } }), /names the finding and the source it rests on/);
+  await assert.rejects(recommend(A, { person: 'jonas-feld', message: note, findings: [own.id] }), /Not published findings: tindle-agent--company-wide/);
+  assert.deepEqual(await recommend(A, { person: 'jonas-feld', message: note }), { recorded: true, person: 'jonas-feld', findings: [] });
+  await close(A);
+
+  assert.deepEqual(await reaches(t, A), { signals: [], tools: [['tindle-agent--company-wide', 'in_use']], outreach: ['jonas-feld', [], undefined] });
+  // And what a draft would be written from says there is nothing to open a message with.
+  const brief = await outreachBrief(A);
+  assert.deepEqual([brief.ready, brief.contact.key, brief.findings.length, brief.tools.map((entry) => [entry.name, entry.adoption]), /Do not draft/.test(brief.noEvidence)], [true, 'jonas-feld', 0, [['Tindle Agent', 'in_use']], true]);
+});
+
+test('a team’s trial that is decided on a stated day: a pilot at that team, one dated finding, and a reason to write now', async (t) => {
+  await open(B, 'Calder Logistics', person('Tomas Reyes', 'Engineering Manager, Payments'));
+  const reviewer = (over) => ({ name: 'Sable Review', category: 'Code review', team: 'Payments', adoption: 'pilot', use: 'The payments team is trialling it on the ledger repository until a stated day.', people: [{ name: 'Tomas Reyes' }], ...over });
+  // Held in code: the vendor says every team has it. That is the vendor's claim and makes no pilot anywhere.
+  await assert.rejects(tool(B, reviewer({ team: 'Company-wide', sources: [vendor] })), /was not recorded as pilot\..*support “reported” at most/);
+  // The team's own notes carry the level and the scope. The vendor's page stays beside them as a source.
+  const trial = await tool(B, reviewer({ sources: [notes, vendor] }));
+  assert.deepEqual([trial.id, trial.team, trial.adoption, trial.sources], ['sable-review--payments', 'Payments', 'pilot', 2]);
+
+  // A tool in use is no finding. A decision due on a day is one. Held in code: that day is when the
+  // finding falls due, and the notes that announce it cannot be dated by it.
+  const decision = (over) => ({ title: 'Payments decides whether to keep its AI code reviewer', summary: 'The payments team is trialling an AI code reviewer on the ledger repository and has set a day to decide whether to keep it.', unknown: 'What review queue time would count as good enough to keep it.', kind: 'Tooling', strength: 'moderate', people: [{ name: 'Tomas Reyes' }], team: 'Payments', ...over });
+  await assert.rejects(finding(B, decision({ sources: [{ ...notes, date: DECISION }] })), /no source could be confirmed\..*is not a date this source could carry/);
+  const due = await finding(B, decision({ date: DECISION, sources: [notes] }));
+  const [saved] = (await readAccount(B)).signals.findings;
+  assert.deepEqual([saved.date, saved.sources[0].date, saved.people], [DECISION, POSTED, [{ name: 'Tomas Reyes', key: 'tomas-reyes' }]]);
+  await finish(B, { top: due.id, stopReason: 'Read the engineering notes and the vendor’s customer page.' });
+
+  // Held in code: the reason is tied to the team's notes, and the day is the one their passage states. A
+  // day those words do not give is refused, and the finding's own date, the caller's word, is not asked.
+  const whyNow = `The team decides on ${DECISION} whether to keep the reviewer.`;
+  const reason = (event) => recommend(B, { person: 'tomas-reyes', message: 'Tomas Reyes runs the payments team’s trial of an AI code reviewer. Ask him what review queue time would make the team keep it.', whyNow: { reason: whyNow, finding: due.id, source: NOTES, event }, findings: [due.id] });
+  await assert.rejects(reason(day(29)), /does not state/);
+  assert.deepEqual((await reason(DECISION)).whyNowRestsOn, { finding: due.id, url: NOTES, passage: said.trial, date: POSTED, until: endOf(DECISION), event: DECISION });
+  await close(B);
+  assert.deepEqual(await reaches(t, B), { signals: [[due.id, 'Tooling', 'moderate', DECISION, ['tomas-reyes']]], tools: [['sable-review--payments', 'pilot']], outreach: ['tomas-reyes', [due.id], whyNow] });
+});
+
+test('an incident’s follow-up: one finding with the person its review names, dated by the review and not by the open role', async (t) => {
+  await open(C, 'Wren Tickets', person('Sofia Marin', 'Director of Site Reliability'), person('Marta Quinn', 'VP of Engineering'));
+  // What is left to carry is the nine open actions. The role that is hiring for them is the same fact.
+  const incident = await finding(C, {
+    title: 'Nine follow-up actions from the checkout outage are still open',
+    summary: 'The review of the checkout outage lists nine of fourteen follow-up actions as open, three of them due before the holiday freeze. An open site reliability role is asked to help close them.',
+    unknown: 'When the holiday freeze starts.',
+    kind: 'Incident',
+    strength: 'strong',
+    people: [{ name: 'Sofia Marin' }],
+    team: 'Site Reliability',
+    sources: [review, role],
+  });
+  ids.incident = incident.id;
+  const [saved] = (await readAccount(C)).signals.findings;
+  // Held in code: the name is joined to the one person on the account who carries it, the role that states
+  // no date gives the finding none, and nothing is dated by the day it was read.
+  assert.deepEqual([saved.date, saved.people, saved.sources.map((entry) => [entry.relation, entry.date, entry.author?.key])], [undefined, [{ name: 'Sofia Marin', key: 'sofia-marin' }], [['company_engineering', REVIEWED, 'sofia-marin'], ['job_posting', undefined, undefined]]]);
+  await finish(C, { top: incident.id, stopReason: 'Read the outage review, the status page and the careers pages.' });
+
+  const whyNow = (ids.freeze = 'Three of the open actions are due before the holiday freeze.');
+  await recommend(C, { person: 'sofia-marin', message: 'Sofia Marin wrote the review of the checkout outage. Ask her who is carrying the nine follow-up actions it lists as open.', whyNow: { reason: whyNow, finding: incident.id, source: REVIEW }, findings: [incident.id] });
+  await close(C);
+  assert.deepEqual(await reaches(t, C), { signals: [[incident.id, 'Incident', 'strong', REVIEWED, ['sofia-marin']]], tools: [], outreach: ['sofia-marin', [incident.id], whyNow] });
+});
+
+test('the labels are the caller’s word: on a refresh the same pages, carelessly labelled, all reach the page', async (t) => {
+  // Each publish below is one the specialist’s instructions tell it not to make. None is refused. If one
+  // starts to be, the code has taken over that judgement, and this test is the place to say so.
+
+  // The launch post again, cited as engineering writing instead of marketing. It is now the account’s
+  // strongest signal, it dates a reason to write now, and the brief no longer says not to draft.
+  await admit(A);
+  const product = await finding(A, { title: 'Tindle Agent 2.0 plans, edits and opens the pull request', summary: 'The company released a version of its agent that plans a change, edits the files and opens the pull request.', kind: 'Tooling', strength: 'strong', sources: [{ ...launch, relation: 'company_engineering', date: RELEASED }] });
+  const released = 'Version 2.0 of the agent was released this week.';
+  await recommend(A, { person: 'jonas-feld', message: 'Jonas Feld leads engineering. Raise the 2.0 release of the agent with him.', whyNow: { reason: released, finding: product.id, source: LAUNCH }, findings: [product.id] });
+  await close(A);
+  const brief = await outreachBrief(A);
+  assert.deepEqual([brief.noEvidence, brief.findings.map((entry) => [entry.id, entry.strength, entry.strongest]), brief.recommended.whyNow], [undefined, [[product.id, 'strong', true]], released]);
+
+  // The vendor’s page again, on the vendor’s own site, cited as the company’s engineering voice. The
+  // reviewer is now in use company-wide, beside the pilot the payments team described.
+  await admit(B);
+  const rollout = await tool(B, { name: 'Sable Review', category: 'Code review', team: 'Company-wide', adoption: 'in_use', use: 'Every engineering team is getting the reviewer.', sources: [{ ...vendor, relation: 'company_engineering' }] });
+  assert.deepEqual([rollout.published, rollout.adoption], [true, 'in_use']);
+  await close(B);
+  assert.deepEqual((await reaches(t, B)).tools, [['sable-review--payments', 'pilot'], ['sable-review--company-wide', 'in_use']]);
+
+  // An incident the status page calls resolved, with nothing said to be left, and a role posted in an
+  // earlier year and since archived. Both are published as strong, and the old role is named the
+  // strongest and leads the page. What it cannot do is date a reason to write now: see the next test.
+  await admit(C);
+  const resolved = await finding(C, { title: 'Checkout outage has been resolved', summary: 'The status page says the checkout outage is resolved and checkout is operating normally.', kind: 'Incident', strength: 'strong', sources: [cite(STATUS, said.status, 'The status page says the checkout incident is resolved.')] });
+  const old = await finding(C, { title: 'Hiring to retire the manual release checklist', summary: 'A release engineer role asks for help retiring the manual release checklist.', kind: 'Hiring', strength: 'strong', sources: [archived] });
+  ids.old = old.id;
+  await finish(C, { top: old.id, stopReason: 'Read the status page and the careers archive.' });
+  await close(C);
+  assert.deepEqual(await reaches(t, C), {
+    signals: [
+      [old.id, 'Hiring', 'strong', '2025-05', []],
+      [ids.incident, 'Incident', 'strong', REVIEWED, ['sofia-marin']],
+      [resolved.id, 'Incident', 'strong', undefined, []],
+    ],
+    tools: [],
+    outreach: ['sofia-marin', [ids.incident], ids.freeze],
+  });
+});
+
+test('a reason to write now is tied to one source: an archived role carries none, a recent source elsewhere does not lend one, and an old roadmap’s deadline this week does', async () => {
+  const hiring = 'The team is hiring to retire its release checklist.';
+  const message = 'Sofia Marin runs site reliability. Ask her about the manual release checklist the team is hiring to retire.';
+  const to = (whyNow, findings = [ids.old]) => recommend(C, { person: 'sofia-marin', message, whyNow, findings });
+  const NOT_RECENT = /is not dated, to the month or the day, within the last three months/;
+  // A record as an earlier version saved it: a reason, on the 2025 role, with nothing said of what it
+  // rests on. Nothing rewrites it. Whoever reads it is told the reason is withheld: the account agent on
+  // a refresh, and the brief a draft is written from, which is read with no run open.
+  await updateAccount(C, (account) => void (account.outreach = { person: 'sofia-marin', message, whyNow: hiring, findings: [ids.old], at: AT, runId: 'an-earlier-run' }));
+  for (const read of [(await outreachBrief(C)).recommended, (await research.reviewAccount(C)).outreach]) assert.deepEqual([read.person, read.findings, read.whyNow, read.whyNowBasis, /is withheld/.test(read.whyNowWithheld)], ['sofia-marin', [ids.old], undefined, undefined, true]);
+  assert.equal((await readAccount(C)).outreach.whyNow, hiring);
+
+  await admit(C);
+  // Stale: the archived 2025 role, however its finding is rated and wherever it leads. Giving it a day
+  // does not help, since its words state none.
+  await assert.rejects(to({ reason: hiring, finding: ids.old, source: OLD_ROLE }), NOT_RECENT);
+  await assert.rejects(to({ reason: hiring, finding: ids.old, source: OLD_ROLE, event: DEADLINE }), /does not state/);
+  // An unrelated current source: the outage review is three weeks old and is cited beside the role. It
+  // lends the role's reason nothing, and it cannot be named as a source of the role's finding.
+  await assert.rejects(to({ reason: hiring, finding: ids.old, source: OLD_ROLE }, [ids.old, ids.incident]), NOT_RECENT);
+  await assert.rejects(to({ reason: hiring, finding: ids.old, source: REVIEW }, [ids.old, ids.incident]), /names the finding and the source it rests on/);
+
+  // The same work, which began in an earlier year, written about this month in the company's own voice.
+  // Named as the source, that page carries a reason, and its passage is saved beside it.
+  await finding(C, { id: ids.old, title: 'Half of the manual release checklist is still done by hand', summary: 'The engineering pages say half of the manual release checklist is automated and the rest still takes a release engineer a day. A role to retire it was posted in 2025.', kind: 'Engineering work', strength: 'moderate', sources: [update] });
+  const still = 'The engineering pages said this month that half of the release checklist is still done by hand.';
+  assert.deepEqual((await to({ reason: still, finding: ids.old, source: UPDATE })).whyNowRestsOn, { finding: ids.old, url: UPDATE, passage: said.update, date: UPDATED, until: new Date(Date.parse(UPDATED) + 93 * 864e5).toISOString() });
+
+  // An old roadmap with a deadline this week. The page is seven months old, so by itself it shows nothing
+  // about today. Its passage states the day the checklist is switched off, and that day is still ahead.
+  const deadline = await finding(C, { title: 'The manual release checklist is switched off this week', summary: 'The engineering roadmap sets the day the manual release checklist is switched off, after which every release goes through the pipeline.', kind: 'Deadline', strength: 'moderate', date: DEADLINE, sources: [roadmap] });
+  const off = `The roadmap switches the manual release checklist off on ${inWords(DEADLINE)}.`;
+  await assert.rejects(to({ reason: off, finding: deadline.id, source: ROADMAP }, [deadline.id, ids.old]), NOT_RECENT);
+  const rests = { finding: deadline.id, url: ROADMAP, passage: said.roadmap, date: ROADMAPPED, until: endOf(DEADLINE), event: DEADLINE };
+  assert.deepEqual((await to({ reason: off, finding: deadline.id, source: ROADMAP, event: DEADLINE }, [deadline.id, ids.old])).whyNowRestsOn, rests);
+  await close(C);
+
+  // Read back today, the reason comes with what it rests on. Read a week on, the day has passed and it is
+  // withheld, although the update cited beside it is still recent then: nothing is put in the place of
+  // the source a reason was recorded on.
+  const account = await readAccount(C);
+  const today = signals.standingOutreach(account);
+  assert.deepEqual([account.outreach.whyNowBasis, today.whyNow, today.whyNowBasis, (await outreachBrief(C)).recommended.whyNow], [rests, off, rests, off]);
+  const later = signals.standingOutreach(account, Date.now() + 7 * 864e5);
+  assert.deepEqual([later.whyNow, later.whyNowBasis, later.findings, typeof later.whyNowWithheld], [undefined, undefined, [deadline.id, ids.old], 'string']);
+
+  // The policy by itself, read on 9 December 2026. A source is recent when its day reaches into the last
+  // quarter, which starts on 8 September, or when any day of its month could. A year alone shows nothing.
+  const on = Date.UTC(2026, 11, 9);
+  const carries = (source, event) => !signals.presentBasis(source, event, on).error;
+  assert.deepEqual(['2026-09-08', '2026-09-07', '2026-09', '2026-08', '2026', '2025-05', undefined].map((date) => carries({ date, passage: '' })), [true, false, true, false, false, false, false]);
+  // An event on an older source counts at the precision its passage states, until it is over: a day
+  // through that day, a month through the month, a year through the year. A day the words do not give is
+  // not made up for it. Words that name no year mean the next such date after the source was written.
+  const spring = (passage, date = '2026-03') => ({ date, passage });
+  assert.deepEqual(
+    [
+      carries(spring('The old API is switched off on December 11.'), '2026-12-11'),
+      carries(spring('The old API is switched off on December 9.'), '2026-12-09'),
+      carries(spring('The old API is switched off on December 8.'), '2026-12-08'),
+      carries(spring('The old API is switched off in December.'), '2026-12'),
+      carries(spring('The old API is switched off in December.'), '2026-12-20'),
+      carries(spring('The old API is switched off in November.'), '2026-11'),
+      carries(spring('The old API goes in 2027.'), '2027'),
+      // The job post from 2025: its December was that year's.
+      carries(spring('Apply by December 11.', '2025-05'), '2026-12-11'),
+      // No date on the source and no year in its words, and then the year written out.
+      carries({ passage: 'The old API is switched off on December 11.' }, '2026-12-11'),
+      carries({ passage: 'The old API is switched off on December 11, 2026.' }, '2026-12-11'),
+    ],
+    [true, true, false, true, false, false, true, false, false, true],
+  );
+});

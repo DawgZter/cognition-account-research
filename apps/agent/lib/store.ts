@@ -346,9 +346,16 @@ export type Signals = {
   stopReason?: string;
 };
 // Who to write to and what about, as the account agent put it together from the verified people and the
-// findings. One person, one or two sentences, and the findings they rest on. `whyNow` is present only
-// when a cited finding dates the reason. Nothing here is a draft: the rep writes the message.
-export type Outreach = { person: string; message: string; whyNow?: string; findings: string[]; at: string; runId: string };
+// findings. One person, one or two sentences, and the findings they rest on. `whyNow` is optional, and
+// `whyNowBasis` is what it was recorded on: one cited finding, one source of it that a rep can open, and
+// that source's passage. Either the source was recent (`date`), or its passage states an event that had
+// not passed (`event`, at the precision the passage gives it). `until` is the moment that basis runs to:
+// a quarter from the source's date, or the end of the event. A reader shows the reason only before then
+// and never looks for another source to hold it up (presentBasis and standingOutreach in lib/signals.ts).
+// A record saved before this was checked has a reason and no basis, and its reason is not shown.
+// Nothing here is a draft: the rep writes the message.
+export type WhyNowBasis = { finding: string; url: string; passage: string; date?: string; event?: string; until: string };
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; at: string; runId: string };
 export type Identity = {
   status: 'pending' | 'resolved' | 'unresolved' | 'error';
   source: string;
