@@ -1,23 +1,28 @@
 // Slack's Request URL for the Account Research Agent app, on a Vercel project of its own (api/slack.js).
 //
-// The agent's Slack route, /eve/v1/slack on the review deployment, sits behind that project's password
+// The agent's Slack route, /eve/v1/slack on the review project, sits behind that project's password
 // protection. Slack cannot pass it, and the secret that does must not ride in a URL that Slack keeps. So
 // Slack calls this project instead, for events and for button clicks, and this project is the only thing
-// that calls the agent. It needs no machine of ours running. One request here:
+// that calls the agent. It needs no machine of ours running.
+//
+// The address it posts to is the review project's production domain, which Vercel points at whichever
+// deployment is the current production release. So a release of the agent changes nothing here: the next
+// request reaches the new release. A deployment's own address would keep Slack on the build it names
+// (README.md, "The target is production"). One request here:
 //
 //   is Slack's    Slack's own signature over the body as it arrived, and a timestamp within five minutes,
 //                 or it is refused with 401 before anything in it is read.
 //   is in scope   a person's mention or message, or a button click, in the conversations
 //                 SLACK_ALLOWED_CHANNELS names, from this app and workspace when those are pinned.
 //                 Anything else is answered 200 and dropped, so Slack does not send it again.
-//   goes on       to one address, the Eve Slack route of a named https deployment, as the bytes Slack
+//   goes on       to one address, the Eve Slack route on the agent's production domain, as the bytes Slack
 //                 sent, with Slack's timestamp and retry headers, signed with the secret the agent
 //                 verifies with. The protection bypass goes in a header, to that address only.
 //   is answered   with the agent's own answer when it comes in time. When it does not, Slack is answered
 //                 anyway and the delivery is seen through after the response.
 //
 // It reads no account, starts no research and holds no state. Everything a rep sees is still decided by
-// apps/agent/agent/channels/slack.ts on the deployment it forwards to.
+// apps/agent/agent/channels/slack.ts on the release it forwards to.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -40,12 +45,14 @@ export const redact = (text) =>
 
 // ---------------------------------------------------------------- Settings
 // The one address this project posts to. https on a named host, or http on this machine for a test.
+// Which host is the operator's to set, and it is the agent's production domain: nothing here can tell a
+// production domain from the address of one deployment, so the README says which to give.
 export function upstreamTarget(value) {
   let url;
   try {
     url = new URL(String(value ?? '').trim());
   } catch {
-    throw new Error(`SLACK_UPSTREAM_URL is not an address. Give the agent’s Slack route in full, such as https://<deployment>${SLACK_ROUTE}.`);
+    throw new Error(`SLACK_UPSTREAM_URL is not an address. Give the agent’s Slack route in full, on its production domain: https://<production domain>${SLACK_ROUTE}.`);
   }
   const loopback = LOOPBACK.has(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) throw new Error('SLACK_UPSTREAM_URL must be https.');
@@ -220,7 +227,7 @@ function report(log, verdict, outcome, state) {
   if (outcome.ok) return log.info(`forwarded ${what} → ${outcome.status}${outcome.attempts > 1 ? ` (attempt ${outcome.attempts})` : ''}`);
   log.error(
     `NOT DELIVERED ${what}: ${outcome.error}, after ${outcome.attempts} ${outcome.attempts === 1 ? 'attempt' : 'attempts'}.` +
-      (outcome.refused ? ' The agent’s route refused it: 401 or 403 is SLACK_UPSTREAM_SIGNING_SECRET or SLACK_UPSTREAM_BYPASS_SECRET, a redirect is the bypass, and 404 is SLACK_UPSTREAM_URL.' : '') +
+      (outcome.refused ? ' The agent’s route refused it: 401 or 403 is SLACK_UPSTREAM_SIGNING_SECRET or SLACK_UPSTREAM_BYPASS_SECRET, a redirect is the bypass, and 404 is SLACK_UPSTREAM_URL or a production release without the Slack channel.' : '') +
       (state.answered ? ' Slack had already been answered, so it will not send this again.' : ''),
   );
 }

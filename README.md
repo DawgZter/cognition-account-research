@@ -6,7 +6,7 @@ An account research agent for Cognition sales reps, and the account pages it fil
 | --- | --- |
 | [apps/agent](apps/agent) | The research agent on Vercel Eve: an account agent that chooses its own lookups, with specialists for the buying group, public signals, outreach drafts and Cognition knowledge. Its [README](apps/agent/README.md) covers routes, specialists, settings and account research in Slack. |
 | [apps/web](apps/web) | Next.js account pages. They start research through the agent and read the account store it writes. |
-| [apps/slack-ingress](apps/slack-ingress) | The Slack app's Request URL, as a separate public Vercel project. It verifies Slack's signature and forwards events and clicks to the agent on the protected deployment. |
+| [apps/slack-ingress](apps/slack-ingress) | The Slack app's Request URL, as a separate public Vercel project. It verifies Slack's signature and forwards events and clicks to the agent's Slack route on the protected production domain, so it is not repointed when a release ships. |
 | [Product spec](docs/account-research.md) | Account resolution, progressive enrichment, research, and provider integrations. |
 | [Competitive landscape](docs/competitive-landscape.md) | Sourced product capabilities, deployment examples and questions for assessing a particular buying opportunity. |
 
@@ -16,6 +16,7 @@ An account research agent for Cognition sales reps, and the account pages it fil
 
 - The daily Cognition knowledge check is registered as a Vercel schedule for 07:00 Australia/Sydney.
 - Outreach drafts are a separate request from research. They are saved for the rep to review and nothing sends them.
+- Slack is part of the same release. The agent's Slack route is `/eve/v1/slack` on this domain, and the [Slack ingress](apps/slack-ingress/README.md#the-target-is-production) forwards to it there. The Slack app's settings (`SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`, `SLACK_ALLOWED_CHANNELS`) are set on this project for Production.
 
 ## Run it locally
 

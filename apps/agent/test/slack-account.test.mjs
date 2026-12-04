@@ -3,7 +3,7 @@
 // provider or a model. test/slack.test.mjs runs the same flow through Eve on loopback.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +18,7 @@ Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 
 const store = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const { requestFor, researchKey, startResearch } = await import('../lib/research-start.ts');
-const { ACTION, accountUrl, fingerprint, progress, proposal, report, shownDate } = await import('../lib/slack-report.ts');
+const { ACTION, STALLED_MS, accountUrl, fingerprint, progress, proposal, report, shownDate, stalled } = await import('../lib/slack-report.ts');
 const { confirmResearch, dismissOffer, domainsIn, followFor, openAccount, readThread, syncAccount, threadAccount, threadKey } = await import('../lib/slack-account.ts');
 const { botCall, slackApiBase } = await import('../lib/slack-api.ts');
 
@@ -552,6 +552,90 @@ test('an offer can be turned down, and a saved account is shown as it stands', a
   const idle = await card(slack, domain);
   assert.deepEqual(await followFor(slack.call, idle.key, idle.opened.follow, 50, 10), { done: false, updated: false });
   await research.settleRun(domain, 'completed');
+});
+
+test('a run that stops reporting is shown as stopped, and the card’s button replaces it', async () => {
+  const slack = slackRecorder();
+  const domain = 'silent.example';
+  const url = accountUrl(domain);
+  const { key, click } = await card(slack, domain);
+  const account = session('wrun_silent');
+  const first = await confirmResearch(slack.call, click, domain, account.deliver);
+  assert.deepEqual([first.ok, first.started], [true, true]);
+  let saved = await store.readAccount(domain);
+  const firstRun = saved.run.id;
+
+  // Read at the run's last write, and nineteen minutes after it: at work, with no second run on offer.
+  let at = Date.parse(saved.run.updatedAt);
+  for (const nowMs of [at, at + 19 * 60_000]) {
+    const working = report(saved, { nowMs });
+    assert.deepEqual([types(working), ids(working), working.text], [['header', 'plan', 'actions'], [ACTION.open], 'silent.example · Researching\n' + url]);
+  }
+  assert.deepEqual([stalled(saved.run, at + STALLED_MS - 1), stalled(saved.run, at + STALLED_MS)], [false, true]);
+
+  // Twenty minutes after it, with nothing saved since, the same record reads as stopped, as the account
+  // page reads it. The progress goes, and the button an open run withholds is back.
+  const silent = kept(report(saved, { nowMs: at + STALLED_MS }));
+  assert.deepEqual(types(silent), ['header', 'section', 'actions']);
+  assert.equal(silent.blocks[1].text.text, '*Research stopped responding*\nNothing has been saved for twenty minutes. Starting it again replaces this run.');
+  // The company was never identified, so it is researched again with no second question.
+  assert.deepEqual(buttons(silent).map((button) => [button.action_id, button.text.text, Boolean(button.confirm)]), [[ACTION.open, 'Open account', false], [ACTION.research, 'Research again', false]]);
+  assert.equal(silent.text, 'silent.example · Research stopped responding\n' + url);
+  // A closed run is never read as silent, however long ago it closed.
+  assert.equal(stalled({ ...saved.run, status: 'completed' }, at + 10 * STALLED_MS), false);
+
+  // What the run saved before it went silent stays on the card, under how the run stands.
+  await resolve(domain);
+  await publish(domain, person('Ada', 'Lovelace', 'Chief Technology Officer', 'Possible sponsor'));
+  saved = await store.readAccount(domain);
+  at = Date.parse(saved.run.updatedAt);
+  const partial = kept(report(saved, { nowMs: at + STALLED_MS }));
+  assert.deepEqual(types(partial), ['header', 'section', 'section', 'actions']);
+  assert.match(partial.blocks[1].text.text, /^\*Research stopped responding\*\n/);
+  assert.equal(partial.blocks[2].text.text, '*Buying group · 1 person*\nAda Lovelace, Chief Technology Officer');
+  // The company is known, so the button is a refresh, behind Slack's question. No run completed, so the
+  // question names no day.
+  const refresh = buttons(partial)[1];
+  assert.deepEqual([refresh.action_id, refresh.text.text], [ACTION.research, 'Refresh']);
+  assert.equal(refresh.confirm.text.text, 'A refresh rechecks the company, the buying group and public signals, and keeps what is already saved.');
+  assert.equal(partial.text, 'Example Systems · Research stopped responding\n' + url);
+
+  // The run goes silent: the record is as it was, with its last write twenty-one minutes ago.
+  const file = join(process.env.ACCOUNT_STORE_DIR, domain + '.json');
+  const record = JSON.parse(readFileSync(file, 'utf8'));
+  record.run.updatedAt = new Date(Date.now() - 21 * 60_000).toISOString();
+  writeFileSync(file, JSON.stringify(record, null, 2));
+
+  // The follower's next look rewrites the card. The run is still marked open, so it keeps looking: a run
+  // that saves again is shown at work again.
+  assert.deepEqual(await syncAccount(slack.call, key, first.follow), { done: false, updated: true });
+  let update = slack.last();
+  assert.deepEqual([update.operation, update.ts, types(update), ids(update)], ['chat.update', click.messageTs, ['header', 'section', 'section', 'actions'], [ACTION.open, ACTION.research]]);
+  assert.match(update.blocks[1].text.text, /^\*Research stopped responding\*\n/);
+  assert.deepEqual(await syncAccount(slack.call, key, first.follow), { done: false, updated: false });
+
+  // The button starts the account's next run. The silent one is closed as failed and kept in the
+  // history, and the request goes to the account's session as any refresh does.
+  const again = await confirmResearch(slack.call, click, domain, account.deliver);
+  assert.deepEqual([again.ok, again.started], [true, true]);
+  saved = await store.readAccount(domain);
+  assert.notEqual(saved.run.id, firstRun);
+  assert.deepEqual([saved.run.kind, saved.run.status, saved.history.length], ['refresh', 'running', 1]);
+  assert.deepEqual([saved.history[0].id, saved.history[0].status, saved.history[0].error], [firstRun, 'failed', 'The run stopped reporting progress and was replaced.']);
+  assert.deepEqual(account.delivered.map((delivery) => [delivery.message, delivery.runId]), [[requestFor(domain, 'first'), firstRun], [requestFor(domain, 'refresh'), saved.run.id]]);
+  // The card is at work again, held by the new run's follower. The first one stops without touching Slack.
+  update = slack.last();
+  assert.ok(types(update).includes('plan'));
+  assert.deepEqual(ids(update), [ACTION.open]);
+  assert.notEqual(again.follow, first.follow);
+  const sent = slack.calls.length;
+  assert.equal((await syncAccount(slack.call, key, first.follow)).done, true);
+  assert.equal(slack.calls.length, sent);
+  // The silent run's own turn, ending late, cannot close the run that replaced it.
+  await research.settleRun(domain, 'failed', { runId: firstRun, error: 'The old turn failed.' });
+  assert.deepEqual([(await store.readAccount(domain)).run.id, (await store.readAccount(domain)).run.status], [saved.run.id, 'running']);
+  await research.settleRun(domain, 'completed', { runId: saved.run.id });
+  assert.deepEqual(await syncAccount(slack.call, key, again.follow), { done: true, updated: true });
 });
 
 test('outside a request the card is written with the bot token, and nothing is sent without one', async () => {

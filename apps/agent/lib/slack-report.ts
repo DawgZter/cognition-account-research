@@ -82,6 +82,14 @@ const researchButton = (domain: string, label: string, options: { primary?: bool
 
 // ---------------------------------------------------------------- The record, read for the message
 const isOpen = (run: Run) => run.status === 'running' || run.status === 'queued';
+// A run still marked open that has saved nothing for twenty minutes has stopped. Every lookup that
+// settles writes to the record, so a silence that long is a session that ended without closing its run:
+// its deployment was removed, or its turn died where no handler could record it. The account page reads
+// such a run the same way and by the same number (STALLED_MS in apps/web/lib/live.ts). It is longer than
+// the silence after which a new request replaces the run (STALE_MS in lib/research-start.ts), so the
+// button the card then offers always starts one.
+export const STALLED_MS = 20 * 60_000;
+export const stalled = (run: Run, nowMs = Date.now()) => isOpen(run) && nowMs - Date.parse(run.updatedAt) >= STALLED_MS;
 const published = (account: Account) => Object.values(account.people).filter((person) => person.publishedAt);
 // The person the record says to start with: the account agent's recommended outreach, or the first
 // contact a buying-group pass recorded. Only someone still published counts.
@@ -175,6 +183,9 @@ function groupBlocks(account: Account): Block[] {
 // `holds` says the message has a finding, a first contact or a buying group below it.
 function outcomeBlocks(account: Account, holds: boolean): Block[] {
   const { run, identity } = account;
+  // Only a run that is no longer at work is given an outcome, so one still marked open here has stopped
+  // reporting (stalled, above). Nothing closed it, and the next request replaces it.
+  if (isOpen(run)) return [section('*Research stopped responding*\nNothing has been saved for twenty minutes. Starting it again replaces this run.')];
   if (run.status === 'failed') return [warning('Research failed', run.error ? shown(run.error, 300) : undefined)];
   if (run.status === 'cancelled') return [section('*Research stopped*' + (holds ? '' : '\nIt was stopped before a finding or a contact was saved.'))];
   if (identity.status !== 'resolved') return [section(`*${identity.status === 'error' ? 'Company lookup failed' : 'Company not identified'}*${identity.detail ? '\n' + shown(identity.detail, 300) : ''}`)];
@@ -206,7 +217,10 @@ export function report(account: Account, options: ReportOptions = {}): SlackMess
   const nowMs = options.nowMs ?? Date.now();
   const domain = account.domain;
   const run = account.run;
-  const open = isOpen(run);
+  // At work: open, and still saving. A run that has stopped reporting is shown as stopped, with the
+  // button that replaces it, where an open run offers none.
+  const silent = stalled(run, nowMs);
+  const open = isOpen(run) && !silent;
   const identity = account.identity;
   const resolved = identity.status === 'resolved';
   const name = resolved && identity.name ? identity.name : domain;
@@ -232,7 +246,7 @@ export function report(account: Account, options: ReportOptions = {}): SlackMess
   ];
   // What a notification or a screen reader gets: the account, how it stands, the finding, who to start
   // with, and the page.
-  const status = open ? 'Researching' : run.status === 'failed' ? 'Research failed' : run.status === 'cancelled' ? 'Research stopped' : !resolved ? 'Company not identified' : 'Researched';
+  const status = open ? 'Researching' : silent ? 'Research stopped responding' : run.status === 'failed' ? 'Research failed' : run.status === 'cancelled' ? 'Research stopped' : !resolved ? 'Company not identified' : 'Researched';
   const text = [`${name} · ${status}`, finding ? clip(finding.title, 200) : '', first ? 'Start with ' + [clip(first.person.name, 80), clip(first.person.title, 100)].filter(Boolean).join(', ') : '', note ? 'Research did not start: ' + clip(note, 200) : '', accountUrl(domain, options.env)]
     .filter(Boolean)
     .join('\n');

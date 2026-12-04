@@ -27,7 +27,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | `POST /eve/v1/outreach` | `{"domain", "person"?, "note"?, "feedback"?}` drafts for an account that is already researched. Needs a model. Starts no research run. |
 | `POST /eve/v1/slack` | Slack's events and button clicks, signed by Slack. See [Slack](#slack). |
 
-A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The pages call the research route only. They neither request nor show drafts. Slack reaches the agent on its own route, which takes only requests that carry Slack's signature.
+A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The pages call the research route only. They neither request nor show drafts. Slack reaches the agent on its own route, which takes only requests that carry Slack's signature. All of these ship as one production release: the pages, the research route and the Slack route are one deployment of one project.
 
 With `npm run dev` running at the repository root:
 
@@ -63,8 +63,8 @@ Names only. `GET /eve/v1/research` reports which are in effect.
 | `THE_ORG_API_KEY`, `XAI_API_KEY`, `GITHUB_TOKEN`, `PROSE_API_KEY` | Optional: reporting lines, X search, a higher GitHub request limit, and a wording polish for drafts. Research runs without them. |
 | `RESEARCH_MAX_RUNS_PER_DAY` | Runs this server starts in 24 hours across all accounts. Default 25, and 0 turns research off. |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Lets the pages reach the agent on a deployment behind Deployment Protection. |
-| `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | The Slack app. The secret verifies what arrives on the Slack route, and is what the [Slack ingress](../slack-ingress/README.md) signs with as `SLACK_UPSTREAM_SIGNING_SECRET`. The token posts the account card and, outside a request, keeps it current. |
-| `SLACK_ALLOWED_CHANNELS` | The Slack conversations the app answers in: conversation ids (`C…`, `G…`, `D…`), never channel names, separated by commas or spaces. `*` is every conversation. Unset, a local server answers everywhere and a deployed server answers nowhere. |
+| `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | The Slack app. The secret verifies what arrives on the Slack route, and is what the [Slack ingress](../slack-ingress/README.md) signs with as `SLACK_UPSTREAM_SIGNING_SECRET`. The token posts the account card and, outside a request, keeps it current. On the review project both are set for Production: the ingress forwards to the production release. |
+| `SLACK_ALLOWED_CHANNELS` | The Slack conversations the app answers in: conversation ids (`C…`, `G…`, `D…`), never channel names, separated by commas or spaces. `*` is every conversation. Unset, a local server answers everywhere and a deployed server answers nowhere, and says nothing in Slack about it. Set for Production on the review project. |
 | `ACCOUNT_PAGE_ORIGIN` | Where the account pages are served, for the link on every Slack card. Default `https://cognition-gtm-review.vercel.app`. |
 
 ## Scripts
@@ -101,6 +101,8 @@ The card is drawn from the account record and from nothing else (`lib/slack-repo
 
 It carries no grey context lines. The company's facts, the rest of the buying group, the other findings, the tools, the counts and the run's times stay on the account page, and so does every contact detail. A run that failed, was stopped or found nothing says so in the card's body. A domain with no record shows that it has none.
 
+A run still marked open that has saved nothing for twenty minutes has stopped, and the card reads it as the account page does: “Research stopped responding” in place of the progress, and the button back. It is the same number as the page's (`STALLED_MS`), and longer than the fifteen minutes after which `startResearch` lets a new request replace the run, so that button always starts one. The follower draws this at its next look while it still holds the card. A card whose follower has ended keeps what it last showed, and a new mention of the domain draws the account as it stands.
+
 | File | Responsibility |
 | --- | --- |
 | `agent/channels/slack.ts` | Which messages open a card, which go to the agent, and what a click does |
@@ -114,7 +116,19 @@ It carries no grey context lines. The company's facts, the rest of the buying gr
 
 The Slack app (Account Research Agent) needs the bot scopes `app_mentions:read` and `chat:write`, the `app_mention` event, and Interactivity switched on. Direct messages work the same way and need `message.im` and `im:history`. The app must be a member of the channel it is mentioned in.
 
-Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/README.md), a small Vercel project of its own. The review deployment is password-protected, so Slack cannot call this route itself. The app's Request URLs, for both Event Subscriptions and Interactivity, are the ingress. It verifies Slack's signature and forwards the same bytes here, signed with this deployment's `SLACK_SIGNING_SECRET`, with no machine of ours running. The Socket Mode relay below is the earlier way in. It works only while Socket Mode is switched on for the app, and is kept for replaying a missed mention.
+Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/README.md), a small Vercel project of its own. The review project is password-protected, so Slack cannot call this route itself. The app's Request URLs, for both Event Subscriptions and Interactivity, are the ingress. It verifies Slack's signature and forwards the same bytes here, signed with this project's `SLACK_SIGNING_SECRET`, with no machine of ours running. The Socket Mode relay below is the earlier way in. It works only while Socket Mode is switched on for the app, and is kept for replaying a missed mention.
+
+The ingress forwards to one address, `https://cognition-gtm-review.vercel.app/eve/v1/slack`, which is the production release whichever deployment that is. So this route ships with every production release, and nothing is repointed when one ships:
+
+| Across a release | What happens |
+| --- | --- |
+| The next mention or click | Reaches the new release. Thread records and accounts are in the shared store, so a card posted before the release is still the thread's card. |
+| A run at work | Stays in the deployment that started it, and so does the follower of its card. A click on that card joins the run: `startResearch` admits one run for an account, whichever deployment asks. |
+| The next run for an account | Starts in a session of the new release. The session's address carries the deployment (`sessionAddress` in `lib/domain.ts`), for a run started here exactly as for one started from the page. A turn that ends late in the older deployment cannot close it: a turn settles only the run it was sent (`settleRun`). |
+| A question in a thread | Goes to the thread's own Slack session, which Eve moves to the deployment that takes the message once the session is idle. |
+| Settings | Read from the review project's Production environment by the release that is deployed after they are set. |
+
+[The ingress README](../slack-ingress/README.md#the-target-is-production) has the operating steps.
 
 `SLACK_ALLOWED_CHANNELS` decides where the app answers at all. A mention, a direct message, an edit and a click are all held to it, and outside the conversations it names the app does nothing and says nothing. Production is closed while it is unset: a click starts paid research, so a deployed server takes one only where it has been told to. The private pilot sets it to `C0B7C6ZP19A`, the one channel the pilot runs in. A direct message is answered only when its own `D…` conversation id is on the list.
 
@@ -134,7 +148,7 @@ The [Slack ingress](../slack-ingress/README.md) replaces this relay for delivery
 | --- | --- |
 | `SLACK_APP_TOKEN` | The app-level token (`xapp-…`, `connections:write`). Only the relay holds it. |
 | `SLACK_SIGNING_SECRET` | The app's signing secret. It must be the one the agent verifies with. |
-| `SLACK_RELAY_TARGET` | The one address it posts to: `https://<deployment>/eve/v1/slack`, or `http://127.0.0.1:<port>/eve/v1/slack` for QA. Any other scheme, path, query or sign-in is refused, and a redirect is an error. |
+| `SLACK_RELAY_TARGET` | The one address it posts to. For `--check` and `--replay` against the release Slack reaches, that is `https://cognition-gtm-review.vercel.app/eve/v1/slack`, the address the ingress forwards to. `http://127.0.0.1:<port>/eve/v1/slack` is for QA. Any other scheme, path, query or sign-in is refused, and a redirect is an error. |
 | `SLACK_ALLOWED_CHANNELS` | The conversation ids it forwards from. Required here, as ids: the relay takes no `*`. The pilot is `C0B7C6ZP19A`. |
 | `SLACK_TEAM_ID`, `SLACK_APP_ID` | Optional pins. Set, anything from another workspace or app is dropped. |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Optional, for a deployment behind Vercel's protection. Sent as `x-vercel-protection-bypass`, to an https target only. |
