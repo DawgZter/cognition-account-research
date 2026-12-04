@@ -26,6 +26,7 @@
 // requests beside the run's other lookups as `xSearches`. lib/store.ts does not describe either yet, so
 // they are typed here: the store writes the whole record and keeps it as it is.
 import { createHash } from 'node:crypto';
+import { deeplineStatus, runPlay } from './deepline.ts';
 import { sameSite } from './domain.ts';
 import { canonicalUrl, holdsPassage, publicUrl, readSource, wordsOf, type SignalDeps } from './signals.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type Run } from './store.ts';
@@ -35,7 +36,9 @@ import { REJECTED_FOR, searchXPosts, xHandle, xSearchSettings, xSearchStatus, X_
 // ---------------------------------------------------------------- The record
 export type XHandleEvidence =
   // A page on the company's own site, the way it ties the handle, and the words it was found beside.
-  | { kind: 'page'; url: string; tie: 'name' | 'site_link' | PageTie; shown: string; section?: string }
+  // `via` names the provider whose copy of that page the link was read from, when this server's own
+  // reader returned the page without its links (see pageCopy).
+  | { kind: 'page'; url: string; tie: 'name' | 'site_link' | PageTie; shown: string; section?: string; via?: string }
   // A provider's enriched profile of one person on the account, by their key.
   | { kind: 'profile'; provider: string; person: string; profileUrl?: string };
 export type XHandleRecord = {
@@ -94,7 +97,7 @@ export type XRunSearch = (XSearchOutcome | { status: 'unavailable' | 'error' | '
 type XSearchRecord = { key: string; runId: string; at: string; query: string; handles: string[]; outcome?: XSearchOutcome };
 export type XState = { handles: XHandleRecord[]; searches: XSearchRecord[] };
 type Held = Account & { x?: XState };
-type Lookups = Run['lookups'] & { xSearches?: number };
+type Lookups = Run['lookups'] & { xSearches?: number; xPageCopies?: number };
 export const xState = (account: Account): XState => (account as Held).x ?? { handles: [], searches: [] };
 const ensure = (account: Account): XState => ((account as Held).x ??= { handles: [], searches: [] });
 const usedBy = (account: Account) => (account.run.lookups as Lookups).xSearches ?? 0;
@@ -110,7 +113,8 @@ export const xSearchAllowance = (env: NodeJS.ProcessEnv = process.env) => settin
 export const X_POST_SOURCE = 'X';
 // How many handles one search takes, how many an account keeps, how many posts one search asks X for and
 // how long it waits for each, and how long a search under way holds its place before another may take it.
-export const xLimits = { searchHandles: 20, accountHandles: 60, postsChecked: 24, postTimeoutMs: 10_000, claimMs: 6 * 60_000 };
+// `pageCopies` is how many times a run may ask a provider for a second copy of a team page.
+export const xLimits = { searchHandles: 20, accountHandles: 60, postsChecked: 24, postTimeoutMs: 10_000, claimMs: 6 * 60_000, pageCopies: 2 };
 
 const clean = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
 const failure = (error: unknown) => String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 240);
@@ -138,11 +142,12 @@ function ownerOf(account: Account, record: XHandleRecord): { company?: string; p
 function proofOf(record: XHandleRecord): string {
   const evidence = record.evidence;
   if (evidence.kind === 'profile') return `${evidence.provider}’s profile of ${record.person ?? 'this person'} states this handle${evidence.profileUrl ? ` (${evidence.profileUrl})` : ''}.`;
-  if (evidence.tie === 'name') return `${evidence.url} links to it, and the handle carries the company’s name.`;
+  const copied = evidence.via ? ` The link is from a second copy of that page (${evidence.via})${record.owner === 'person' ? ', and the name is on the page as this server read it' : ''}.` : '';
+  if (evidence.tie === 'name') return `${evidence.url} links to it, and the handle carries the company’s name.${copied}`;
   if (evidence.tie === 'site_link') return `${evidence.url} links to it as the site’s own X account.`;
-  if (evidence.tie === 'row') return `${evidence.url} links to it in the row for “${record.person}”.`;
-  if (evidence.tie === 'label') return `${evidence.url} links to it with “${record.person}” as the link’s own text.`;
-  return `${evidence.url} links to it in the block under “${record.person}”.`;
+  if (evidence.tie === 'row') return `${evidence.url} links to it in the row for “${record.person}”.${copied}`;
+  if (evidence.tie === 'label') return `${evidence.url} links to it with “${record.person}” as the link’s own text.${copied}`;
+  return `${evidence.url} links to it in the block under “${record.person}”.${copied}`;
 }
 const describe = (account: Account, record: XHandleRecord) => ({
   handle: record.handle,
@@ -201,32 +206,132 @@ function keep(account: Account, candidates: Candidate[]): { saved: XHandleRecord
   return { saved, refused };
 }
 
+// ---------------------------------------------------------------- A second copy of a team page
+// This server's own reader turns a page into text, and in doing so drops any link that has no words of
+// its own, such as an icon. A team page often links each person's X account with exactly that, so the
+// reader returns the names and none of the links. For such a page a provider is asked for its copy,
+// which keeps them: Context.dev's conversion of the page, through Deepline, with the key Deepline holds.
+//
+// The copy establishes nothing by itself. It is asked for only
+//   - for a page on the account's own site whose address says it lists people (/team, /about and so on)
+//   - when this server's own read of that page tied no handle to any person
+//   - a few times in a run (xLimits.pageCopies), and once per page on the server that asked
+// and what it returns is used only
+//   - when the address the provider says it read, if it says one, is still on the account's site
+//   - for a name that is also on the page as this server itself read it. The copy supplies the link
+//     under a name. It cannot supply a person.
+// Every other check on a handle is the same as for a page this server read alone.
+export const PAGE_COPY = { action: 'contextdev_get_web_scrape_markdown', source: 'Context.dev, through Deepline', timeoutSeconds: 60 };
+// How a copy is asked for: the provider's answer, as it came. Tests hand in a stand-in.
+export type PageCopier = (url: string, signal?: AbortSignal) => Promise<Record<string, any>>;
+// An atomic action has one price and the CLI refuses a credit cap on it, so none is passed.
+const viaDeepline: PageCopier = async (url, signal) =>
+  (await runPlay(PAGE_COPY.action, { url, includeLinks: true, useMainContentOnly: false, sourcePreference: ['html-conversion'] }, ['markdown'], { signal, timeoutSeconds: PAGE_COPY.timeoutSeconds })).output;
+type HandleDeps = SignalDeps & { copy?: PageCopier; env?: NodeJS.ProcessEnv };
+const LISTS_PEOPLE = /(?:^|[/_-])(?:team|about|people|company|leadership|staff|crew|founders|management|who-we-are)(?:[/_.-]|$)/i;
+// Where a provider may say which address it ended up reading.
+const FINAL_URL = ['url', 'finalUrl', 'final_url', 'resolvedUrl', 'resolved_url', 'sourceUrl', 'source_url'];
+const ownSite = (host: string, domain: string) => sameSite(host, domain) || host.toLowerCase().endsWith('.' + domain);
+// Copies read in a run, kept on the server that asked for as long as a pass lasts.
+const copies = new Map<string, { at: number; text: string }>();
+const COPY_KEPT_MS = 20 * 60_000;
+// The provider's copy of one page, or why there is none. An empty reason is a page that was never a
+// candidate, which needs no saying.
+async function pageCopy(account: Account, url: URL, deps: HandleDeps): Promise<{ text: string } | { skipped: string }> {
+  const { domain } = account;
+  if (!LISTS_PEOPLE.test(url.pathname)) return { skipped: '' };
+  const key = domain + ' ' + account.run.id + ' ' + canonicalUrl(url);
+  const kept = copies.get(key);
+  if (kept && Date.now() - kept.at < COPY_KEPT_MS) return { text: kept.text };
+  const status = deeplineStatus(deps.env);
+  if (!deps.copy && !status.ready) return { skipped: `${PAGE_COPY.source} is not set up on this server: ${status.via}.` };
+  // Set afresh each time the change is applied, as any change that reports to its caller must be.
+  const out = { granted: false };
+  await updateAccount(domain, (a) => {
+    out.granted = false;
+    const lookups = a.run.lookups as Lookups;
+    if (!open(a) || a.run.id !== account.run.id || (lookups.xPageCopies ?? 0) >= xLimits.pageCopies) return false;
+    lookups.xPageCopies = (lookups.xPageCopies ?? 0) + 1;
+    out.granted = true;
+  });
+  if (!out.granted) return { skipped: `This run has already asked for ${plural(xLimits.pageCopies, 'such copy', 'such copies')}.` };
+  try {
+    const answer = await (deps.copy ?? viaDeepline)(url.origin + url.pathname + url.search, deps.signal);
+    for (const name of FINAL_URL) {
+      const stated: unknown = answer?.[name];
+      if (typeof stated !== 'string' || !stated.trim()) continue;
+      const read = publicUrl(stated);
+      if (!read.ok || !ownSite(read.url.hostname, domain))
+        return { skipped: `${PAGE_COPY.source} answered for ${clean(stated).slice(0, 120)}, which is not a page on ${domain}. A page the address led away to says nothing about this company.` };
+    }
+    const text = typeof answer?.markdown === 'string' ? answer.markdown.slice(0, 400_000) : '';
+    if (!text.trim()) return { skipped: `${PAGE_COPY.source} returned no text for the page.` };
+    for (const [name, entry] of copies) if (Date.now() - entry.at > COPY_KEPT_MS || copies.size > 50) copies.delete(name);
+    copies.set(key, { at: Date.now(), text });
+    return { text };
+  } catch (error) {
+    if (deps.signal?.aborted || (error as Error)?.name === 'AbortError') throw error;
+    return { skipped: `${PAGE_COPY.source} could not read the page: ${failure(error)}` };
+  }
+}
+
 // ---------------------------------------------------------------- Handles from the company's own page
 // Reads one page of the company's own site and keeps the X handles it ties to the company and to its
 // named people. The page is read as any source is: it counts on the run's allowance and is listed on
 // Activity, and the same page read again in a run costs nothing, so this can be called again once more
 // people are on the account.
-export async function verifyPageHandles(domain: string, address: string, deps: SignalDeps) {
+export async function verifyPageHandles(domain: string, address: string, deps: HandleDeps) {
   const account = await openRun(domain);
   const checked = publicUrl(address);
   if (!checked.ok) return { read: false as const, error: checked.error };
   const url = checked.url;
   const host = url.hostname.toLowerCase();
-  if (!sameSite(host, domain) && !host.endsWith('.' + domain))
+  if (!ownSite(host, domain))
     return { read: false as const, error: `Only a page on ${domain} itself can show which X accounts are the company’s and its people’s. ${host} is somebody else’s site, and what it says about a handle is not the company’s word.` };
   const page = await readSource(domain, url.href, deps);
   if (!page.read) return { read: false as const, error: page.error };
   const done = await startStep(domain, 'Check the X accounts linked from ' + canonicalUrl(url).slice(0, 70), 'X');
   try {
-    const found = readPageHandles(page.text, { domain, name: account.identity.name });
+    const identity = { domain, name: account.identity.name };
+    let found = readPageHandles(page.text, identity);
+    // Handles whose link was read from the provider's copy of the page, and what is said about that read.
+    const copied = new Set<string>();
+    let secondRead: string | undefined;
+    if (!found.members.length) {
+      const copy = await pageCopy(account, url, deps);
+      if ('text' in copy) {
+        // The words of the page as this server itself read it. When that read was cut short for the
+        // caller, the same reader is asked for the page whole, so a name further down still counts.
+        const whole = page.text.length >= 24_000 ? ((await deps.read(url.origin + url.pathname + url.search).catch(() => null))?.content ?? page.text) : page.text;
+        const own = ' ' + wordsOf(whole) + ' ';
+        const second = readPageHandles(copy.text, identity);
+        const held = new Set([...found.account, ...found.unattributed].map((entry) => entry.handle.toLowerCase()));
+        const fresh = <T extends { handle: string }>(entries: T[]) => entries.filter((entry) => !held.has(entry.handle.toLowerCase()));
+        const onPage = (name: string) => own.includes(' ' + wordsOf(name) + ' ');
+        found = {
+          account: [...found.account, ...fresh(second.account).filter((entry) => entry.why === 'name')],
+          members: second.members.filter((member) => onPage(member.name)),
+          unattributed: [
+            ...found.unattributed,
+            ...fresh(second.unattributed),
+            ...second.members
+              .filter((member) => !onPage(member.name))
+              .map((member) => ({ handle: member.handle, near: member.name, reason: `The second copy of the page (${PAGE_COPY.source}) puts it under “${member.name}”, and that name is not on the page as this server read it.`, shown: member.shown })),
+          ],
+        };
+        for (const entry of [...second.account, ...second.members]) if (!held.has(entry.handle.toLowerCase())) copied.add(entry.handle);
+        secondRead = `This server’s reader returned the page with no link under any name, so the links were read from a second copy of the same page (${PAGE_COPY.source}). A name counts only when it is also on the page as this server read it.`;
+      } else if (copy.skipped) secondRead = 'This server’s reader returned the page with no link under any name, and no second copy of the page was used. ' + copy.skipped;
+    }
+    const via = (handle: string) => (copied.has(handle) ? { via: PAGE_COPY.source } : {});
     // The people on the account now. Another specialist publishes them while this one works.
     const names = knownNames((await readAccount(domain)) ?? account);
-    const candidates: Candidate[] = found.account.map((entry) => ({ handle: entry.handle, owner: 'account' as const, evidence: { kind: 'page' as const, url: url.href, tie: entry.why, shown: entry.shown } }));
+    const candidates: Candidate[] = found.account.map((entry) => ({ handle: entry.handle, owner: 'account' as const, evidence: { kind: 'page' as const, url: url.href, tie: entry.why, shown: entry.shown, ...via(entry.handle) } }));
     const notSaved: { handle: string; near?: string; reason: string; shown: string }[] = [...found.unattributed];
     for (const member of found.members) {
       const refusal = memberRefusal(member, names.some((name) => sameName(name, member.name)));
       if (refusal) notSaved.push({ handle: member.handle, near: member.name, reason: refusal, shown: member.shown });
-      else candidates.push({ handle: member.handle, owner: 'person', person: member.name, evidence: { kind: 'page', url: url.href, tie: member.tie, shown: member.shown, ...(member.section ? { section: member.section } : {}) } });
+      else candidates.push({ handle: member.handle, owner: 'person', person: member.name, evidence: { kind: 'page', url: url.href, tie: member.tie, shown: member.shown, ...(member.section ? { section: member.section } : {}), ...via(member.handle) } });
     }
     // Set afresh each time the change is applied, as any change that reports to its caller must be.
     const out: { saved: XHandleRecord[]; refused: Refused[] } = { saved: [], refused: [] };
@@ -247,6 +352,7 @@ export async function verifyPageHandles(domain: string, address: string, deps: S
       read: true as const,
       page: url.href,
       ...((page as { note?: string }).note || page.text.length >= 24_000 ? { partial: 'Only the first part of this page could be read. People further down it are not in this answer.' } : {}),
+      ...(secondRead ? { secondRead } : {}),
       company,
       people,
       notSaved: notSaved.slice(0, 40),

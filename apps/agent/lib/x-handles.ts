@@ -238,9 +238,11 @@ export function readPageHandles(markdown: string, company: Company): PageHandles
     }
   });
 
+  // The words the handle was found beside: the name over the block, then the line the link is on.
+  const said = (line: number) => plain(lines[line]).replace(/^(?:#{1,6}|[-*+]|\d{1,3}[.)])\s+/, '');
   const shown = (found: Mention) => {
-    const where = found.card && found.card.at !== found.line ? plain(lines[found.card.at]).slice(0, 90) + ' … ' : '';
-    return `${where}${plain(lines[found.line]).slice(0, 110) || 'A link with no text'} → x.com/${found.handle}`;
+    const where = found.card && found.card.at !== found.line ? said(found.card.at).slice(0, 90) + ' … ' : '';
+    return `${where}${said(found.line).slice(0, 110) || 'A link with no text'} → x.com/${found.handle}`;
   };
   const byHandle = new Map<string, Mention[]>();
   for (const found of mentions) byHandle.set(found.handle.toLowerCase(), [...(byHandle.get(found.handle.toLowerCase()) ?? []), found]);
