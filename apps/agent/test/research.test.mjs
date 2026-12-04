@@ -115,7 +115,7 @@ test('the research model is GPT-6.2 Sol at medium reasoning on the ultrafast tie
   assert.deepEqual(modelSettings(modelChoice({ RESEARCH_MODEL: 'scripted' })), {});
 });
 
-test('without a model, a research request becomes one call to the scripted pass and samples still work', async () => {
+test('without a model, a research request becomes one call to the scripted pass and other requests explain the local mode', async () => {
   const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] });
   const events = async (prompt, tools) => {
     const { stream } = await scriptedModel.doStream({ prompt, tools });
@@ -123,12 +123,13 @@ test('without a model, a research request becomes one call to the scripted pass 
     for await (const event of stream) out.push(event);
     return out;
   };
-  const tools = [{ name: 'scripted_account_pass' }, { name: 'research_sample' }];
+  const tools = [{ name: 'scripted_account_pass' }];
   const live = await events([user('Research the account at domain vercel.com. This is the first pass for this account.')], tools);
   assert.equal(live[0].toolName, 'scripted_account_pass');
   assert.deepEqual(JSON.parse(live[0].input), { domain: 'vercel.com' });
-  const sample = await events([user('Research Arcwell')], tools);
-  assert.equal(sample[0].toolName, 'research_sample');
+  const question = await events([user('Who should I contact?')], tools);
+  assert.match(question.find(event => event.type === 'text-delta').delta, /Configure a reasoning model/);
+  assert.equal(question.at(-1).finishReason.unified, 'stop');
 });
 
 test('a title supports only a possible role, never ownership, advocacy or approval', () => {

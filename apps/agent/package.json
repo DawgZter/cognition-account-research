@@ -1,11 +1,10 @@
 {
-  "name": "account-research-slack-lab",
+  "name": "account-research-agent",
   "version": "1.0.0",
   "scripts": {
     "test": "node scripts/embed-plays.mjs --check && node --test test/*.test.mjs",
     "dev": "eve dev --host 127.0.0.1 --no-default-extensions",
     "build": "eve build",
-    "preview": "node preview/export.mjs",
     "typecheck": "tsc --noEmit",
     "dev:server": "eve dev --no-ui --no-default-extensions --host 127.0.0.1 --port 4317",
     "photos": "node scripts/backfill-photos.mjs",
@@ -18,6 +17,7 @@
   "private": true,
   "dependencies": {
     "@vercel/blob": "2.9.0",
+    "ai": "7.0.187",
     "deepline": "0.4.42",
     "eve": "1.6.1",
     "zod": "4.6.7"

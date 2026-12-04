@@ -1,59 +1,74 @@
-# Cognition GTM research
+# Cognition account research
 
-An account research agent for Cognition sales reps, and the account pages it fills. A rep enters a company domain. The agent researches the account and saves what it verifies to a page that fills in as lookups return.
-
-| Directory | Contents |
-| --- | --- |
-| [apps/agent](apps/agent) | The research agent on Vercel Eve: an account agent that chooses its own lookups, with specialists for the buying group, public signals, outreach drafts and Cognition knowledge. Its [README](apps/agent/README.md) covers routes, specialists, settings and account research in Slack. |
-| [apps/web](apps/web) | Next.js account pages. They start research through the agent and read the account store it writes. |
-| [apps/slack-ingress](apps/slack-ingress) | The Slack app's Request URL, as a separate public Vercel project. It verifies Slack's signature and forwards events and clicks to the agent's Slack route on the protected production domain, so it is not repointed when a release ships. |
-| [Product spec](docs/account-research.md) | Account resolution, progressive enrichment, research, and provider integrations. |
-| [Competitive landscape](docs/competitive-landscape.md) | Sourced product capabilities, deployment examples and questions for assessing a particular buying opportunity. |
-
-## Review deployment
-
-<https://cognition-gtm-review.vercel.app> is password-protected. [vercel.ts](vercel.ts) deploys both apps as one Vercel project: `/eve/v1/*` goes to the agent and every other address to the pages. `npm run vercel:config` prints that service graph.
-
-- The daily Cognition knowledge check is registered as a Vercel schedule for 07:00 Australia/Sydney.
-- Outreach drafts are a separate request from research. They are saved for the rep to review and nothing sends them. On an account’s overview, “Draft outreach” under the recommendation opens the draft in a popup to copy.
-- Slack is part of the same release. The agent's Slack route is `/eve/v1/slack` on this domain, and the [Slack ingress](apps/slack-ingress/README.md#the-target-is-production) forwards to it there. The Slack app's settings (`SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`, `SLACK_ALLOWED_CHANNELS`) are set on this project for Production.
+Give the agent a company domain. It builds an account page around three questions a rep needs answered before writing to anyone. What engineering work is underway? Who is closest to it? What source could the rep cite when reaching out? On request, the agent drafts an email and a LinkedIn note for a contact and revises them from feedback.
 
 ## Run it locally
 
-Node 24 or newer.
+Install Node.js 24 or newer. From the repository root, install the locked dependencies:
 
 ```zsh
-npm run setup      # npm ci at the root, in apps/agent and in apps/web
-npm run typecheck
-npm test
-npm run dev        # agent on 127.0.0.1:4317, pages on 127.0.0.1:3000
+npm run setup
 ```
 
-`npm test` needs no credentials and spends no credit. Deepline, ZoomInfo, The Org, xAI, GitHub, Slack and the Blob store are all stand-ins.
-
-Plain `npm run dev` makes real lookups. The local agent uses the `deepline` CLI signed in on the machine and ZoomInfo's `gtm` CLI, and with no model credential it runs a fixed scripted pass over the same providers. To walk the whole path with no credentials and no credit, use the test stand-in, in a shell with no provider keys set:
+For a credential-free walkthrough, start the agent and the web app in a shell without provider keys. Both company and people lookups use the included Deepline stand-in.
 
 ```zsh
 DEEPLINE_BIN="$PWD/apps/agent/test/fixtures/deepline-stub.mjs" \
-RESEARCH_MODEL=scripted ZOOMINFO_ORG_CHART=off \
+RESEARCH_MODEL=scripted ORG_CHART_SOURCE=deepline \
 ACCOUNT_STORE_DIR="$PWD/work/stub-accounts" \
 npm run dev
 ```
 
-Open <http://127.0.0.1:3000> and enter `example.com`. The stub answers with invented data and the scripted pass makes no model call. For research led by a model, see the settings in the [agent README](apps/agent/README.md#settings).
+1. Open <http://127.0.0.1:3000>, enter `example.com`, and open its research page.
+2. Under **People**, look for Ada Lovelace, the CTO of the fictional Example Systems. Open **Activity** to follow the lookups. The agent saves the record to `work/stub-accounts/example.com.json`.
+3. Open **Signals**. The scripted pass resolves the company and buying group. Finding evidence on the public web and drafting messages require a reasoning model. The separate [Halden Freight sample](http://127.0.0.1:3000/halden-freight) illustrates how findings, people and drafts look together using authored fixture data.
 
-## Where to look
+Stop the servers with Ctrl+C. If an Eve server is already running for this checkout, stop it before switching between fixture and live settings. To use different ports, set `WEB_PORT` and `AGENT_PORT` on the dev command. The defaults are 3000 and 4317.
 
-| Address | What it is |
+## Research and draft for a real account
+
+Stop the fixture server. Set a [model credential](apps/agent/README.md#settings) in your shell and sign in to Deepline. The CLI installed by `npm run setup` can be used directly. On a machine that already has a Deepline sign-in, skip the registration command.
+
+```zsh
+./apps/agent/node_modules/.bin/deepline auth register
+DEEPLINE_BIN="$PWD/apps/agent/node_modules/.bin/deepline" ORG_CHART_SOURCE=deepline npm run dev
+```
+
+This runs live provider lookups. In another terminal, use a target domain in place of `example.com` to request research and drafts together:
+
+```zsh
+curl -sS http://127.0.0.1:4317/eve/v1/research \
+  -H 'Content-Type: application/json' -d '{"domain":"example.com","outreach":true}'
+curl -sS 'http://127.0.0.1:4317/eve/v1/outreach?domain=example.com'
+```
+
+The first call starts asynchronous work. Follow the run on the account’s Activity page, then repeat the second call. A saved version contains the email and LinkedIn note under `drafts[].copy`, along with references to its findings. If the agent finds no evidence worth raising, there may be no draft. On the account’s overview, **Draft outreach** under Recommended outreach opens the same email and LinkedIn note in a popup to copy. The [outreach API](docs/account-research.md#outreach-drafts-and-feedback-on-request) also accepts feedback and returns the revised copy. Delivery stays with the rep.
+
+## Implementation and rollout
+
+The account is the unit of work. The buying-group specialist looks for people while the signals specialist investigates engineering work. A title can suggest a first contact, but it takes dated, attributable evidence to recommend an angle. The agent saves each result as it arrives, so a rep can open the source, challenge a claim or work from a partial account.
+
+Enrichment is optional. Missing phone numbers and unverified reporting lines stay visible as gaps. A separate drafting step uses the account evidence and Cognition’s maintained product knowledge. Feedback stays attached to draft versions so a rep can see which edits carried forward.
+
+For rollout, start with a small named-account list. Ask reps to check the proposed contact and the strongest source before using a draft. Review which findings change their approach, which drafts they edit or discard, and how much time it takes to get to a usable message before widening access.
+
+## Repository guide
+
+| Start here | What to inspect |
 | --- | --- |
-| `/` | Enter a domain to research or refresh it. Lists the accounts already saved. |
-| `/accounts/<domain>` | A researched account: the overview, then `/people`, `/org`, `/tools`, `/signals`, `/intent`, `/posts` and `/activity`. |
-| `/halden-freight` | The fictional sample account that serves as the design reference. It is fixture data, not agent output. |
-| `/index.html`, `/org-chart.html` | Redirects for bookmarks from the first static preview. There is no static file to open. |
-| `/eve/v1/*` | The agent's routes, listed in the [agent README](apps/agent/README.md#entry-points). |
+| [Research agent](apps/agent/README.md) | Eve specialists, API routes, provider settings and the Slack account card |
+| [Account pages](apps/web/app) | Entry form at `/` and saved research at `/accounts/<domain>`, including People, Org chart, Agentic tools, Signals and Activity |
+| [Account research](docs/account-research.md) | Evidence checks, reporting lines, buying roles, drafting and feedback |
+| [Cognition knowledge](apps/agent/agent/skills) | Product positioning, customer proof and the source register. A [daily check](apps/agent/agent/schedules/cognition-knowledge.md) publishes sourced changes. |
+| [Competitive landscape](docs/competitive-landscape.md) | Public examples for reps. The agent uses the [competition guide](apps/agent/agent/skills/cognition-competition/SKILL.md) to plan its searches. |
+| [Slack ingress](apps/slack-ingress/README.md) | Signed events and card actions forwarded to the same research service |
+| [Review deployment](https://cognition-gtm-review.vercel.app) | Account pages for reviewers with the deployment password. The local walkthrough is available without it. The [service configuration](vercel.ts) routes `/eve/v1/*` to the agent. |
 
-Research is gradual. Each fact is saved when its own lookup returns, so a page can be partial while a run is open and after it ends. A lookup that failed, or that the agent did not ask for, is saved as such, and Refresh is how it is taken up.
+Run the checks from the repository root:
 
-## Design files
+```zsh
+npm run typecheck
+npm test
+```
 
-The editable [account screens](https://app.paper.design/file/01M974HBGHYAJ5HHKYG8QNE696/p-1-0) and [three coding tools layouts](https://app.paper.design/file/01M974HBGHYAJ5HHKYG8QNE696/p-2-0) are in Paper.
+The tests exercise the agent, page models and Slack ingress with provider stand-ins. For examples, follow the [signal tests](apps/agent/test/signals.test.mjs) from source passage to finding and the [outreach tests](apps/agent/test/outreach.test.mjs) from a saved finding through an email, LinkedIn note and feedback.

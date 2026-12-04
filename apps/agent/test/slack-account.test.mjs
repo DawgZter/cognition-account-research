@@ -914,16 +914,23 @@ test('a question in a thread searches fast and saves nothing, and research searc
   // quick search for what the record does not hold, kept apart from the record in the answer.
   const slack = read('agent', 'channels', 'slack.ts');
   assert.match(slack, /answer from what it returns whenever it holds the answer/);
-  assert.match(slack, /you may look it up with web_search\. Pass mode "turbo" where the tool takes a mode: the fast search is the default for a question in a thread/);
+  assert.match(slack, /call public_search once\. It is the only way you can look anything up on the web, and its answer says whether a search ran/);
+  // A search may be claimed only when one ran, and a link only when a result held it.
+  assert.match(slack, /Only when it answers with searched true may you say that you searched, checked or looked something up, and every public link you give must be a url from its results/);
+  assert.match(slack, /When it answers with searched false, or when you did not call it, say nothing of a search and give no public link that is not in the saved record/);
   assert.match(slack, /never state a search result as a finding/);
+  assert.doesNotMatch(slack, /web_search/);
   assert.match(slack, /the research and enrichment tools will refuse, and a search saves nothing to the account/);
   // Drafts are the agent's reply in the thread, and nothing leaves it.
   assert.match(slack, /give the drafts in your reply in this thread\. Nothing is sent to anyone outside it: the rep reviews and sends/);
   const guide = read('agent', 'instructions.md');
-  assert.match(guide, /Pass `mode: "turbo"` where the tool takes a mode\. That is the fast search, and it is the default for a question in a thread/);
+  assert.match(guide, /call `public_search` once\. It is the only way you can look anything up on the web/);
+  assert.match(guide, /Say that you searched, checked or looked something up only when `public_search` answered `searched: true` in this turn/);
+  assert.match(guide, /When it answered `searched: false`, or when you did not call it, say nothing of a search and give no public link that is not in the saved record/);
   assert.match(guide, /A search result is a lead and never a finding/);
   assert.match(guide, /A search saves nothing to the account and changes no finding, recommendation or draft/);
-  assert.match(guide, /Outside a Slack thread, do not call `web_search`/);
+  assert.match(guide, /Outside a Slack thread, do not call `public_search`/);
+  assert.doesNotMatch(guide, /`web_search`/);
 
   // A message that mentions nobody reaches the agent as a quiet turn. It is told to decide who the
   // message is for before anything else, and that unclear means not for it: nothing is called, searched,
@@ -958,15 +965,22 @@ test('a question in a thread searches fast and saves nothing, and research searc
   assert.match(tool, /\n  endsTurn: \(output\) => output\.opened,\n/);
   assert.match(guide, /`open_account_card`/);
 
-  // The search is Eve's own tool with Parallel behind it, for the account agent as for the specialist and
-  // its scouts. Eve 1.6.1 takes a provider there and nothing else, and builds Gateway's parallelSearch
-  // with no settings, so the mode is asked for with each call. The installed Gateway client knows the
-  // mode. If either line fails after an upgrade, read how Eve builds the tool now: once it takes a
-  // mode, the mode belongs in agent/tools/web_search.ts.
-  const search = /\nexport default webSearch\(\{ provider: 'parallel' \}\);\s*$/;
-  for (const file of [['agent', 'tools'], ['agent', 'subagents', 'signals', 'tools'], ['agent', 'subagents', 'signals', 'subagents', 'scout', 'tools']]) assert.match(read(...file, 'web_search.ts'), search, file.join('/'));
+  // The account agent has no hosted search: Eve's own tool runs inside the model call and leaves nothing
+  // to audit, so it is off here, and the agent's one search is the tool that returns a receipt. That tool
+  // makes one model step with Gateway's parallelSearch set to turbo and forced, and reads the tool's own
+  // output (the next test holds what it makes of each outcome).
+  assert.match(read('agent', 'tools', 'web_search.ts'), /^import \{ disableTool \} from 'eve\/tools';\n[\s\S]*\nexport default disableTool\(\);\s*$/);
+  const lookup = read('lib', 'public-search.ts');
+  assert.match(lookup, /export const SEARCH_MODE = 'turbo';/);
+  assert.match(lookup, /tools: \{ parallel_search: gateway\.tools\.parallelSearch\(\{ mode: SEARCH_MODE, /);
+  assert.match(lookup, /toolChoice: \{ type: 'tool', toolName: TOOL \},/);
   assert.match(read('node_modules', '@ai-sdk', 'gateway', 'dist', 'index.d.ts'), /parallelSearchModes: readonly \["turbo", /);
-  assert.match(read('node_modules', 'eve', 'dist', 'src', 'harness', 'provider-tools.js'), /\.tools\.parallelSearch\(\)/);
+  const searchTool = read('agent', 'tools', 'public_search.ts');
+  assert.match(searchTool, /\n  availableInSubagents: false,\n/);
+  assert.match(searchTool, /ctx\.session\.auth\.current\?\.authenticator === 'slack-webhook' \? publicSearch\(input, \{ signal: ctx\.abortSignal \}\) : searchSkipped\('unavailable'\)/);
+  // The specialist and its scouts keep Eve's search, as they had it.
+  const search = /\nexport default webSearch\(\{ provider: 'parallel' \}\);\s*$/;
+  for (const file of [['agent', 'subagents', 'signals', 'tools'], ['agent', 'subagents', 'signals', 'subagents', 'scout', 'tools']]) assert.match(read(...file, 'web_search.ts'), search, file.join('/'));
 
   // Research is not told to search fast, and keeps its rule: a result is a lead until the page is read.
   const signals = read('agent', 'subagents', 'signals', 'instructions.md');
@@ -980,6 +994,110 @@ test('a question in a thread searches fast and saves nothing, and research searc
   const choice = modelChoice({ VERCEL: '1' });
   assert.deepEqual([choice.provider, choice.id, choice.reasoning, choice.serviceTier], ['gateway', 'openai/gpt-6.2-sol', 'medium', 'ultrafast']);
   for (const file of [['agent', 'agent.ts'], ['agent', 'subagents', 'outreach', 'agent.ts']]) assert.match(read(...file), /\n  \.\.\.agentModel\(\),\n/, file.join('/'));
+});
+
+test('a thread’s public search is one forced Parallel turbo call with a receipt, and it never says it ran when it did not', async () => {
+  const { publicSearch, searchSkipped } = await import('../lib/public-search.ts');
+  // A deployment with nothing else set: the agent's model through AI Gateway.
+  const env = { VERCEL: '1' };
+  const input = { objective: 'Turso documentation on embedded replicas', queries: ['turso embedded replicas docs', 'libsql embedded replica sync'] };
+  const call = { id: 'call_1', toolName: 'parallel_search', input: { objective: input.objective, search_queries: input.queries } };
+  // That call's own result, as the tool returns it.
+  const settled = (output) => ({ id: 'call_1', toolName: 'parallel_search', output });
+  const SECRET = 'https://docs.example.dev/embedded-replicas';
+  // One search, with the step that made it and the log it wrote to, both recorded.
+  async function search(answer, options = {}) {
+    const asked = [];
+    const lines = [];
+    const step = async (ask) => {
+      asked.push(ask);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    return { result: await publicSearch(input, { env, step, log: (line) => lines.push(line), ...options }), asked, lines };
+  }
+  const receiptOf = (lines) => JSON.parse(lines[0].replace(/^public-search /, ''));
+
+  // The search ran. The results are the tool's own: an address is kept as the provider gave it, and what
+  // is not an address a rep can open is left out. Nothing is added.
+  const found = await search({
+    calls: [call],
+    results: [settled({ search_id: 'search_1', results: [
+      { url: SECRET, title: 'Embedded Replicas', publish_date: '2026-11-02', excerpts: ['Embedded replicas keep a local copy.', 'Sync on an interval.'] },
+      { url: 'javascript:alert(1)', title: 'Not a page', excerpts: ['x'] },
+      { url: 'docs.example.dev/no-scheme', excerpts: ['x'] },
+      { title: 'No address', excerpts: ['x'] },
+      { url: 'http://blog.example.dev/post', title: null, publish_date: null, excerpts: [] },
+    ] })],
+  });
+  assert.equal(found.result.searched, true);
+  assert.deepEqual(found.result.results, [
+    { url: SECRET, title: 'Embedded Replicas', publishDate: '2026-11-02', excerpt: 'Embedded replicas keep a local copy. … Sync on an interval.' },
+    { url: 'http://blog.example.dev/post', excerpt: '' },
+  ]);
+  assert.deepEqual(found.result.receipt, { backend: 'parallel', mode: 'turbo', ok: true, results: 2 });
+  assert.match(found.result.note, /A Parallel search in turbo mode ran and returned 2 results\. You may say you made a quick search\./);
+  assert.match(found.result.note, /give a page’s address exactly as its `url` reads here\. Give no other public link\./);
+  // The step was asked once, of the agent's own model at its own reasoning and on its own tier.
+  assert.deepEqual(found.asked.map((ask) => [ask.model, ask.reasoning, ask.providerOptions]), [['openai/gpt-6.2-sol', 'medium', { openai: { serviceTier: 'ultrafast' } }]]);
+  const lookup = readFileSync(fileURLToPath(new URL('../lib/public-search.ts', import.meta.url)), 'utf8');
+  assert.match(lookup, /\n    reasoning,\n    providerOptions,\n/);
+  assert.doesNotMatch(lookup, /reasoning: '/);
+  assert.deepEqual(JSON.parse(found.asked[0].prompt), { request: input.objective, queries: input.queries });
+  // The receipt is one line of four things. No question, query, address or excerpt is in it.
+  assert.equal(found.lines.length, 1);
+  assert.deepEqual(receiptOf(found.lines), { backend: 'parallel', mode: 'turbo', ok: true, results: 2 });
+  assert.doesNotMatch(found.lines[0], /Turso|replica|example\.dev|Embedded/i);
+
+  // A search that ran and found nothing is still a search, and says so without a link.
+  const empty = await search({ calls: [call], results: [settled({ search_id: 'search_2', results: [] })] });
+  assert.deepEqual([empty.result.searched, empty.result.results, receiptOf(empty.lines)], [true, [], { backend: 'parallel', mode: 'turbo', ok: true, results: 0 }]);
+  assert.match(empty.result.note, /The search ran and returned nothing\. .* Give no public link\./);
+  // The mode on the receipt is the one the call asked for, also when the step set another.
+  const slower = await search({ calls: [{ ...call, input: { ...call.input, mode: 'advanced' } }], results: [settled({ search_id: 'search_3', results: [] })] });
+  assert.deepEqual(receiptOf(slower.lines), { backend: 'parallel', mode: 'advanced', ok: true, results: 0 });
+
+  // Everything else is a search that did not run. Each says why, returns no result, and tells the agent
+  // not to say it searched. The backend's error is never a success, also when it comes with a list of
+  // results or an id. Only the call's own result is credited: not another call's, not another tool's,
+  // and not one that does not carry Parallel's id for the search.
+  const page = { url: SECRET, title: 'Embedded Replicas', excerpts: ['x'] };
+  const refused = { searched: false, receipt: { backend: 'parallel', mode: 'turbo', ok: false, results: 0 } };
+  for (const [answer, reason] of [
+    [{ calls: [call], results: [settled({ error: 'rate_limit', message: 'Slow down: ' + SECRET })] }, 'rate_limit'],
+    [{ calls: [call], results: [settled({ error: 'timeout', message: 'x', search_id: 'search_4', results: [page] })] }, 'timeout'],
+    [{ calls: [call], results: [settled({ error: 'something new', message: 'x' })] }, 'failed'],
+    [{ calls: [call], results: [settled({ error: { code: 500 }, search_id: 'search_5', results: [page] })] }, 'failed'],
+    [{ calls: [], results: [] }, 'not_called'],
+    [{ calls: [], results: [settled({ search_id: 'search_6', results: [page] })] }, 'not_called'],
+    [{ calls: [{ id: 'call_1', toolName: 'other_tool', input: {} }], results: [{ id: 'call_1', toolName: 'other_tool', output: { search_id: 'search_7', results: [page] } }] }, 'not_called'],
+    [{ calls: [call], results: [] }, 'failed'],
+    [{ calls: [call], results: [{ id: 'call_2', toolName: 'parallel_search', output: { search_id: 'search_8', results: [page] } }] }, 'failed'],
+    [{ calls: [call], results: [settled({ results: [page] })] }, 'failed'],
+    [{ calls: [call], results: [settled({ search_id: '', results: [page] })] }, 'failed'],
+    [{ calls: [call], results: [settled({ search_id: 'search_9', results: 'none' })] }, 'failed'],
+    [{ calls: [call], results: [settled(null)] }, 'failed'],
+    [new Error('fetch failed for ' + SECRET), 'failed'],
+  ]) {
+    const { result, lines } = await search(answer);
+    assert.deepEqual([result.searched, result.reason, result.receipt, 'results' in result], [false, reason, refused.receipt, false], reason);
+    assert.match(result.note, new RegExp(`^No search ran \\(${reason}\\)\\. Do not say that you searched, checked or looked anything up, and give no public link that is not in the saved record\\.`), reason);
+    assert.deepEqual([lines.length, receiptOf(lines)], [1, refused.receipt], reason);
+    assert.doesNotMatch(JSON.stringify(result) + lines[0], /example\.dev|Slow down/, reason);
+  }
+
+  // A model that is not reached through AI Gateway has no search here, and no step is made for it.
+  for (const other of [{ ANTHROPIC_API_KEY: 'test-only' }, { RESEARCH_MODEL: 'scripted' }, {}]) {
+    const { result, asked } = await search({ calls: [call], results: [] }, { env: other });
+    assert.deepEqual([result.searched, result.reason, asked.length], [false, 'unavailable', 0]);
+  }
+  // Nor has a turn that no Slack message started: the tool answers for it without a step.
+  const lines = [];
+  assert.deepEqual([searchSkipped('unavailable', { log: (line) => lines.push(line) }).receipt, lines.length], [refused.receipt, 1]);
+  // A turn that was stopped is not a search that failed.
+  const stopped = new AbortController();
+  stopped.abort();
+  await assert.rejects(search(new Error('aborted'), { signal: stopped.signal }), /aborted/);
 });
 
 test('Slack and the account page start research through one function and reach one session', () => {

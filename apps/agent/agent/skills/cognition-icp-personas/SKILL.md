@@ -2,11 +2,9 @@
 description: "Use when deciding whether an account fits Cognition's ICP, scoring fit signals, or mapping the buying center, personas and direct reports to target."
 metadata:
   snapshot: "2026-12-08"
-  source-file: "icp-and-personas.md"
 ---
-<!-- Snapshot 2026-12-08. Source of truth: cognition-knowledge/icp-and-personas.md. See sources.md for every URL. -->
 
-# Who Cognition sells to (snapshot 8 Dec 2026)
+# Who Cognition sells to
 
 ## 1. What Cognition says about its own customers (quoted)
 - "Our customers are primarily the largest enterprise companies in the world. Before they buy, they will consult with market research vendors like Gartner, IDC, and Forrester." ([Head of Analyst Relations JD, published 2026-10-20](https://jobs.ashbyhq.com/cognition/a3f31e70-e948-44d0-8ce3-f16b2979ff52))
@@ -27,7 +25,7 @@ metadata:
 | **T3: AI-native startups / scale-ups** | <200 engineers, agent-forward culture | Fast adoption, Bots, % of PRs by Devin; self-serve Teams/Max | EBANX, Común, Eon, Exa, Reducto, Decagon, Fireworks, Bilt, Melius, Tavrn | Quoted (startup program, Teams plan) |
 | **T4: SIs / IT services / consultancies** | Sell Devin-powered delivery, or use it to protect delivery margin | Partner and customer at once | Infosys, Cognizant, LTM, Endava, WPP, AHEAD, zeb, McKinsey (alliance) | Quoted |
 | **T5: Public sector / defense** | Federal agencies, primes | FedRAMP High (Desktop/CLI), GovCloud, IL4–6 | Army, Navy, Treasury, NASA-JPL; Anduril, Palantir, SNC | Quoted |
-| **T6 (new): Game / graphics studios** | Indie to mid studios on Unity/Unreal/Godot | GPU VMs, Bots, credits program | Program launched 2026-12-02; no external customer story yet | New. Low-confidence enterprise fit |
+| **T6: Game / graphics studios** | Indie to mid studios on Unity/Unreal/Godot | GPU VMs, Bots, credits program | Program launched 2026-12-02; no external customer story yet | New. Low-confidence enterprise fit |
 
 **Geographies with dedicated teams (2026-12-08):**
 - US: SF, NYC, Austin, DC.
@@ -50,7 +48,7 @@ Strong signals (each ties to a published proof point):
 5. **Large engineering org with outsourcing/vendor spend**: Citi's "30% vendor spend" story is the template. → CFO/procurement angle
 6. **Already using a competitor**: Copilot, Claude Code, Grok Build (ex-Cursor), Codex. This is not disqualifying. Cognition positions Devin as complementary/async, and Devin Desktop can run Claude Agent/Codex via ACP. → "cloud agents for async work"
 7. **Mobile parity / platform sprawl / small team with big surface** → Bots
-8. **GPU/graphics/ML workloads** → GPU VMs (new)
+8. **GPU/graphics/ML workloads** → GPU VMs
 
 Negative or caution signals:
 - Strict air-gap required for the full cloud agent. Only Desktop/CLI are FedRAMP High Authorized; Devin Cloud is In Process.
@@ -60,7 +58,7 @@ Negative or caution signals:
 
 ## 4. Buying center map (who to find at each account)
 
-Cognition's JD names "C-suite executives, Tech and AI leaders, procurement and legal". Map these roles to titles, and pull their **direct reports** too (the take-home asks for buying centers plus direct reports).
+Cognition's JD names "C-suite executives, Tech and AI leaders, procurement and legal". Map these roles to titles, and pull their **direct reports** too.
 
 | Role in deal | Typical titles | What they care about | Devin hook | Proof to cite |
 |---|---|---|---|---|

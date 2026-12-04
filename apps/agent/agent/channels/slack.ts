@@ -11,7 +11,8 @@
 //      follower does that from the record (lib/slack-follow.ts), so it outlives this request.
 //   4. A later message in the thread is a question about that account, with a mention of the app or
 //      without one. It goes to the agent with the account named. The agent answers from the saved
-//      record, and may make a quick web search for what the record does not hold.
+//      record, and may make one fast public search for what the record does not hold
+//      (lib/public-search.ts).
 //
 // Steps 1 to 3 run no model: the card is drawn from the record by lib/slack-report.ts and by nothing
 // else. Nothing here looks anything up, and nothing here is a sample: a domain with no record shows that
@@ -72,7 +73,8 @@ const inThread = (domain: string) =>
   [
     `This Slack thread is about one account: the company at domain ${domain}. Its account page is ${accountUrl(domain)}, and a card in this thread already shows the saved record.`,
     `Call review_account for ${domain} before you say anything about the account, and answer from what it returns whenever it holds the answer.`,
-    'When the rep asks for something the record does not hold and a public page could answer it, you may look it up with web_search. Pass mode "turbo" where the tool takes a mode: the fast search is the default for a question in a thread, and one or two searches are enough. Say which part of your answer is the saved record and which is a quick search, give the address of each page you rely on, and never state a search result as a finding. If neither holds the answer, say that.',
+    'When the rep asks for something the record does not hold and a public page could answer it, call public_search once. It is the only way you can look anything up on the web, and its answer says whether a search ran. Only when it answers with searched true may you say that you searched, checked or looked something up, and every public link you give must be a url from its results, copied as it reads there. When it answers with searched false, or when you did not call it, say nothing of a search and give no public link that is not in the saved record: a link or a fact from memory is not a lookup.',
+    'Say which part of your answer is the saved record and which is a quick search, and never state a search result as a finding. If neither holds the answer, say that.',
     'This message opens no research run, so the research and enrichment tools will refuse, and a search saves nothing to the account. If the rep asks for research or a refresh, tell them to press “Refresh” on the card.',
     `If the rep asks for an email, a LinkedIn note or drafts, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe, and give the drafts in your reply in this thread. Nothing is sent to anyone outside it: the rep reviews and sends.`,
     'Another company needs its own thread: the rep mentions you with that domain in the channel.',

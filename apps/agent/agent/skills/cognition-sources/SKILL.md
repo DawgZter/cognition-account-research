@@ -7,22 +7,9 @@ metadata:
 
 # Sources (accessed 2026-12-08)
 
-## 0. Research methods and non-URL sources
-- **Exa deep research** (`agent_run`, effort `ultra`), three runs completed 2026-12-08:
-  - (a) Cognition company, products and pricing (≈53 KB report)
-  - (b) competitive landscape (≈49 KB)
-  - (c) public customer-evidence census (≈117 KB, 256 searches)
-  - Raw reports are kept in the working folder `cognition-knowledge-work/exa_*.md`, not shipped.
-- **Direct crawl:**
-  - All ~97 cognition.ai/cognition.com blog posts
-  - 327 devin.ai sitemap pages (product pages, devin.ai/blog, /customers/*, /ja/customers/*)
-  - docs.devin.ai release notes (markdown); devin.ai/pricing, /bots, /bots/templates, /gaming-credits, /guarantee, /oncall, /outposts, /partners
-  - All fetched 2026-12-08 with curl + BeautifulSoup
-- **Ashby job-board API** `https://api.ashbyhq.com/posting-api/job-board/cognition`: 126 open roles, pulled 2026-12-08.
-- **Context.dev** `brand-retrieve-unified` for cognition.ai (2026-12-08). It returned a stale employee range (51–200) and the X handle; used only to flag staleness.
-- **X API** post lookups (2026-12-08): @cognition and @walden_yan posts cited inline. Post IDs were verified by direct lookup.
-- **Take-home PDF** and the repo `DawgZter/cognition-gtm-research` (README.md, docs/account-research.md, docs/competitive-landscape.md, apps/agent/agent/*), read through the GitHub connector 2026-12-08.
-- Eve framework docs (`eve` npm package v1.6.1, docs/instructions.mdx, skills.mdx, schedules.mdx) for drop-in conventions.
+## Source coverage
+
+The tables give the HTTP status at the access date above. The [Cognition jobs feed](https://api.ashbyhq.com/posting-api/job-board/cognition) listed 126 roles on that date. Executive posts are attributed to their authors. Secondary research and estimates are marked below.
 
 ## 1. Cognition company blog (cognition.ai → cognition.com)
 | URL | Used in | HTTP |
@@ -197,7 +184,7 @@ metadata:
 | https://www.answer.ai/posts/2025-01-08-devin.html | competitive-landscape | 200 |
 
 ## Unverified / estimate sources (do not quote as fact)
-- Tracxn headcount estimate (~640, 2026-12-04), via Exa run (a).
+- Tracxn headcount estimate (~640, 2026-12-04), reported in secondary research.
 - TechCrunch's sourced ~$250M Windsurf price (2025-07-14). Reported, not confirmed.
 - Sacra/third-party ARR estimates. Not used.
-- LinkedIn profile snapshots for some leadership titles (David Morse, Emily Cohen, Andrew Karpos), via Exa run (a). Profile evidence only.
+- LinkedIn profile snapshots for some leadership titles (David Morse, Emily Cohen, Andrew Karpos), reported in secondary research. Profile evidence only.

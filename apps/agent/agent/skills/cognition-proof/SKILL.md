@@ -2,11 +2,9 @@
 description: "Use when picking a Devin use case for an account or choosing a customer proof point or metric (by industry, region, scale) for a brief, email or LinkedIn message."
 metadata:
   snapshot: "2026-12-08"
-  source-file: "use-cases-and-proof.md"
 ---
-<!-- Snapshot 2026-12-08. Source of truth: cognition-knowledge/use-cases-and-proof.md. See sources.md for every URL. -->
 
-# Use cases → proof points (snapshot 8 Dec 2026)
+# Use cases → proof points
 
 How Eve uses this file:
 1. Find the account's **observable pain** (job posts, engineering blog, earnings call, incidents, migrations, CVEs, hiring freezes).
@@ -31,7 +29,7 @@ How Eve uses this file:
 | 11 | **Data analysis by non-engineers** | Data team backlog; BI request queues | DANA / Devin in Slack | Eight Sleep: support manager built a pipeline + dashboard in <1 hour; "8x more across the whole company". Ripple Treasury: 70 teammates outside engineering using Devin for technical Qs; untriaged bug backlog -75% (2026-09-17). |
 | 12 | **Regulated delivery (GxP, HIPAA, FedRAMP)** | Life sciences, healthcare, public sector | Devin Cloud / Desktop (FedRAMP High), BAA | Evinova (AstraZeneca group): 8x faster GxP documentation, 66% of clear-cut bugs fixed autonomously (2026-04-30). Tavrn: 6x output "inside HIPAA constraints". Gov: Army, Navy, Treasury, NASA-JPL users (2026-02-25). |
 | 13 | **Services/SI delivery margin** | IT services firms, consultancies, agencies | Devin for partners | Endava: 2,000+ employees provisioned (up from 200 seats late 2025), ~30% delivery productivity, 78% PR merge rate (2026-08-20). WPP Enterprise Solutions: 30–40% SDLC efficiency, won a 3-yr renewal; test-framework migration 80 → 8 days. AHEAD: 8–40x across 8 use cases; 3 APIs in a day vs 4 weeks (2026-06-22). Cognizant + Cognition at Odyssey Logistics: "37% net cost saving" (devin.ai/customers listing card, checked 2026-12-08). |
-| 14 | **Game / graphics / GPU development** (NEW) | Unity/Unreal/Godot studios; simulation; ML teams needing GPUs in CI | Devin Cloud GPU VMs (NVIDIA T4), Bots, Devin for Gaming program | Jenny Xu's Talofa studio: ~50 → 1,900 PRs/week with ~20 Bots (2026-11-17). Talofa has since been sold to Cognition (GamesBeat, 2026-12-02), so treat it as an insider example. Keeno and Hidden Door are cohort/early-access users without metrics. **No arm's-length game-studio metric found as of 2026-12-08.** |
+| 14 | **Game / graphics / GPU development** | Unity/Unreal/Godot studios; simulation; ML teams needing GPUs in CI | Devin Cloud GPU VMs (NVIDIA T4), Bots, Devin for Gaming program | Jenny Xu's Talofa studio: ~50 → 1,900 PRs/week with ~20 Bots (2026-11-17). Talofa has since been sold to Cognition (GamesBeat, 2026-12-02), so treat it as an insider example. Keeno and Hidden Door are cohort/early-access users without metrics. **No arm's-length game-studio metric found as of 2026-12-08.** |
 
 ## B. Customer story index (devin.ai/customers, read 2026-12-08)
 
@@ -100,12 +98,12 @@ Format: Customer (industry, region): headline metrics. Story date. URL slug unde
 - **Endava**: 2026-08-20. `endava`
 - **WPP Enterprise Solutions**: 2026-08-20. `wpp-enterprise-solutions`
 - **AHEAD**: 2026-06-22. `ahead`
-- **Infosys, Cognizant, LTM**: partnership posts (see company.md).
+- **Infosys, Cognizant, LTM**: partnership posts (see `cognition-company`).
 
-## B2. Additional public evidence (Exa customer census, 2026-12-08; not on devin.ai/customers; verify before quoting)
+## B2. Additional public evidence to verify before quoting
 - **Santander UK**: "rolling out Devin to more than 200 engineers this week" (Ildefonso Olmedo, LinkedIn, [2026-04-24](https://www.linkedin.com/feed/update/urn:li:activity:7453379823508402176)). Scope only, no efficiency figure.
 - **OCBC** (Singapore bank): "initial productivity gains of up to 30%"; SIT first-pass rate went from <50% to >80%; users grew from 200 to 2,000+ in 8 months (Cognition Singapore post [2026-04-30](https://cognition.com/blog/singapore); [Michael Chung, LinkedIn 2026-07-18](https://www.linkedin.com/posts/michael-hl-chung_ocbc-devin-cognition-activity-7484199082216030208-VWsN)).
-- **Itaú (extra detail):** >75% of technology teams use it; bank-wide throughput +20–30%; cycle time -10–15% (Cognition posts, Apr–Sep 2026, per the Exa census).
+- **Itaú (extra detail):** >75% of technology teams use it; bank-wide throughput +20–30%; cycle time -10–15% (Cognition posts, Apr–Sep 2026, cited in secondary research).
 - **Cognizant (own data):** Devin "cut time to release-ready code by more than 50 percent and accelerated greenfield development five to six times". **Odyssey Logistics**: throughput up ~⅓, 37% net cost saving ([Cognizant, 2026-09-23](https://news.cognizant.com/2026-09-23-Cognizant-and-Cognition-put-autonomous-AI-engineering-into-production-at-Odyssey-Logistics,-with-a-37-percent-net-cost-saving)).
 - **WPP → Halfords**: 110% of contracted scope in 9 weeks (3 weeks early); unit-test coverage 80% → 99%.
 - **Dell**: Codeium/Devin user; an internal poll found 78% wrote first code revisions faster ([Dell](https://www.dell.com/en-us/infohub/articles/making-the-case-for-software-development-with-ai)). Codeium-era.

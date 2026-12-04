@@ -1,52 +1,16 @@
-# Cognition account research agent
-Working notes from the December 7 design conversation
+# Account research
 
-## The experience Karim described
-
-A rep gives the Slack agent one company name or domain. For a name, the agent does enough discovery to present likely matches and usually asks for confirmation. For a supplied domain it checks the website and resolves the company identity. Once the account is confirmed, the research job starts. A targeted independent subsidiary gets its own research. Parent-company context can be shown without researching the parent.
-
-Once identity is confirmed, the rep can open the permanent, Cognition-branded account page immediately. The page fills in as evidence arrives. Post the first useful, verified finding in Slack as soon as it is available, even if ownership is still being researched. Update that same message as the agent learns more and keep the permanent page link in it. Contact details fill in on the account page without individual Slack updates. The wording and layout of the summary remain open for experiments.
-
-The page exposes successive levels of detail for each item. A person appears as soon as the agent establishes their identity and relevance. Their role, connection to the project, and supported reporting relationships can appear as those become known. The agent automatically looks up work email and phone for relevant people in the hierarchy, including decision makers. Each field appears when its own lookup resolves. Contact lookup for one person can run while the agent discovers another person or investigates engineering work. A pending or unsuccessful lookup leaves the person and their research visible. For companies, relevant engineering work, posts, repositories and sources can likewise appear as they are discovered.
-
-Each Slack thread retains its account context. Other threads on the same account reuse the same page. On return, the agent reads the existing research, verifies it, and refreshes the page. Attributed factual corrections are shared. Individual writing preferences stay with the rep. A weekly refresh of Cognition positioning, product changes, and customer examples is under consideration.
-
-An ordinary research request covers the full research job. Outreach starts when the rep asks for it. The agent should then be able to draft email and LinkedIn messages using the current research, and use feedback on those messages. A rep who explicitly requests the full outreach workflow should be able to start with just a company. Actual delivery permissions remain open.
-
-## The account in Slack
-
-What is built of the experience above, in `apps/agent` (`agent/channels/slack.ts` and `lib/slack-*.ts`).
-
-A rep mentions the app with one company domain. The app posts one card in the thread under that message, and the thread is that account's from then on. For a domain nobody has researched the card offers to research it. For a saved account it shows what the record holds to act on. Research on the card, or Refresh on a saved account, is the confirmation. The card is then rewritten in place as the record fills, and it links to the account page at `/accounts/<domain>` from the moment a record exists.
-
-The card is slim. It has a header with the company's name, the strongest finding with one link to its source, the one person to start with and what to raise with them, and the buttons: Open account, and Refresh once the run has closed. While a run is open a progress block lists the run's parts, and the first finding appears as soon as it is saved, before a contact is recorded. Until the record names someone, one line of the buying group stands where the contact will be. There are no grey lines of metadata: the company's facts, the rest of the buying group, the other findings, the tools, the counts and the run's times stay on the account page.
-
-| Rule | How it is held |
-| --- | --- |
-| Slack starts the run the page starts | Both call `startResearch` (`lib/research-start.ts`): the same readiness check, daily limit and admission under the account's lock, and the same request. Slack hands the request to the research channel, which sends it to the account's own session address under the run's id. A refresh from the page afterwards continues that session. |
-| One card, one message | A thread's record (`slack-threads/<channel>-<thread>` beside the accounts) holds the card's message. A message Slack delivers twice, a second mention and two mentions at once post one card. Every later state is an update to that message. |
-| The card is the record, and only what a rep acts on | `lib/slack-report.ts` draws it from the saved account and nothing else, in the record's own words: one finding, one contact, and the way to the page. A part the record does not hold is left out. A run that failed, was stopped or found nothing says so in the body. Contact details are never drawn. There is no sample content: a domain with no record shows that it has none, and the agent has no tool that returns a sample. |
-| Following costs nothing and starts nothing | A durable follower (`lib/slack-follow.ts`) reads the record every few seconds and updates the message only when what it would show has changed. It asks no provider and never touches the run. It ends when the run has closed, when a newer follower holds the card, when the card is gone, or after an hour. |
-| A failed update is tried again | A rate limit or a dropped connection is one failed look, and the next look sends the card. The review workspace accepts the progress block (checked on 9 December 2026). A workspace that refuses it gets the card with progress as text, which stays that way for the thread. |
-| A run that stops reporting is not shown as at work | A run still marked open that has saved nothing for twenty minutes is read as the account page reads it: the card says research stopped responding and offers the button again. By then a new request replaces the run (`startResearch` waits fifteen minutes), and the silent run is closed as failed in the history. |
-| Slack ships with the release | The Slack route is part of the production deployment that serves the pages and the research route, and the [Slack ingress](../apps/slack-ingress/README.md#the-target-is-production) forwards to the production domain. A run at work stays in the deployment that started it. The next run starts in a session of the new release, from Slack as from the page. |
-| A thread question is answered from the record | A later message in the thread goes to the account agent with the account named. It reads the record with `review_account` and can draft through `outreach`, and the drafts are its reply in the thread: nothing is sent to anyone outside it. It starts no research: that is the card's button. |
-| A message needs no mention | The app hears what people write without tagging it, in the channel and in any thread (`lib/slack-ambient.ts`). Each such message reaches the agent as a quiet turn, and the agent decides who it is for before it does anything. Clearly for the agent: it answers in the account's thread, and for a clear request naming a company's domain it posts that account's card under the message, as a mention would. Talk between people, and anything unclear, ends with `no_reply` and leaves nothing in the thread. A message that mentions a colleague or a group, and anything an app wrote, gets no turn at all, and a message that mentions the app is answered once. The card still only offers research: the rep's click starts it. |
-| A quick search fills what the record lacks | For a thread question the record cannot answer, the agent may search the web through AI Gateway, asking for Parallel's fast `turbo` mode with each call. Its answer says which part is the saved record and which is a search, with the address of each page. A search saves nothing. Research searches as before, and publishes only what it has read. |
-
-Naming the account and confirming it run no model, so the card appears at once and a server with no model can still research from Slack. A question in a thread needs a model.
-
-Not built yet: resolving a company name to a domain with a confirmation, Slack updates when contact fields resolve (by design they stay on the page), draft and feedback controls on the card, and showing what changed on a return visit.
+A rep enters a company domain in the web app or confirms it on a Slack card. Both start research in the account’s session and share its saved record. In the account’s Slack thread, a rep can ask follow-up questions or request drafts without mentioning the app. For a question the record cannot answer, the agent can run one Parallel Turbo search. Its receipt records whether a search ran. Links come from the returned results, and the reply leaves the saved account unchanged. The page shows findings, people and lookup outcomes as they arrive. A refresh can fill gaps in an existing record. See the [agent README](../apps/agent/README.md#slack) for the Slack flow and the [competitive landscape](competitive-landscape.md) for examples of interpreting an incumbent tool.
 
 ## Logos, profile photos and sources
 
-The account header uses Context.dev Logo Link with the confirmed account domain. The image URL is `https://logos.context.dev/?publicClientId={publicClientId}&domain={domain}&type=icon&theme=light`. Logo Link supplies a monogram when it has no logo. [Logo Link](https://docs.context.dev/brand/logo-link)
+With `NEXT_PUBLIC_LOGO_CLIENT_ID` set, the account header uses Context.dev Logo Link with the confirmed domain. Otherwise it shows an initial. The image URL is `https://logos.context.dev/?publicClientId={publicClientId}&domain={domain}&type=icon&theme=light`. Logo Link supplies a monogram when it has no logo. [Logo Link](https://docs.context.dev/brand/logo-link)
 
-People rows, org-chart nodes and person details reuse the photo for the matched person. The planned Deepline person-enrichment Play looks up the confirmed LinkedIn URL with Crustdata Person Enrich and reads `basic_profile.profile_picture_permalink` when present. The person appears immediately with initials until a photo is available. Photo, email and phone resolve independently. [Crustdata Person Enrich](https://docs.crustdata.com/person-docs/enrichment/reference)
+People rows, org-chart nodes and person details reuse the photo for the matched person. The Deepline person-enrichment Play looks up the confirmed LinkedIn URL with Crustdata Person Enrich and reads `basic_profile.profile_picture_permalink` when present. The person appears immediately with initials until a photo is available. Photo, email and phone resolve independently. [Crustdata Person Enrich](https://docs.crustdata.com/person-docs/enrichment/reference)
 
 For X posts, display the actual author's handle and X avatar. A matched Crustdata profile can supply `social_handles.twitter_identifier.slug`, as a candidate only: it is not the person's handle until a public page confirms it (see “Whose an X handle is” below). Use X user lookup with `user.fields=profile_image_url` for the account and avatar. Use xAI X Search to discover relevant posts, retaining the author and original post link. An unresolved handle or missing photo leaves the fallback visible. [X user lookup](https://docs.x.com/x-api/users/lookup/integrate) · [xAI X Search](https://docs.x.ai/developers/tools/x-search)
 
-Keep source links and dates with the relevant intent signal or post. Omit the standalone Sources panel and navigation tab. These provider calls describe the intended integration. The Paper examples use fictional identities and sample portraits.
+Each signal links to its evidence. The Halden Freight sample uses fictional identities and sample portraits.
 
 ## Reporting lines
 
@@ -59,8 +23,8 @@ A slow or failing answer is retried within the read. A refusal, a missing chart 
 To add a tree to one saved account without a research run, use `npm run org-tree` in `apps/agent`. With `--from` it takes the tree from a saved response of the request above and calls no provider. It changes the account's tree and nothing else, never creates an account, and writes only with `--write`.
 
 ```zsh
-npm run org-tree -- tldraw.com --from /path/to/saved-response.json
-npm run org-tree -- tldraw.com --from /path/to/saved-response.json --write
+npm run org-tree -- example.com --from /path/to/saved-response.json
+npm run org-tree -- example.com --from /path/to/saved-response.json --write
 ```
 
 The command writes to whichever account store its environment selects, as the apps do: the local files by default, or the hosted store when it is run with `ACCOUNT_STORE=blob` and that store's `BLOB_READ_WRITE_TOKEN`.
@@ -81,11 +45,11 @@ What a run does not ask for is not done. When the run closes, a contact field no
 
 A refresh starts a new run with fresh allowances and the same rule. The agent reads where the account stands first, sees what an earlier run left (fields that missed or were never tried, a tree not read, rows waiting, a photo pass that stopped on an error) and chooses what to take up. A run that stopped part-way is replaced by the next refresh, and nothing it left unfinished resumes by itself. A photo pass that is already at work is joined by a second launch, never doubled.
 
-There is no HTTP route for the photo pass. `POST /eve/v1/research/photos` was removed: it was described as a resume, but it started a new pass for any saved account with rows waiting, with the server's whole budget and no run to count it on, and nothing in the web app called it. A pass that paused is taken up by the next run in which the agent calls `enrich_roster_photos`, within that run's allowance. Outside research, the only way to look up photos is the operator's own command, `npm run photos` in `apps/agent`, which runs what its flags say and nothing more.
-
 ## Signals, agentic tools and the recommended outreach
 
 The account agent starts two specialists in the same step, so they work at the same time: `buying_group` finds people, and `signals` researches what public sources show about the company’s engineering work and which agentic tools its teams use. Each call to a specialist is an Eve task, which is what makes the two run together. The account agent waits for both, reads the record back, and writes the recommended outreach itself. A third specialist, `outreach`, is no part of this and is described further down.
+
+On the account pages, Intent and Posts are one tab, Signals. Addresses under `/intent` and `/posts` redirect to it.
 
 The signals specialist chooses how to search. For a small company it searches directly. When two or three lanes are independent (repositories, engineering writing, what people said in public) it hands each to a `scout`, a nested agent, in one step. Scouts started in one step run at once, each as its own task, and return the sources they read. A scout has no tool that writes to the page. The specialist puts what they bring back beside its own results, interprets it, and publishes.
 
@@ -119,7 +83,7 @@ The overview’s Recommended outreach is the account agent’s own reading of bo
 
 ### How long a finding stays worth raising
 
-Nothing stays timely for a fixed time. The first version let every recent source carry a reason to write now for 92 days. Karim’s note on it: “i guess its actually case by case for the signal but i imagine for quite a few things theres like a 3 month cutoff but yea even then certain things at 3 months are too stale and its like max 30 days or something”. So the length is a judgement made for each finding, by the agent that read its sources, and code holds only the edges of it (`apps/agent/lib/signals.ts`).
+A hiring announcement and a multi-quarter migration can both be relevant, but they age at different rates. The signals specialist estimates how long each finding is useful from its sources. The timing rules in `apps/agent/lib/signals.ts` bound that estimate.
 
 | Question | Whose judgement | What code holds |
 | --- | --- | --- |
@@ -219,8 +183,6 @@ The mechanical gate alone is not enough. Prose turned “With regard to the Atla
 
 The change check compares the proof, since every figure about Cognition reaches the copy through it. A retired claim the copy makes in its own words, with no proof quoted, is not caught in code: the brief and the specialist’s instructions carry that.
 
-On the account pages, Intent and Posts are one tab, Signals. Addresses under `/intent` and `/posts` redirect to it.
-
 ## Personas plan the search and prove nothing
 
 The buying-group specialist plans its role searches from Cognition's ICP and persona guide. There is one copy of the guide, `apps/agent/agent/skills/cognition-icp-personas/SKILL.md`. The account agent loads it as a skill, and the specialist, which cannot load its parent's skills, mounts the same file as a skill of its own (`agent/subagents/buying_group/skills/cognition-icp-personas.ts` imports its text at build time). Edit the guide once and both agents read the change.
@@ -239,8 +201,6 @@ The buying-group specialist has two ways to find people. `find_people` is the ro
 
 The semantic search is Exa's people search, run as Deepline's atomic `exa_search` tool on the organisation's connected Exa key (`lib/semantic-people.ts`): `category: "people"`, `type: "neural"`, the sentence with the company's name and domain in it, and highlights. It is a tool and not a play, so no play file is added and no saved play has to be deployed, and it is run without `--max-credits`, which the CLI accepts for plays only. One call returns at most ten profiles, and a run sends at most `RESEARCH_MAX_SEMANTIC_SEARCHES` calls (four unless set).
 
-Crustdata's semantic person search was the first choice and is not used. Deepline rejects the `search` and `mode` fields of `crustdata_v3_person_search` before the request reaches Crustdata (`VALIDATION_ERROR`, "Unexpected field"), and no Crustdata key is held outside Deepline. If Deepline starts accepting those fields, the search could be held to the account's domain by an exact filter, which Exa cannot do.
-
 Because Exa cannot be held to a domain, a profile's employer is a name on the profile. That is never taken as employment:
 
 | A returned profile is | When | What the specialist can do |
@@ -258,7 +218,7 @@ A fit to the search is retrieval evidence and nothing more. The search sets no b
 
 ## The research model
 
-The account agent and the buying-group specialist run the same model with the same settings (`lib/agent-model.ts`, from the choice in `lib/model.ts`). On a deployed server that is GPT-6.2 Sol through AI Gateway (`openai/gpt-6.2-sol`), at medium reasoning, on OpenAI's Ultrafast service tier.
+The account agent and its specialists, including the signals scout, use the shared model configuration (`lib/agent-model.ts`, from the choice in `lib/model.ts`). With the default AI Gateway configuration, the agent requests GPT-6.2 Sol (`openai/gpt-6.2-sol`), at medium reasoning, on OpenAI's Ultrafast service tier.
 
 | Setting | How it is sent | Why this way |
 | --- | --- | --- |
@@ -271,52 +231,3 @@ The tier is asked for by its exact name. Nothing substitutes priority, the SDK's
 `RESEARCH_MODEL` names another choice: `scripted` for the fixed pass with no model, `openai:gpt-6.2-sol` for the same model and settings on `OPENAI_API_KEY` without Gateway, or any other Gateway id or `anthropic[:id]`, `openai[:id]`, `chatgpt[:id]`, which run as named on the provider's defaults with no reasoning or tier set. With no `RESEARCH_MODEL`, a server that has `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` uses that key before Gateway, and a machine with no credential runs the scripted pass. Eve reads the agent's model when it builds, so a changed setting takes effect on the next deployment.
 
 `GET /eve/v1/research` reports the choice as `model`, `reasoning` and `serviceTier`, and each run record keeps the label it was admitted with, for example `openai/gpt-6.2-sol via AI Gateway, medium reasoning, ultrafast tier`. These are what the server asks for. The tier a call was actually served on is in the provider's response.
-
-## Engineering tools and competitive context
-
-Research the team's engineering workflow alongside its firmographics. Record the tool, team or repository, local or hosted execution, who initiates work, who reviews it, adoption scope, dated evidence and any unresolved questions. A tool mentioned by an employee, a bounded pilot and a production default have different implications. Preserve the original product name on dated evidence.
-
-The compact account view should answer which tools a team uses, whether it is evaluating them, and what a named user or buyer has said about the experience. Record an assessment with its speaker, date and scope. A merge rate is an outcome; it does not tell us whether the buyer likes the tool or wants to switch. Unknown use and a confirmed decision to decline a product are separate states.
-
-A post can substantiate several facts while keeping a single evidence record. For example, a platform lead's dated account of a Droid pilot can update the tool's usage and feedback fields. If the lead also says the team will select a vendor next month, that decision is an intent signal. The summary can surface the upcoming decision and link to the underlying records. The rep can open the original post in context from either record. A post that only mentions routine tool use stays available as evidence without creating a new intent event.
-
-The name and layout of the tools section are under design review. The broader vendor landscape belongs in product knowledge. A replacement opportunity requires overlap on the same workflow, and actual displacement requires evidence that work or budget moved. An incumbent's customer logo alone establishes neither. [Research and buyer questions](competitive-landscape.md)
-
-## Agent and Play responsibilities
-
-Eve owns the conversation and chooses what to investigate next based on what it learned. The number and order of research steps are open. A primitive is a capability the agent can call, such as identifying a company, enriching a person, or collecting sourced account developments. A Deepline Play can run the provider sequence, fallback logic, validation and result handling inside that capability. Exa discovery and Context.dev source reading remain available for questions outside a Play’s coverage.
-
-The same principle applies to a higher-level research Play. A useful result would be observations attached to sources, dates, the entity they concern, and unanswered questions. Eve can use those results to choose a lead, test contradictory evidence, or end the investigation. The exact tool menu, data store, and policies for refreshing each type of evidence remain open.
-
-## Verified Deepline contracts
-
-| Need | Available capability | What the caller should preserve |
-| --- | --- | --- |
-| Resolve a name | The Crustdata company-identification tool can return multiple candidates. The company-to-domain Play returns a proposed domain, its source and a needs-verification flag. | Candidate name, domain, LinkedIn and disambiguating details before confirming identity. |
-| Enrich a resolved company | The company-to-info Play accepts a domain or name and returns company facts. Name-only lookup returns the closest match. | Query by the confirmed domain and keep unknown fields visible. |
-| Enrich a selected person | Person-to-email and person-to-phone are separate prebuilt Plays. The email Play can use a LinkedIn profile or name plus domain. | Email and phone status independently, source, validation result and misses. A phone line can be active without verifying ownership. |
-| Collect research leads | Company-to-news returns dated events and source articles. The catalogue also exposes company job postings and owned GitHub repositories. | A link to the original and what it actually supports. An owned repository or job post alone establishes little about current buying intent. |
-| Run a bounded research pass | Deepline publishes an account-research Play authoring recipe. It calls for sources, retrieval and observation dates, facts, hypotheses and unresolved cases. | An evidence bundle the agent can inspect and extend. The recipe itself requires authoring. |
-
-A scalar child Play can be invoked by a compatible parent. A child that owns a dataset, CSV, event wait or explicit timeout needs its own top-level run. Eve can start a run, persist its public ID, show progress, and wait or poll durably. The current Deepline HTTP reference uses `run.id` and `run.status`; result datasets have paginated reads. This integration was researched, not executed in this design session. [Deepline Play guide](https://deepline.com/docs/sdk-v2/plays) · [Current API reference](https://deepline.com/docs/api-reference) · [Eve workflow tools](https://github.com/vercel/eve/blob/main/docs/tools/workflows.mdx)
-
-Provider result reuse is configurable. For example, the inspected LinkedIn-to-email contract defaults to seven days and person-to-email to thirty days. A page refresh can recheck a decisive live fact while reusing appropriate contact or company data. Each fact should retain when it was observed and last checked so re-rendering the page does not give old evidence a new date. [Deepline Play guide](https://deepline.com/docs/sdk-v2/plays) · [Enrichment waterfalls](https://deepline.com/docs/features/waterfall-enrichment) · [Account-research recipe](https://deepline.com/docs/recipes/research-workflow)
-
-## Acceptance targets from the assignment
-
-Show company research, buying centers and relevant people, concrete evidence of a present Devin use case, personalized email and LinkedIn, and learning from feedback. Each task should run independently and as part of a requested full workflow. A reproducible local repo or ZIP, examples of each output, a two- to three-paragraph implementation write-up and a five- to ten-minute Loom are the submission deliverables.
-
-## Fable’s design review and the next decisions
-
-Fable 5.2 reviewed the project at high reasoning and took a second pass after seeing the current Deepline contracts. Its strongest suggestions were to save the confirmed account identity across threads, verify whether important evidence is still actionable, and show what changed on a return visit. It supported keeping a general research Play bounded and keeping messaging as a follow-up, with a separate explicitly requested end-to-end example. These are design suggestions. Source publication, provider observation, and verification dates may differ or be unavailable; the UI should only show dates we actually have.
-
-## Decisions still to make
-
-| Topic | Open decision |
-| --- | --- |
-| Research quality and stopping | What evidence connects current work to a specific Devin capability? What would invalidate that angle? When should the agent finish, including on a thin account or after reaching a time or spend limit? |
-| People and relationships | How should the agent prioritize project owners, practitioners, champions, technical evaluators and likely budget holders? How should the page present uncertain reporting lines and, where available, existing Cognition relationships? |
-| Account page and refresh | What belongs on the first screen? Which fields need sources, dates and change history? Who can open the page and see contact details? How should two threads refreshing one account handle conflicting findings? |
-| Messaging, delivery and feedback | What should a drafting request produce, who authorizes sending on each channel, and how does a rep see that earlier feedback influenced a new draft? When can a preference or correction apply across accounts? |
-| Cognition product knowledge | Which official sources and product use cases count? When a positioning update changes a claim, how are earlier recommendations or drafts revisited? |
-| Take-home evaluation | Which examples demonstrate a useful angle, an honest dead end and a correction? What can a reviewer reproduce locally, and how do we assess whether the agent found something a rep would miss in twenty minutes? |

@@ -2,11 +2,9 @@
 description: "Use when describing or recommending any Devin product: Devin Cloud, Desktop (ex-Windsurf), CLI, Bots, Review, Security, Red Teaming, Oncall, Apps, GPU/game dev, models, pricing plans, compliance and deployment options."
 metadata:
   snapshot: "2026-12-08"
-  source-file: "products.md"
 ---
-<!-- Snapshot 2026-12-08. Source of truth: cognition-knowledge/products.md. See sources.md for every URL. -->
 
-# Cognition product map (snapshot 8 Dec 2026)
+# Cognition product map
 
 Mental model: **one platform, "Devin", with several surfaces and add-on agents**. Cognition sells Devin as an autonomous engineer ("agent lab", model-agnostic) and now as persistent **Bots** that own outcomes. When you write outreach, pick ONE product entry point that matches the account evidence. Do not list every product.
 
@@ -23,7 +21,7 @@ Naming rules:
 | **Devin Cloud** (the core product) | Autonomous agent. Each session runs in its own cloud VM with shell, editor and browser. It takes tasks from Slack, Teams, Linear, Jira, the web app, the API or the CLI, and opens PRs. | Linux VMs, plus Windows VMs (2026-05-21), macOS VMs (2026-09-15) and NVIDIA T4 GPU VMs (2026-12-02). Android emulator added 2026-05-13. Computer use/desktop testing came with Devin 2.2 (2026-02-24). | [devin.ai](https://devin.ai); [Windows](https://cognition.ai/blog/devin-is-getting-a-windows-pc); [Mac](https://devin.ai/blog/devin-gets-a-mac); [GPU](https://devin.ai/blog/devin-gets-a-gpu); [Android](https://cognition.ai/blog/android-emulator); [Devin 2.2](https://cognition.ai/blog/introducing-devin-2-2) |
 | **Devin Desktop** (ex-Windsurf IDE) | Local agentic IDE: Tab completions, the local agent "Devin Local" (ex-Cascade), and an Agent Command Center to launch and track Cloud Devins. ACP support lets you run Codex, Claude Agent and OpenCode inside it. | Renamed 2026-06-02. Windsurf 2.0 (2026-04-15) brought Devin into the IDE. Fusion in Desktop/CLI shipped 2026-09-11. | [Windsurf is now Devin Desktop](https://devin.ai/blog/windsurf-is-now-devin-desktop); [Introducing Devin Desktop](https://cognition.ai/blog/introducing-devin-desktop); [Windsurf 2.0](https://devin.ai/blog/windsurf-2-0); [local-fusion](https://cognition.ai/blog/local-fusion) |
 | **Devin CLI** | Terminal agent, local, with a handoff to Cloud. | Introduced with Mercedes-Benz on 2026-04-27 ([Mercedes post](https://cognition.ai/blog/mercedes-benz-cognition)). Devin Cloud became reachable from the terminal 2026-09-21. | [devin-for-terminal](https://cognition.ai/blog/devin-for-terminal); [Cloud in terminal](https://devin.ai/blog/devin-cloud-in-your-terminal) |
-| **Devin Bots** (NEW, 2026-11-17) | "Engineering teammates that own your goals and lead teams of Devins." A Bot is a **persistent agent with its own memory and tools**. It leads multiple Devins in parallel, decides what to pursue next, and brings humans only the decisions in a **"Needs you" inbox**. You can reach it by Slack, text, call or group chat. | Templates (checked 2026-12-08) include Software Factory, Android Engineer, Chief of Staff, Latency Optimizer, Product Engineer and QA Engineer. Cognition calls Bots its "fastest-growing product yet" (2026-12-03). "Org Charts for Devin Bots" followed 2026-11-25 (X). Plans: Max, Teams and Enterprise only; **not on Pro**. | [Launch post](https://devin.ai/blog/introducing-devin-bots); [devin.ai/bots](https://devin.ai/bots); [templates](https://devin.ai/bots/templates); [$78B post](https://cognition.ai/blog/cognition-at-78b) |
+| **Devin Bots** (2026-11-17) | "Engineering teammates that own your goals and lead teams of Devins." A Bot is a **persistent agent with its own memory and tools**. It leads multiple Devins in parallel, decides what to pursue next, and brings humans only the decisions in a **"Needs you" inbox**. You can reach it by Slack, text, call or group chat. | Templates (checked 2026-12-08) include Software Factory, Android Engineer, Chief of Staff, Latency Optimizer, Product Engineer and QA Engineer. Cognition calls Bots its "fastest-growing product yet" (2026-12-03). "Org Charts for Devin Bots" followed 2026-11-25 (X). Plans: Max, Teams and Enterprise only; **not on Pro**. | [Launch post](https://devin.ai/blog/introducing-devin-bots); [devin.ai/bots](https://devin.ai/bots); [templates](https://devin.ai/bots/templates); [$78B post](https://cognition.ai/blog/cognition-at-78b) |
 | **Devin Review** | AI code review on GitHub, GitLab, Bitbucket and Azure DevOps PRs. Includes custom reviewers, Autofix of review comments, and security review. | Launched 2026-01-21. Autofix 2026-02-10. Security in Review 2026-06-18. **Review 2.0 (2026-11-05)**: review cost cut 82% since August; a typical review is "$0.25–$0.75"; ~80% of PRs cost <$1; average cost per bug fixed ≈ $2.25. Free for open source. | [Devin Review](https://cognition.ai/blog/devin-review); [Autofix](https://cognition.ai/blog/closing-the-agent-loop-devin-autofixes-review-comments); [Security in Review](https://devin.ai/blog/security-in-devin-review); [Review 2.0](https://devin.ai/blog/devin-review-2) |
 | **Devin Security** (family) | Scans, Security Swarm, remediation, Threats, Security Bot, Red Teaming. See section 3. | About 20% of all Devin sessions involve security work, and security scans are up 5x in two months (2026-12-03). | [$78B post](https://cognition.ai/blog/cognition-at-78b) |
 | **Devin Oncall** (2026-10-15) | Production-reliability agents with two responder types: **Alert Responders** and **Support + Bug Responders**. Grew out of Auto-Triage (2026-05-18) and the TierZero team (joined 2026-07-20). | Cognition claims 100% end-to-end success on SREGym, "saturated the benchmark". Responders skip ~60% of investigations by reusing previous work, which saves "more than half the cost". Customer stories: Modal investigates 80% of incidents before an engineer opens the thread; AngelList root-causes 70% of incidents; Reducto reports ~0 pages. | [Oncall](https://devin.ai/blog/introducing-devin-oncall); [devin.ai/oncall](https://devin.ai/oncall); [Auto-Triage](https://cognition.ai/blog/auto-triage); [TierZero](https://cognition.ai/blog/welcoming-tierzero) |
@@ -46,9 +44,9 @@ Platform features that matter in enterprise deals:
 
 Sources: [memory-and-dreaming](https://devin.ai/blog/memory-and-dreaming), [manage](https://cognition.ai/blog/devin-can-now-manage-devins), [schedule](https://cognition.ai/blog/devin-can-now-schedule-devins), [PR stacks](https://devin.ai/blog/introducing-pr-stacks), [efficiency](https://devin.ai/blog/efficiency-based-cost-controls), [budgets](https://devin.ai/blog/hierarchical-budgets), [40%](https://devin.ai/blog/more-efficient-devin).
 
-## 2. New in the last ~60 days. Highest outreach relevance; most prospects have NOT heard of these yet
+## 2. Product launches and use cases
 
-### Devin Bots (2026-11-17), the headline launch
+### Devin Bots (2026-11-17)
 - **Positioning:** "from tasks to outcomes". You give a Bot a goal ("keep Android at parity with iOS", "manage releases", "optimize server inference", "maintain your OSS repo"). It investigates, files tickets, runs Devins in parallel, merges PRs that pass CI and Devin Review, and posts daily reports.
 - **Internal proof (Cognition's own):**
   - **Android Bot** built Devin's Android app in 44 days: 1,134 PRs merged, 344,651 lines of Kotlin, 2,841 screenshot tests and 1,217 tickets closed. The human sent 183 messages, "about one for every six pull requests", and sent none on 22 of the days.
@@ -63,7 +61,7 @@ Sources: [memory-and-dreaming](https://devin.ai/blog/memory-and-dreaming), [mana
 - **Who it fits:** orgs with a standing backlog of "keep X healthy" outcomes, such as platform parity, latency and perf budgets, flaky tests, dependency and CVE hygiene, release management, or support-ticket bugs. It also fits orgs already running Devin that want fewer humans in the loop.
 - **Signals to look for in an account:** an engineering leader talking publicly about "agents owning outcomes", or about OKRs on latency, reliability or parity. Teams with a large ratio of mobile or web platforms to engineers. Heavy Slack or Teams culture.
 
-### Devin Red Teaming (GA 2026-12-07), the newest launch
+### Devin Red Teaming (GA 2026-12-07)
 - "An orchestration of agents that test your live systems like an attacker would." It is powered by frontier cyber models (Claude Mythos, SWE-2.1 Cyber).
 - It tests from three positions: unauthenticated, with accounts at different privilege levels, and **from inside the network** via a foothold (an IoT device, a new laptop, a bare-metal server).
 - Findings tie back to the codebase and come with **ready-to-merge fixes**.
@@ -108,7 +106,7 @@ Sources: [memory-and-dreaming](https://devin.ai/blog/memory-and-dreaming), [mana
 
 Sources: [Security Swarm](https://cognition.ai/blog/introducing-devin-security-swarm); [remediation](https://cognition.ai/blog/devin-security-vulnerability-remediation-program); [code scans](https://devin.ai/blog/introducing-code-scans); [Security 2.0](https://devin.ai/blog/devin-security-2); [Threats](https://devin.ai/blog/nginx2root-java4shell-threats); [SWE-2.1](https://cognition.ai/blog/swe-2-1); [crypto](https://devin.ai/blog/preparing-for-the-cryptographic-future); [Security Bot X post](https://x.com/cognition/status/2128964649962156146); [Red Teaming](https://devin.ai/blog/red-teaming). Partner channel: LTM BlueVerse RightLogic managed remediation for banks ([2026-07-28](https://cognition.ai/blog/ltm-cognition-partnership)).
 
-### Other recent launches worth knowing
+### Other launches
 - Devin Teams plan revamp, 2026-11-12. [post](https://devin.ai/blog/devin-teams-plan)
 - Devin Apps, 2026-11-13.
 - SWE-2 Flash, 2026-11-04. SWE-2.1, 2026-11-24, "free for a period" on paid plans.

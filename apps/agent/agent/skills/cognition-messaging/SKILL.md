@@ -2,11 +2,9 @@
 description: "Use when drafting or reviewing outreach (email, LinkedIn) about Devin: Cognition's positioning language, value pillars, timely hooks, templates and banned claims."
 metadata:
   snapshot: "2026-12-08"
-  source-file: "messaging.md"
 ---
-<!-- Snapshot 2026-12-08. Source of truth: cognition-knowledge/messaging.md. See sources.md for every URL. -->
 
-# Messaging guide (snapshot 8 Dec 2026)
+# Messaging guide
 
 ## 1. Cognition's own words (safe to echo; quote exactly)
 - devin.ai hero (checked 2026-12-08): **"Meet Devin, your team's autonomous software engineer. Devin runs in the cloud or on your machine, tests in its own browser, and won't stop until the PR is ready to merge."**
@@ -28,16 +26,16 @@ metadata:
 | **Outcome ownership (Bots)** | A persistent teammate owns a metric or goal and runs Devins to hit it | Bilt ~1,600 PRs/week; Android Bot 1,134 PRs in 44 days | Parity gaps, perf/latency goals, small teams |
 | **Economics** | Value guaranteed; spend governed | Guarantee up to $10M; Citi 30% vendor spend; hierarchical budgets | CFO, procurement, vendor consolidation |
 
-## 3. Message construction rules (from the take-home and Cognition's sales JDs)
+## 3. Message construction rules (based on Cognition’s sales roles)
 1. **Lead with the account's evidence, not Cognition's news.** The first line references something specific and verifiable about THEM, with a source and date (job post, eng blog, earnings quote, incident, migration announcement).
 2. **One use case, one proof point, one ask.** Pick the closest peer customer (same industry, region or scale). No feature lists.
-3. **Evidence must be relevant and current.** If there is no real evidence that the account could use Devin today, say so to the user and don't force it. The take-home explicitly penalises forced or irrelevant evidence.
-4. **Persona-fit:** CIO/CTO hear outcomes and economics. VP Eng/Platform hear throughput and workflow. CISO hears find/validate/fix. SRE hears MTTR and pages. See icp-and-personas.md.
+3. **Evidence must be relevant and current.** If there is no real evidence that the account could use Devin today, say so to the user and don't force it.
+4. **Persona-fit:** CIO/CTO hear outcomes and economics. VP Eng/Platform hear throughput and workflow. CISO hears find/validate/fix. SRE hears MTTR and pages. See `cognition-icp-personas`.
 5. **Length:**
    - Email: ≤120 words, a subject ≤6 words, and a plain-text feel.
    - LinkedIn connection note: ≤300 characters.
    - LinkedIn InMail/DM: ≤80 words.
-6. **CTA:** low-friction and specific. For example: "worth a 20-min look at how Itaú scoped this?" Or point to a free door-opener that is live right now:
+6. **CTA:** low-friction and specific. For example: "worth a 20-min look at how Itaú scoped this?" Other options, subject to a check that the offer is still available:
    - The free Red Teaming test (through Jan 2027)
    - The $100M+ security scan credits
    - Startup credits (up to $65K)
@@ -90,7 +88,7 @@ Open to running it against {scoped asset}?
 ```
 Subject: {goal}, owned by an agent
 {Name}, {evidence: e.g. "your Android app trails iOS by N releases per the store changelog"}.
-Cognition's new Devin Bots own a goal like "keep Android at parity with iOS". Their own Android Bot merged 1,134 PRs in 44 days with ~1 human message per 6 PRs.
+Cognition's Devin Bots own a goal like "keep Android at parity with iOS". Their own Android Bot merged 1,134 PRs in 44 days with ~1 human message per 6 PRs.
 Worth seeing what a Bot would pick up first in {repo/area}?
 ```
 
