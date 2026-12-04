@@ -204,6 +204,13 @@ test('the scripted pass fills the account from the providers and draws no report
   assert.ok(people.every((p) => p.publishedAt && p.buyingRole.basis === 'title' && p.evidence.role.length && p.evidence.company.length));
   // Found by two searches, stored once.
   assert.equal(account.people['ada-lovelace'].foundBy.length, 2);
+  // With no model, a person's Context is the title the lookup returned and the search question they
+  // matched, for the rep to ask. It names no provider and adds no responsibility of its own.
+  for (const p of people) assert.equal(p.relevance, `${p.title} at Example Systems. Worth asking: ${p.foundBy[0]}`);
+  assert.ok(people.every((p) => p.title && /\?$/.test(p.relevance) && !/Returned for|Deepline|ZoomInfo/.test(p.relevance)));
+  const { scriptedContext } = await import('../lib/roles.ts');
+  assert.equal(scriptedContext({ title: 'VP of Engineering', question: 'Who could sponsor a change in engineering tooling?' }, 'Acme'), 'VP of Engineering at Acme. Worth asking: Who could sponsor a change in engineering tooling?');
+  assert.equal(scriptedContext({ title: 'VP of Engineering' }), 'VP of Engineering.');
   // Email and phone settle independently, and a miss stays visible as a miss.
   assert.deepEqual([account.people['barbara-liskov'].email.status, account.people['barbara-liskov'].phone.status], ['missing', 'found']);
   assert.equal(account.people['barbara-liskov'].email.detail, 'no email found');

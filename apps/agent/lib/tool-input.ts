@@ -17,7 +17,7 @@ export const domainInput = z
 export const roleInput = z.object({
   label: z.enum(roleLabels),
   basis: z.enum(['title', 'evidence']).describe('“title” when only the job title supports the role. “evidence” when a source shows it.'),
-  rationale: z.string().min(10).describe('Why this role fits. For “evidence”, name the source and what it says.'),
+  rationale: z.string().min(10).describe('Why this role fits, in plain words the rep reads. For “evidence”, name the source and what it says. For “title”, say that only the title supports it.'),
 });
 
 // The fields of a published person's contact card. A lookup is made for a field only when it is named, so

@@ -32,7 +32,9 @@ Below the line is the account agent's \`cognition-icp-personas\` skill, word for
 - **Not evidence of a reporting line.** "Direct reports" and "under the CTO" tell you which titles to search for next. They do not say who reports to whom here. Never record, state or imply a manager from them. Reporting lines come from The Org's tree and nowhere else.
 - **Not a fact about the account.** Segments, fit signals and named customers describe Cognition's market. A segment the account seems to fit, or a signal that would suit it, is something to check against what your lookups return. It is not something to write down as found. If the account is itself named as a customer, that is Cognition's claim, not a finding of this pass.
 
-**What you use.** Section 2 to read the account's size against Cognition's segments. Section 3 only where your message or a lookup shows a signal, and its caution signals to report back when one applies. Section 4 for the search itself: "Typical titles" are search terms, "What they care about" is a hypothesis about why a role matters that a rationale may state as a hypothesis, and the direct-report heuristics are adjacent titles to try.
+**What you use.** Section 2 to read the account's size against Cognition's segments. Section 3 only where your message or a lookup shows a signal, and its caution signals to report back when one applies. Section 4 for the search itself: "Typical titles" are search terms, "What they care about" is where a question for the rep to ask that person comes from, and the direct-report heuristics are adjacent titles to try.
+
+**What stays in your plan.** The guide itself. The rep never reads it, so nothing you write to the account page names a persona, a segment or a row of the map, or says what the guide suggests. The page says what a lookup returned about a person's job and what the rep should ask them.
 
 **What you leave to the account agent.** The "Devin hook" and "Proof to cite" columns, the messaging cheatsheet in section 5, and every product name, price and customer metric. They are for outreach. None of them goes on the account page.
 

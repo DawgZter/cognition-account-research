@@ -22,6 +22,16 @@ export const baselineSearches = [
   },
 ];
 
+// The Context line the scripted pass gives a person it publishes. No model wrote it, so it holds only
+// what the lookups returned: the title, the company, and the search question the person matched, put to
+// the rep as the thing to ask. It states no responsibility the title does not. The first sentence stands
+// by itself, because some views show only that.
+export function scriptedContext(person: { title: string; question?: string }, company?: string) {
+  const job = [person.title.trim(), company?.trim()].filter(Boolean).join(' at ');
+  const ask = person.question?.trim();
+  return [job && job + '.', ask && 'Worth asking: ' + ask].filter(Boolean).join(' ');
+}
+
 const executive = /\b(chief|cto|cio|cpo|ceo|coo|founder|president)\b/i;
 const vice = /\b(s?vp|evp|vice president)\b/i;
 const head = /\b(head|director)\b/i;

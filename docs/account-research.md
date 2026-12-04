@@ -64,7 +64,11 @@ The buying-group specialist plans its role searches from Cognition's ICP and per
 
 On a first pass the specialist loads the guide and its own method skill, `cognition-buying-center`, before its first role search. The method fits the guide to the account: it reads the size and shape of the engineering team from the company facts and the org chart, decides which rows of the buying-center map this company plausibly has as separate jobs, refines a search that missed, and ranks the people found. A small team gets a small group, with one person plausibly holding several roles. It is not given an enterprise buying group.
 
-A persona is a hypothesis about the account. It is never evidence of authority, of a reporting line or of a fact about the company. A title that matches a persona still gets a title-based role, reporting lines still come only from The Org, and a recommendation that rests on a persona says so.
+A persona is a hypothesis about the account. It is never evidence of authority, of a reporting line or of a fact about the company. A title that matches a persona still gets a title-based role, and reporting lines still come only from The Org.
+
+Personas stay internal. The specialist says which persona led it to someone in its reply to the account agent, and nowhere a rep reads. A person's Context line on the People list is two short plain sentences, about 15 to 25 words: what the person does, from their title and any source about them, then why a rep would reach out, worded as one question to ask because it is not yet verified. The first-contact rationale adds the one unknown that matters most. This is guidance in the specialist's instructions, its method skill and the tool descriptions. Nothing validates the text, because a source fact can legitimately contain the word (a company called Persona, for one).
+
+The scripted pass, which has no model, writes the same shape from what its lookups returned: the title, the company, and the search question the person matched (`scriptedContext` in `lib/roles.ts`). It states no responsibility the title does not.
 
 ## The research model
 

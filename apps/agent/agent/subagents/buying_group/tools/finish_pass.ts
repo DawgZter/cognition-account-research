@@ -11,7 +11,12 @@ export default defineTool({
     recommendation: z
       .object({
         person: z.string().describe('Key of a published person.'),
-        rationale: z.string().min(20).describe('The specific reason to approach this person first, and what is still missing.'),
+        rationale: z
+          .string()
+          .min(20)
+          .describe(
+            'Why the rep should approach this person first, in two or three short plain sentences the rep reads: what is verified about their job, the one question to ask them first, and the one thing still not known that matters most. Nothing about how you planned the search, and no contact-field status.',
+          ),
       })
       .optional()
       .describe('Leave out when no one is a credible first contact.'),

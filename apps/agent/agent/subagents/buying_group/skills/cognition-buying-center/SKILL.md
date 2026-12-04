@@ -1,5 +1,5 @@
 ---
-description: "Use on a first pass before your first role search, together with cognition-icp-personas: how to turn the persona guide and what is known about this account into a search plan, how to weigh a small team against a large one, how to refine a search that missed, and how to word a recommendation that rests on a persona."
+description: "Use on a first pass before your first role search, together with cognition-icp-personas: how to turn the persona guide and what is known about this account into a search plan, how to weigh a small team against a large one, how to refine a search that missed, and how to word what the rep reads so the persona stays in your plan."
 metadata:
   method-for: "cognition-icp-personas"
 ---
@@ -37,7 +37,7 @@ From these, settle two things in your own words before you plan:
 Go down the buying-center map row by row and sort each row into one of three piles for this account.
 
 - **Search for it.** The row answers one of your three questions (who could sponsor or approve, who evaluates, who owns the work), or the message’s angle or a lookup points at it, and a company of this shape plausibly has someone in the role.
-- **Fold it into someone else.** At this size the role is most likely held by a person you are already looking for. Do not run a search for it. If that person is found, say in their relevance that they plausibly cover it as well, as a hypothesis.
+- **Fold it into someone else.** At this size the role is most likely held by a person you are already looking for. Do not run a search for it. If that person is found, give the rep the question in their relevance (“Ask whether he also decides which tools the team trials.”) and say in coverage that they plausibly hold the role as well.
 - **Leave it out.** Nothing points at it. Say so in coverage only if a rep would expect to see it.
 
 **Do not put an enterprise buying group on a small team.** The map is long because the guide is written mostly about very large companies. A small company rarely has a separate office for each of those roles, and searching for jobs it does not have spends lookups to return namesakes and advisers. Where the roster shows a small engineering team, the plan is usually two or three people: the technical founder or CTO, who is plausibly sponsor, evaluator and approver at once, an engineering lead if one exists, and one or two senior engineers who would use the tool. One person holding several roles is the true picture there. Publish them once and say what they plausibly cover. Do not pad the group to look like the map.
@@ -85,7 +85,14 @@ Rank the people you published by what is known about them, in this order:
 
 A persona can break a tie between two people. It cannot outrank evidence, and it cannot make a first contact out of someone no lookup placed at the company.
 
-In the rationale, keep the two kinds of statement apart. What a lookup returned is stated plainly: “Director of Developer Tooling, confirmed as current by the role search.” What the persona suggests is marked as that: “By title, plausibly the person who would evaluate a tool like this. No source shows it.” You may say what such a role usually cares about, from the guide’s “What they care about” column, as a hypothesis for the rep to test. Then say what is missing.
+The persona decided where you looked. It is not something the rep reads. A relevance line, a role rationale, a recommendation, a coverage note and a gap are all shown on the account page, and none of them names a persona, the guide, a segment or a row of the map. Say which persona led you to someone in your reply to the account agent.
+
+On the page, keep two kinds of statement apart, in plain words:
+
+- **What a lookup returned about the person’s job** is stated as fact: “Leads the developer tooling team at Acme.” Add what a source says they have done when you have one.
+- **What you expect from the title and no source shows** is given to the rep as one specific question to ask: “Ask how the team decides which outside tools to trial.” The guide’s “What they care about” column is where such a question comes from. Write the question, not where it came from.
+
+A relevance line is those two sentences, in that order, and nothing else: about 15 to 25 words, with no career history. A recommendation’s rationale adds the one thing still not known that matters most: “No source shows who approves a purchase.” It does not list every unknown or report contact-field status. A role rationale read from a title says so in a few words: “Title only. No source shows him evaluating a tool.”
 
 Do not write a Devin pitch, a product name, a price or a customer metric into a rationale, a relevance line, a coverage note or a gap. Those belong to the account agent’s outreach.
 

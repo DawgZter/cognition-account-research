@@ -13,7 +13,7 @@ import { deployed, playRef, ProviderError, runPlay } from './deepline.ts';
 import { enrichPhoto, orgPhotoCounts, orgPhotoPassAlive, orgPhotoWork, portraitAllowance, reconcileRowPortraits, saveListedPhotos, startOrgPhotoPass } from './photos.ts';
 import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
-import { baselineSearches, contactOrder, needsEvidence, roleFromTitle } from './roles.ts';
+import { baselineSearches, contactOrder, needsEvidence, roleFromTitle, scriptedContext } from './roles.ts';
 import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run } from './store.ts';
 import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgRetry, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { orgChart } from './zoominfo.ts';
@@ -1274,8 +1274,10 @@ export async function runScriptedPass(domain: string, signal?: AbortSignal, step
     .map((person) => ({ person, role: roleFromTitle(person.title) }))
     .filter(({ role }) => role.label !== 'Contact')
     .slice(0, 12);
+  // Context for the rep, from what the lookups returned and nothing more: the title, and the question
+  // the person was found by. The role evidence stays on the profile, where it is shown as evidence.
   for (const { person, role } of candidates)
-    await publishPerson(domain, { key: person.key, role, relevance: `Returned for “${person.foundBy[0]}”` + (person.evidence.role[0] ? ' · ' + person.evidence.role[0] : '') });
+    await publishPerson(domain, { key: person.key, role, relevance: scriptedContext({ title: person.title, question: person.foundBy[0] }, account.identity.name) });
   account = (await readAccount(domain))!;
   const ranked = published(account).sort((a, b) => contactOrder.indexOf(a.buyingRole!.label) - contactOrder.indexOf(b.buyingRole!.label));
   const first = ranked.find((person) => !person.needsReview) ?? ranked[0];

@@ -124,7 +124,7 @@ test('the persona details have one source: nothing the specialist reads besides 
   assert.match(read(join(agentDir, 'instructions', 'cognition.md')), /`cognition-icp-personas`, the same file, mounted for it unchanged/);
 });
 
-test('on a first pass the specialist plans from the guide, fits it to the account’s size, and marks what rests on a persona', () => {
+test('on a first pass the specialist plans from the guide, fits it to the account’s size, and keeps the persona out of what the rep reads', () => {
   const instructions = read(join(specialist, 'instructions.md'));
   // Always on: when to load the guide, and the three things a persona is never evidence of.
   for (const name of ['`cognition-icp-personas`', '`cognition-buying-center`']) assert.ok(instructions.includes(name), name);
@@ -135,7 +135,11 @@ test('on a first pass the specialist plans from the guide, fits it to the accoun
   // Fitted to the account, not applied as a checklist.
   assert.match(instructions, /Weigh the account’s size and the shape of its engineering team/);
   assert.match(instructions, /Do not put an enterprise buying group on a small team/);
-  assert.match(instructions, /state what a lookup returned as fact, and what the persona suggests as a hypothesis/);
+  // The guide plans the search and stays there. The page gets verified job facts and what to ask.
+  assert.match(instructions, /The guide is for your planning and stays out of what the rep reads/);
+  assert.match(instructions, /state what a lookup returned about the person’s job as fact, and put what you only expect from their title as something for the rep to ask or discuss/);
+  assert.match(instructions, /about 15 to 25 words in all.*The first says what the person does here.*The second says why a rep would reach out, worded as one specific question/);
+  assert.doesNotMatch(instructions, /rests on a persona|persona suggests/);
   // The rules a persona could be mistaken for overriding are still there, unchanged.
   assert.match(instructions, /A job title supports “Possible sponsor”, “Possible evaluator” or “Practitioner”/);
   assert.match(instructions, /You cannot record who reports to whom/);
@@ -145,11 +149,30 @@ test('on a first pass the specialist plans from the guide, fits it to the accoun
   assert.match(method, /^---\r?\ndescription: ".{20,}"\r?\n/);
   for (const part of [/A persona is a hypothesis about this account\. It is never evidence\./, /## 1\. Read the account before the guide/, /Do not put an enterprise buying group on a small team/, /When the size is unclear, plan for the smaller shape first/, /## 4\. Refine a search that missed/, /## 5\. Choose and word the recommendation/, /A persona can break a tie between two people\. It cannot outrank evidence/])
     assert.match(method, part);
+  assert.match(method, /The persona decided where you looked\. It is not something the rep reads\./);
+  assert.doesNotMatch(method, /persona suggests/);
+  assert.match(SPECIALIST_NOTE, /\*\*What stays in your plan\.\*\* The guide itself\./);
 
-  // The account agent sends the facts the plan needs and leaves the personas to the specialist.
+  // The account agent sends the facts the plan needs and leaves the personas to the specialist. Its
+  // answer goes to the rep, so it keeps them out of that too.
   const root = read(join(agentDir, 'instructions.md'));
   assert.match(root, /headcount, industry, what the company does/);
   assert.match(root, /do not paste the guide or pick the personas for it/);
-  assert.match(root, /Where the reason rests on a persona and not on a source about that person, say so/);
+  assert.match(root, /Do not mention a persona, a segment or the guide in your answer/);
+  assert.doesNotMatch(root, /rests on a persona/);
   assert.ok(existsSync(guidePath));
+});
+
+test('the tools that write a person’s Context and the first-contact reason say what the rep should read', async () => {
+  // The two fields a rep reads beside a person say what to write: the job as fact, then one question.
+  const tool = (name) => read(join(specialist, 'tools', name));
+  assert.match(tool('publish_person.ts'), /about 15 to 25 words in all\. First what they do here.*stated as fact\. Then why a rep would reach out, worded as one specific question to ask them/);
+  assert.match(tool('finish_pass.ts'), /what is verified about their job, the one question to ask them first, and the one thing still not known that matters most/);
+  assert.doesNotMatch(tool('publish_person.ts') + tool('finish_pass.ts'), /why this person matters for Devin|persona/i);
+
+  // This is guidance and nothing validates the wording: a fact from a source can hold the word, as it
+  // does for someone who works at, or came from, a company called Persona.
+  const { roleInput } = await import('../lib/tool-input.ts');
+  const sourced = { label: 'Evaluator', basis: 'evidence', rationale: 'Persona’s engineering blog (3 Nov 2026) names her as running the evaluation of code review tools.' };
+  assert.deepEqual(roleInput.parse(sourced), sourced);
 });
