@@ -483,7 +483,8 @@ export function fromLive(account: LiveAccount): Dataset {
   if (id.linkedinUrl) facts.push(['LinkedIn', id.linkedinUrl.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''), id.linkedinUrl]);
   const snapshot = day(run.finishedAt ?? account.updatedAt);
   const state = liveState(account);
-  const notCollected = (what: string) => `${what} are not collected for accounts researched from a domain yet.`;
+  // The same few words for each section nothing collects. The block's or tab's own heading names the section.
+  const notCollected = 'Not collected yet.';
   const unavailable = hosted() ? HOSTED_NOTE : account.bundled ? BUNDLED_NOTE : undefined;
 
   // ---------------------------------------------------------------- Enrichment
@@ -531,7 +532,7 @@ export function fromLive(account: LiveAccount): Dataset {
       reportingNote: 'Not known',
       emptyPeople: active ? 'Finding people.' : 'No people found.',
       // Each of these keeps its tab and its block on the overview, and says this there in place of rows.
-      unsupported: { intent: notCollected('Intent signals'), tools: notCollected('Agentic tools'), posts: notCollected('Posts') },
+      unsupported: { intent: notCollected, tools: notCollected, posts: notCollected },
       runLog,
       live: {
         domain: account.domain,

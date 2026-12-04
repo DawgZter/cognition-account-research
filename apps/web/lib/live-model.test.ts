@@ -221,8 +221,9 @@ test('a section nothing collects is empty and says so, and nothing is borrowed f
   assert.deepEqual([m.posts, m.categories, m.intentKeys(), m.overviewPosts(), m.confirmedTools(), m.unverifiedTools(), m.postAuthors()], [[], [], [], [], [], [], []]);
   assert.deepEqual(m.toolResults(''), { cards: [], loose: [], vendorMatches: [] });
   assert.equal(m.topKey(), undefined);
-  // The tab says why in the account's own words, and a section that is collected has no such note.
-  for (const name of ['intent', 'tools', 'posts']) assert.match(m.unsupported(name)!, /not collected for accounts researched from a domain yet/);
+  // Each says so in the same few words, under a heading that already names the section. A section that
+  // is collected has no such note.
+  for (const name of ['intent', 'tools', 'posts']) assert.equal(m.unsupported(name), 'Not collected yet.');
   for (const name of ['people', 'org', 'activity', '']) assert.equal(m.unsupported(name), undefined);
   // The filter that reads posts is not offered where there are none to read.
   assert.deepEqual(Object.keys(m.filters.people), ['buying', 'gaps', 'missing']);
