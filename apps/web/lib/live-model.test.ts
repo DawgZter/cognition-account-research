@@ -340,39 +340,39 @@ test('a contract or freelance position is shown as an engagement, not staff, on 
   assert.deepEqual(groupsOf(createModel(fromLive(titled))).Staff, ['Mae Jemison']);
 });
 
-test('the overview opens on a short summary and leaves out what is not collected', () => {
-  // What the company does is the provider's text. The header carries the short form, so nothing is said twice.
-  const brief = listed.account.brief;
-  assert.equal(brief.headline, 'Northwind builds warehouse robots that pick and pack orders for online grocers.');
-  assert.equal(listed.account.description, 'Warehouse robots for online grocers.');
-  // A few lines a rep acts on: who first, who is in the group, how the contact lookups ended, what is open.
-  assert.deepEqual(brief.rows.map((row: any) => row.label), ['First contact', 'Buying group', 'Contacts', 'Open questions']);
-  // The first contact is a person with their title, and who suggested them. The reasoning is not printed here.
-  assert.deepEqual(brief.rows[0], { label: 'First contact', person: 'annie', parts: [{ text: 'Head of Developer Productivity' }], note: 'Suggested by the agent' });
-  // Roles are the labels the research recorded, counted. One with a cited source carries the dark pill the people list gives it.
-  assert.deepEqual(brief.rows[1].parts, [{ text: 'No role recorded', quiet: '1' }, { text: 'Champion', pill: 'dark', quiet: '1' }]);
-  assert.deepEqual([brief.rows[1].note, brief.rows[1].href, brief.rows[1].more], ['Roles with a cited source', base + '/people', 'All people']);
-  // Work emails and phones are counted apart, each with what is outstanding for it.
-  assert.deepEqual(brief.rows[2].parts, [{ text: 'Work email 1 of 2', quiet: '1 not found' }, { text: 'Phone 1 of 2', quiet: '1 not looked up' }]);
-  assert.deepEqual([brief.rows[2].href, brief.rows[2].more], [base + '/people?filter=gaps', 'Who is missing one']);
-  assert.equal(listed.people.annie.phone, 'Not looked up');
-  // Open questions are counted, and Activity lists them.
-  assert.deepEqual(brief.rows[3], { label: 'Open questions', parts: [{ text: '1' }], note: 'Recorded by the latest run', href: base + '/activity', more: 'Run notes' });
-  // Where the description came from, and the lookups that did not find a value, sit on Activity, field by field.
-  assert.deepEqual(listed.account.enrichment, [['Work emails not found by the provider', '1'], ['Phones not looked up', '1'], ['Company description', 'PredictLeads company record · 7 Dec 2026']]);
-  // Without a description the summary has no headline, and the header's facts are not repeated in its place.
-  assert.equal(m.account.brief.headline, undefined);
-  assert.equal(m.account.description, 'Robotics · Leeds, UK');
-  assert.ok(!JSON.stringify(m.account.brief).includes('Leeds'));
-  // An account with nothing to summarise has no summary at all.
-  assert.equal(createModel(fromLive({ ...structuredClone(record), people: {}, recommendation: undefined, coverage: [], gaps: [] })).account.brief, undefined);
-  // Every section keeps its tab. The overview says once what is not collected, and the sample says nothing of the kind.
-  assert.deepEqual(listed.tabs, tabs);
-  assert.match(listed.account.notCollected, /Intent signals, agentic tools and posts are not collected/);
+test('the overview is the sample’s for every account, with no summary of its own', () => {
+  // No account carries a summary block or a note for the foot of its overview. The overview draws the
+  // same blocks for all of them: Intent and Agentic tools beside Posts, then the buying group and the org chart.
+  assert.deepEqual([listed.account.brief, listed.account.notCollected, m.account.brief, m.account.notCollected], [undefined, undefined, undefined, undefined]);
   assert.deepEqual([sample.account.brief, sample.account.notCollected, sample.tabs.length], [undefined, undefined, 7]);
+  const overview = readFileSync(resolve(import.meta.dirname, '..', 'app', '[account]', '(account)', 'page.tsx'), 'utf8');
+  assert.deepEqual(
+    [...overview.matchAll(/<(?:Panel\s+title="([^"]+)"|(OrgPanel)\b)/g)].map((match) => match[1] ?? match[2]),
+    ['Intent', 'Agentic tools', 'Posts and tweets', 'Buying group', 'OrgPanel'],
+  );
+  assert.doesNotMatch(overview, /AccountBrief|notCollected/);
+  // A section nothing is collected for keeps its tab and its block. Each says so in one line, and has nothing to list.
+  assert.deepEqual(listed.tabs, tabs);
+  for (const name of ['intent', 'tools', 'posts']) assert.ok(listed.unsupported(name)!.length <= 80 && !listed.unsupported(name)!.includes('\n'), name);
+  assert.deepEqual([listed.intentKeys(), listed.confirmedTools(), listed.overviewPosts()], [[], [], []]);
+  // The header carries the provider's short statement of what the company does, or its industry and place.
+  assert.equal(listed.account.description, 'Warehouse robots for online grocers.');
+  assert.equal(m.account.description, 'Robotics · Leeds, UK');
+  // How the contact lookups ended sits on Activity, work emails and phones counted apart, with where the
+  // company's description came from.
+  assert.equal(listed.people.annie.phone, 'Not looked up');
+  assert.deepEqual(listed.account.enrichment, [
+    ['Work emails found', '1 of 2'],
+    ['Work emails not found by the provider', '1'],
+    ['Phones found', '1 of 2'],
+    ['Phones not looked up', '1'],
+    ['Company description', 'PredictLeads company record · 7 Dec 2026'],
+  ]);
+  // An account with nobody published has no lookups to count.
+  assert.deepEqual(createModel(fromLive({ ...structuredClone(record), people: {}, recommendation: undefined, coverage: [], gaps: [] })).account.enrichment, []);
 });
 
-test('the summary of a saved account is short facts, and what the research wrote at length stays with its record', () => {
+test('what the research wrote about a saved account stays with the record it belongs to', () => {
   // A saved record as an agent run leaves it: a paragraph on why someone was suggested, several open
   // questions with reasons, five people in four roles, and phones no run looked up.
   const rationale =
@@ -386,34 +386,32 @@ test('the summary of a saved account is short facts, and what the research wrote
   saved.recommendation = { person: 'mae', rationale, basis: 'agent', at: '2026-12-07T10:04:30.000Z' };
   saved.gaps = ['Who sets the tooling budget?', 'Who does Mae report to?', 'Is the CEO involved in tooling purchases?'].map((question) => ({ at: '2026-12-07T10:04:40.000Z', question, reason: 'Two sources disagree, and no lookup settles it.' }));
   const shown = createModel(fromLive(saved));
-  const brief = shown.account.brief;
-  // The first contact is a person: name and role come from their record, the line adds the title and who suggested them.
-  assert.deepEqual(brief.rows[0], { label: 'First contact', person: 'mae', parts: [{ text: 'VP of Engineering' }], note: 'Suggested by the agent' });
-  assert.deepEqual([shown.people.mae.name, shown.people.mae.role, shown.people.mae.roleTone], ['Mae Jemison', 'Champion', 'dark']);
-  // Roles are published labels with counts, and the line says how many rest on a source and how many on a title.
-  assert.deepEqual(brief.rows[1].parts, [{ text: 'Champion', pill: 'dark', quiet: '1' }, { text: 'Possible evaluator', pill: '', quiet: '2' }, { text: 'Contact', pill: '', quiet: '1' }, { text: 'No role recorded', quiet: '1' }]);
-  assert.equal(brief.rows[1].note, '1 with a cited source, 3 read from job titles');
-  // Emails and phones are separate counts. A lookup a finished run left pending was never made, and is said to be that.
-  assert.deepEqual(brief.rows[2].parts, [{ text: 'Work email 4 of 5', quiet: '1 not found' }, { text: 'Phone 1 of 5', quiet: '4 not looked up' }]);
-  assert.deepEqual(brief.rows[3].parts, [{ text: '3' }]);
-  // Nothing the research wrote as prose is printed in the summary: not the rationale, not a role's reasoning,
-  // not a question or its reason. Every fact on it is a few words with no sentence inside.
-  const printed = JSON.stringify(brief);
-  for (const prose of [rationale, 'disagree', 'Reporting lines', 'CEO', 'Why the research gave this role', ...saved.gaps.map((gap: any) => gap.question)]) assert.ok(!printed.includes(prose), prose);
-  for (const row of brief.rows) for (const text of [...row.parts.flatMap((part: any) => [part.text, part.quiet]), row.note].filter(Boolean)) assert.ok(text.length <= 48 && !/[.!?] /.test(text), text);
-  // It is all still there, whole, where it belongs: with the person, and in the run's notes on Activity.
+  // The suggested first contact leads the buying group, and their own record says who suggested them and why.
+  assert.equal(shown.buyingGroup[0], 'mae');
   const why = shown.people.mae.rows.find((row: any) => row.label === 'First contact');
   assert.deepEqual([why.value, why.note], ['Suggested by the agent', rationale]);
   assert.ok(!shown.people.p1.rows.some((row: any) => row.label === 'First contact'));
+  // Roles are the labels the research recorded, on each person. One with a cited source carries the dark pill.
+  assert.deepEqual([shown.people.mae.name, shown.people.mae.role, shown.people.mae.roleTone], ['Mae Jemison', 'Champion', 'dark']);
+  assert.deepEqual(['p1', 'p2', 'p3', 'annie'].map((key) => [shown.people[key].role, shown.people[key].roleTone]), [['Possible evaluator', ''], ['Possible evaluator', ''], ['Contact', ''], ['', '']]);
+  // The run's notes on Activity hold the reasoning and every open question, whole.
   assert.deepEqual([shown.account.runLog.notes.first.rationale, shown.account.runLog.notes.by], [rationale, 'Written by the agent']);
   assert.deepEqual(shown.account.runLog.notes.gaps.map((gap: any) => gap.question), saved.gaps.map((gap: any) => gap.question));
+  // Emails and phones are separate counts on Activity. A lookup a finished run left pending was never made, and is said to be that.
+  assert.deepEqual(shown.account.enrichment, [
+    ['Work emails found', '4 of 5'],
+    ['Work emails not found by the provider', '1'],
+    ['Phones found', '1 of 5'],
+    ['Phones not looked up', '4'],
+  ]);
   // The scripted pass is named as what suggested the person when it did.
   saved.recommendation.basis = 'scripted';
-  assert.equal(createModel(fromLive(saved)).account.brief.rows[0].note, 'Suggested by the scripted pass');
-  // With every field found there is nothing outstanding to say, and no gap list to lead to.
+  const scripted = createModel(fromLive(saved));
+  assert.equal(scripted.people.mae.rows.find((row: any) => row.label === 'First contact').value, 'Suggested by the scripted pass');
+  assert.equal(scripted.account.runLog.notes.by, 'Written by the scripted pass');
+  // With every field found there is nothing outstanding to list.
   for (const entry of Object.values(saved.people) as any[]) Object.assign(entry, { email: field('found', 'a@northwind.example'), phone: field('found', '+44 20 7946 0000') });
-  const full = createModel(fromLive(saved)).account.brief.rows[2];
-  assert.deepEqual([full.parts, full.href], [[{ text: 'Work email 5 of 5', quiet: undefined }, { text: 'Phone 5 of 5', quiet: undefined }], undefined]);
+  assert.deepEqual(createModel(fromLive(saved)).account.enrichment, [['Work emails found', '5 of 5'], ['Phones found', '5 of 5']]);
 });
 
 // ---------------------------------------------------------------- Routes

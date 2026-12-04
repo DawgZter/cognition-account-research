@@ -1,10 +1,10 @@
 // Rows for each kind of record, and the inspector that opens them.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type Brief, type DraftOrigin, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
+import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, RowTools, SheetResizer, type OrgNode } from './client.tsx';
-import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, Who, srcHref, type Keep } from './parts.tsx';
+import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, srcHref, type Keep } from './parts.tsx';
 
 // `sheet` is set on the overview, where a record's address is a query on the overview instead of its own tab.
 type Ctx = { keep?: Keep; sheet?: boolean };
@@ -239,53 +239,6 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
         </Panel>
       )}
     </>
-  );
-}
-
-// ---------------------------------------------------------------- Account summary
-// What an account knows about itself, at the top of its overview: what the company does, when a lookup
-// returned it, then a few labelled lines such as who to approach first and how the contact lookups stand.
-// It is the same summary block a person's page opens on. A long description is set as text to read, a
-// short one as a headline.
-//
-// A line is a handful of short facts and never prose. A person is shown as a person: portrait, name and
-// role, opening their record, where anything written about them at length is kept. A label such as a
-// buying role is the pill it is everywhere else, with its count beside it. The last thing on a line is
-// the way to the page that holds the detail.
-export function AccountBrief() {
-  const { account, sheetHref } = model();
-  const brief: Brief | undefined = account.brief;
-  if (!brief) return null;
-  return (
-    <Panel title="Summary" kind="summary" className="brief">
-      {brief.headline && <p className={'brief-headline' + (brief.headline.length > 90 ? ' person-lead' : '')}>{brief.headline}</p>}
-      {brief.rows.length > 0 && (
-        <div className="brief-rows">
-          {brief.rows.map((row) => (
-            <div className="brief-row" key={row.label}>
-              <span className="brief-label">{row.label}</span>
-              <span className="brief-parts">
-                {/* A person named here opens in the inspector, as their row below does. */}
-                {row.person && (
-                  <span className="brief-part">
-                    <Who k={row.person} href={sheetHref({ person: row.person })} />
-                    <Role k={row.person} />
-                  </span>
-                )}
-                {row.parts.map((part) => (
-                  <span className="brief-part" key={part.text + '|' + (part.pill ?? '')}>
-                    {part.pill != null ? <Pill tone={part.pill}>{part.text}</Pill> : <span>{part.text}</span>}
-                    {part.quiet && <span className="quiet">{part.quiet}</span>}
-                  </span>
-                ))}
-                {row.note && <span className="brief-part quiet">{row.note}</span>}
-              </span>
-              {row.href && <More href={row.href}>{row.more}</More>}
-            </div>
-          ))}
-        </div>
-      )}
-    </Panel>
   );
 }
 

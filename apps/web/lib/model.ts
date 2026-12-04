@@ -126,14 +126,6 @@ export type TierChart = {
   preview: (TierBand & { more?: { count: number; group: string } })[];
   previewMeta?: string;
 };
-// What an account knows about itself beyond its header facts, shown at the top of its overview: what the
-// company does, when a lookup returned it, then a few labelled lines. It repeats nothing the header already
-// says. A line is a few short facts, never a paragraph: each part is a value, shown as a pill when it is a
-// label such as a buying role, with a count or a state beside it. A line can name a person, say in a few
-// words where its facts come from (`note`), and lead to the page that holds the detail (`href`, `more`).
-// Anything written at length, such as why a person was suggested, stays with the record it belongs to.
-export type BriefPart = { text: string; pill?: string; quiet?: string };
-export type Brief = { headline?: string; rows: { label: string; person?: string; parts: BriefPart[]; note?: string; href?: string; more?: string }[] };
 const allScopes: [string, string][] = [
   ['signals', 'Signals'],
   ['people', 'People'],
@@ -164,9 +156,9 @@ export function createModel(data: Dataset) {
   const runKeys = (open?: string) => [...(open === 'replay' && replayRun ? ['replay'] : []), ...Object.keys(runs)];
   // An account researched from a domain: what its header, refresh and poller need. The sample has none.
   const live: { domain: string; active: boolean; run: { busy: boolean; failed?: boolean; label: string }; unavailable?: string; version: string; reading: boolean; stateHref: string } | undefined = account.live;
-  // A section no research collects for this account, in the words its tab says so with. The tab stays, so
-  // every section is where a reader expects it, and says that in a line. The overview leaves such a
-  // section's block out and says once what is not collected.
+  // A section no research collects for this account, in the words its tab says so with. The tab and the
+  // overview's block for it both stay, so every section is where a reader expects it, and each says that
+  // in a line.
   const unsupported = (name: string): string | undefined => account.unsupported?.[name];
 
   // ---------------------------------------------------------------- Addresses

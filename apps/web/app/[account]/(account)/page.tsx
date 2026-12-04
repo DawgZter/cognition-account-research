@@ -1,6 +1,6 @@
 import { notFound } from 'next/navigation';
 import { More, Panel } from '../../../components/parts.tsx';
-import { AccountBrief, NoPosts, NoSignals, NoTools, OrgPanel, OverviewSheet, PeopleRows, PostRow, SignalRow, ToolLine } from '../../../components/records.tsx';
+import { NoPosts, NoSignals, NoTools, OrgPanel, OverviewSheet, PeopleRows, PostRow, SignalRow, ToolLine } from '../../../components/records.tsx';
 import { ContactProgress, readSearch, type Search } from '../../../components/shell.tsx';
 import { has, one, sheetStack, type SheetState } from '../../../lib/model.ts';
 import { accountFor, model, type AccountParams } from '../../../lib/scope.ts';
@@ -39,57 +39,49 @@ export default async function Overview({ params, searchParams }: { params: Accou
   const feed = overviewPosts();
   const signalList = intentKeys(),
     tools = confirmedTools();
-  // A section nothing is collected for has no block here. An account says once, at the foot of its
-  // overview, what is not collected, so what it does hold is the first thing on the page.
-  const shows = (name: string) => !unsupported(name);
+  // Every account's overview has the same blocks in the same order. A section nothing is collected for keeps
+  // its block and says so there in a line. It shows no count, because nothing was counted: a zero would read
+  // as a search that found none.
+  const counted = (name: string, n: number) => (unsupported(name) ? undefined : n);
   return (
     <>
-      <AccountBrief />
-      {(shows('intent') || shows('tools') || shows('posts')) && (
-        <div className="overview-grid">
-          <div className="stack">
-            {shows('intent') && (
-              <Panel title="Intent" kind="intent" n={signalList.length} action={signalList.length ? <More href={to('intent')}>All signals</More> : null}>
-                {signalList.length ? (
-                  <ul className="rows">
-                    {signalList.slice(0, PREVIEW).map((k) => (
-                      <SignalRow k={k} brief sheet selected={mark('signal')} key={k} />
-                    ))}
-                  </ul>
-                ) : (
-                  <NoSignals />
-                )}
-              </Panel>
+      <div className="overview-grid">
+        <div className="stack">
+          <Panel title="Intent" kind="intent" n={counted('intent', signalList.length)} action={signalList.length ? <More href={to('intent')}>All signals</More> : null}>
+            {signalList.length ? (
+              <ul className="rows">
+                {signalList.slice(0, PREVIEW).map((k) => (
+                  <SignalRow k={k} brief sheet selected={mark('signal')} key={k} />
+                ))}
+              </ul>
+            ) : (
+              <NoSignals />
             )}
-            {shows('tools') && (
-              <Panel title="Agentic tools" kind="tools" n={tools.length} action={<More href={to('tools')}>All tools</More>}>
-                {tools.length ? (
-                  <ul className="rows">
-                    {tools.slice(0, PREVIEW).map(([k]) => (
-                      <ToolLine k={k} key={k} />
-                    ))}
-                  </ul>
-                ) : (
-                  <NoTools />
-                )}
-              </Panel>
+          </Panel>
+          <Panel title="Agentic tools" kind="tools" n={counted('tools', tools.length)} action={<More href={to('tools')}>All tools</More>}>
+            {tools.length ? (
+              <ul className="rows">
+                {tools.slice(0, PREVIEW).map(([k]) => (
+                  <ToolLine k={k} key={k} />
+                ))}
+              </ul>
+            ) : (
+              <NoTools />
             )}
-          </div>
-          {shows('posts') && (
-            <Panel title="Posts and tweets" kind="posts" n={feed.length} action={<More href={to('posts')}>All posts</More>}>
-              {feed.length ? (
-                <ul className="rows">
-                  {feed.slice(0, PREVIEW).map((k) => (
-                    <PostRow k={k} compact sheet selected={mark('post')} key={k} />
-                  ))}
-                </ul>
-              ) : (
-                <NoPosts />
-              )}
-            </Panel>
-          )}
+          </Panel>
         </div>
-      )}
+        <Panel title="Posts and tweets" kind="posts" n={counted('posts', feed.length)} action={<More href={to('posts')}>All posts</More>}>
+          {feed.length ? (
+            <ul className="rows">
+              {feed.slice(0, PREVIEW).map((k) => (
+                <PostRow k={k} compact sheet selected={mark('post')} key={k} />
+              ))}
+            </ul>
+          ) : (
+            <NoPosts />
+          )}
+        </Panel>
+      </div>
       <Panel
         title="Buying group"
         kind="people"
@@ -105,7 +97,6 @@ export default async function Overview({ params, searchParams }: { params: Accou
         {buyingGroup.length ? <PeopleRows keys={buyingGroup.slice(0, GROUP_PREVIEW)} sheet selected={mark('person')} /> : <p className="blank">{account.emptyPeople ?? 'No people recorded.'}</p>}
       </Panel>
       <OrgPanel openHref={to('org')} sheet selected={mark('person')} />
-      {account.notCollected && <p className="toolbar-note">{account.notCollected}</p>}
       <OverviewSheet state={state} />
     </>
   );

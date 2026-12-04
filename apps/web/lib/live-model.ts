@@ -37,12 +37,11 @@ import {
   titleGroups,
   words,
   type Field,
-  type FieldOutcome,
   type LiveAccount,
   type LivePerson,
   type OrgRow,
 } from './live.ts';
-import type { Brief, BriefPart, Dataset, TierBand, TierCard, TierChart, TierGroup } from './model.ts';
+import type { Dataset, TierBand, TierCard, TierChart, TierGroup } from './model.ts';
 
 // The Logo Link service needs a public client id. Without one the account shows its monogram.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
@@ -402,58 +401,18 @@ export function fromLive(account: LiveAccount): Dataset {
   const notCollected = (what: string) => `${what} are not collected for accounts researched from a domain yet.`;
   const unavailable = hosted() ? HOSTED_NOTE : account.bundled ? BUNDLED_NOTE : undefined;
 
-  // ---------------------------------------------------------------- Summary
-  // What the company does, in the provider's own words, when a lookup returned them. The header already
-  // carries the company's facts, so an account with no description opens on the lines below and nothing
-  // is written in a description's place.
+  // ---------------------------------------------------------------- Enrichment
+  // The overview is the same for every account and carries no summary of its own. What a researched
+  // account knows beyond its rows is kept with the record it belongs to: the suggested first contact and
+  // the reasoning on that person, roles on the people list, open questions in the run's notes on Activity.
   //
-  // The lines under it are facts a rep reads at a glance, each a few words. What the research wrote at
-  // length (why a person was suggested, each open question and its reason) is not repeated here: the
-  // person's own record and the Activity tab hold it, and each line leads there.
+  // This is the Activity tab's enrichment list: how the buying group's lookups ended, field by field. Work
+  // emails and phones are counted apart, since they are different lookups with different outcomes. Where
+  // the company's description came from sits here too, with the run that read it.
   const contacts = contactOutcomes(account);
-  // What is still outstanding for a field, in the order a rep would act on it.
-  const outstanding = (field: FieldOutcome) =>
-    [field.pending && `${field.pending} being looked up`, field.notLookedUp && `${field.notLookedUp} not looked up`, field.missing && `${field.missing} not found`, field.failed && `${field.failed} failed`].filter(Boolean).join(' · ') || undefined;
-  const open = (field: FieldOutcome) => field.total - field.found;
-  // Roles as the research recorded them, counted. A role the agent cites a source for is told apart from
-  // one read off a job title, by the same pill the people list uses, and the line says which there are.
-  const roles = new Map<string, BriefPart & { n: number }>();
-  for (const person of group) {
-    const role = person.buyingRole;
-    const key = role ? role.label + '|' + role.basis : '';
-    const entry = roles.get(key) ?? { text: role?.label ?? 'No role recorded', ...(role ? { pill: role.basis === 'evidence' ? 'dark' : '' } : {}), n: 0 };
-    roles.set(key, { ...entry, n: entry.n + 1 });
-  }
-  const cited = group.filter((person) => person.buyingRole?.basis === 'evidence').length;
-  const titled = group.filter((person) => person.buyingRole?.basis === 'title').length;
-  const briefRows: Brief['rows'] = [];
-  // Who to approach first, as a person: their name, role and title. Who suggested them is said, and the
-  // reasoning sits in their record, a click away.
-  if (first)
-    briefRows.push({ label: 'First contact', person: first.key, parts: [{ text: first.title || 'Title not listed' }], note: account.recommendation!.basis === 'scripted' ? 'Suggested by the scripted pass' : 'Suggested by the agent' });
-  if (group.length)
-    briefRows.push({
-      label: 'Buying group',
-      parts: [...roles.values()].map(({ n, ...part }) => ({ ...part, quiet: String(n) })),
-      note: cited && titled ? `${cited} with a cited source, ${titled} read from job titles` : cited ? 'Roles with a cited source' : titled ? 'Roles read from job titles' : undefined,
-      href: liveBase(account.domain) + '/people',
-      more: 'All people',
-    });
-  if (group.length)
-    briefRows.push({
-      label: 'Contacts',
-      parts: [
-        { text: `Work email ${contacts.email.found} of ${contacts.email.total}`, quiet: outstanding(contacts.email) },
-        { text: `Phone ${contacts.phone.found} of ${contacts.phone.total}`, quiet: outstanding(contacts.phone) },
-      ],
-      ...(open(contacts.email) + open(contacts.phone) ? { href: liveBase(account.domain) + '/people?filter=gaps', more: 'Who is missing one' } : {}),
-    });
-  if (account.gaps.length) briefRows.push({ label: 'Open questions', parts: [{ text: String(account.gaps.length) }], note: 'Recorded by the latest run', href: liveBase(account.domain) + '/activity', more: 'Run notes' });
-  const brief: Brief | undefined = id.description || briefRows.length ? { headline: id.description, rows: briefRows } : undefined;
-  // How each of the buying group's lookups ended, field by field, for the Activity tab's enrichment list.
-  // Where the company's description came from sits here too, with the run that read it.
   const enrichment: [string, string][] = [];
   for (const [name, field] of [['Work emails', contacts.email], ['Phones', contacts.phone]] as const) {
+    if (field.total) enrichment.push([`${name} found`, `${field.found} of ${field.total}`]);
     if (field.notLookedUp) enrichment.push([`${name} not looked up`, String(field.notLookedUp)]);
     if (field.missing) enrichment.push([`${name} not found by the provider`, String(field.missing)]);
     if (field.failed) enrichment.push([`${name} lookups that failed`, String(field.failed)]);
@@ -471,7 +430,6 @@ export function fromLive(account: LiveAccount): Dataset {
       website: 'https://' + account.domain,
       // Under the name: the provider's short statement of what the company does, or its industry and place.
       description: id.summary ?? line,
-      brief,
       enrichment,
       snapshot,
       timezone: 'UTC',
@@ -486,9 +444,8 @@ export function fromLive(account: LiveAccount): Dataset {
       reportingNote: 'Not known. No provider used here returns reporting lines.',
       contactLabel: active ? 'Finding contacts' : 'Contact details',
       emptyPeople: active ? 'Finding people.' : 'No people found.',
+      // Each of these keeps its tab and its block on the overview, and says this there in place of rows.
       unsupported: { intent: notCollected('Intent signals'), tools: notCollected('Agentic tools'), posts: notCollected('Posts') },
-      // Said once on the overview, in place of three empty blocks.
-      notCollected: 'Intent signals, agentic tools and posts are not collected for accounts researched from a domain yet.',
       runLog,
       live: {
         domain: account.domain,
