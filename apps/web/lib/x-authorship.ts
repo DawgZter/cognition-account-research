@@ -11,18 +11,28 @@
 //   an independent public page         which ties the handle to one person: their employer-anchored GitHub
 //                                      profile, the site that profile links, or their own X bio matched
 //                                      to both (lib/x-identity.ts in apps/agent says how each is held)
+//   a profile lookup tied by address   which answers with a handle from a record carrying the very
+//                                      LinkedIn address the account holds for that person
+//                                      (lib/x-discovery.ts in apps/agent asks it, once for each person)
 //
 // What a data provider's profile of a person states is neither. It is an index's record, two indexes can
 // carry the same upstream record, and so one that agrees with another confirms nothing. A handle held on
 // that alone is a candidate: it is kept with where it came from, it can be checked against public pages
 // at any time, and until a check confirms it nobody's posts are searched or read as theirs on its word.
 //
+// The lookup is a different thing, and not a second index agreeing with the first. It is asked for one
+// named person, by the LinkedIn address the account already holds for them, and it answers with a handle
+// only from a record that carries that same address. An address that matches exactly ties the record to
+// the person the account holds, which a record that merely states a handle beside a name does not. So a
+// handle held on that stands and is searched, and the lookup's own cautions about the record it used
+// are kept beside it. Nothing private is kept with it: the address is the one already on the person.
+//
 // The same rule reads what was saved before it was held. A finding or a tool that cites a post on X in
 // the company's or an employee's own voice, on a handle the account holds only as a candidate, was
 // attributed on a provider's word. It is withheld from everything a rep reads or drafts from. Nothing is
 // deleted and nothing is rewritten: the record stays as it was saved, and is read again as soon as the
 // handle is confirmed.
-export type HeldHandle = { handle?: string; owner?: string; person?: string; evidence?: { kind?: string; anchor?: string; person?: string } };
+export type HeldHandle = { handle?: string; owner?: string; person?: string; evidence?: { kind?: string; anchor?: string; person?: string; linkedinUrl?: string } };
 export type HeldPeople = Record<string, { name?: string } | undefined>;
 export type CitedSource = { canonical?: string; publisher?: string; relation?: string; author?: { name?: string; key?: string } };
 export type CitedRecord = { id: string; sources: CitedSource[] };
@@ -31,11 +41,12 @@ export type SavedOutreach = { findings?: string[]; whyNowBasis?: { finding?: str
 
 // An anchor of this kind was a provider's profile handed back as if it were a page of its own.
 const NOT_INDEPENDENT = ['provider profile'];
-// Whether the evidence saved with a handle is this server's own read of an independent source.
+// Whether the evidence saved with a handle ties it to the account by something this server asked for
+// itself: a page it read, or a lookup it made by the address the account holds for the person.
 export const independent = (record: HeldHandle | undefined | null): boolean => {
   const evidence = record ? record.evidence : undefined;
   if (!evidence) return false;
-  if (evidence.kind === 'page') return true;
+  if (evidence.kind === 'page' || evidence.kind === 'lookup') return true;
   return evidence.kind === 'anchor' && typeof evidence.anchor === 'string' && !NOT_INDEPENDENT.includes(evidence.anchor);
 };
 

@@ -143,6 +143,18 @@ test('a researched account is drawn from its own record, at its own addresses', 
   // A profile is the live page it names. No source is saved as a snapshot, so none opens in the inspector.
   assert.deepEqual(m.people.mae.links, [{ kind: 'linkedin', label: 'LinkedIn', url: 'https://www.linkedin.com/in/mae' }]);
   assert.deepEqual([m.people.mae.profiles, m.people.annie.links], [[], []]);
+  // A person the account holds a verified X handle for gets that profile beside their LinkedIn one, as a
+  // link of its own and as the handle the posts are read under. The handle a lookup tied to them by the
+  // LinkedIn address the account holds stands, and so does one a page of the company's own site ties.
+  const holding = (evidence: object) => changed(record, (account) => void (account.x = { handles: [{ handle: '@maej', owner: 'person', person: 'Mae Jemison', evidence, verifiedAt: '2026-12-07T10:04:00.000Z', runId: 'run-2' }], searches: [] }));
+  for (const evidence of [{ kind: 'lookup', person: 'mae', linkedinUrl: 'https://www.linkedin.com/in/mae' }, { kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }]) {
+    const held = holding(evidence);
+    assert.deepEqual(held.people.mae.links, [{ kind: 'linkedin', label: 'LinkedIn', url: 'https://www.linkedin.com/in/mae' }, { kind: 'x', label: 'X', url: 'https://x.com/maej' }]);
+    assert.equal(held.people.mae.handle, '@maej');
+  }
+  // A handle held only on a provider's profile is a candidate, and is shown to nobody.
+  const candidate = holding({ kind: 'profile', provider: 'Crustdata, through Deepline', person: 'mae' });
+  assert.deepEqual([candidate.people.mae.links, candidate.people.mae.handle], [[{ kind: 'linkedin', label: 'LinkedIn', url: 'https://www.linkedin.com/in/mae' }], undefined]);
   // Refresh starts real research for this domain, and the status is this run's.
   assert.deepEqual([m.live?.domain, m.live?.active, m.live?.run.label, m.live?.stateHref], ['northwind.example', false, 'Snapshot 7 Dec 2026', base + '/state']);
 });
@@ -593,7 +605,7 @@ test('a signal or a tool that rests on a post attributed on a provider’s profi
   // With no word on the handle the record is drawn as it always was, and so it is when a page of the
   // company's own site, or an independent public page, ties the handle to her.
   const note = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: undefined, signals: ['java-8'] };
-  for (const change of [() => {}, holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }), holding({ kind: 'anchor', url: 'https://github.com/maej', anchor: 'GitHub profile', shown: 'Mae Jemison gives x.com/maej as their X account.', person: 'mae' })]) {
+  for (const change of [() => {}, holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }), holding({ kind: 'anchor', url: 'https://github.com/maej', anchor: 'GitHub profile', shown: 'Mae Jemison gives x.com/maej as their X account.', person: 'mae' }), holding({ kind: 'lookup', person: 'mae', linkedinUrl: 'https://www.linkedin.com/in/mae' })]) {
     const page = drawn(change);
     assert.deepEqual([page.signals, page.post, page.outreach, page.cloudTrial, page.editor], [everything, true, note, true, true]);
   }

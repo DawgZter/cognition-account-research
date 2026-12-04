@@ -7,11 +7,13 @@
 //
 //   A handle is traced to its evidence.  A handle is searched only once this server has itself read
 //     something independent that ties it to the account: a page on the company's own site (lib/x-handles.ts
-//     says what the page shows), or a public page that ties it to one person (lib/x-identity.ts). The
-//     evidence is saved with the handle. What a provider's profile of a published person states
-//     (attachGroupProfiles) is kept too, as a candidate and no more: it is an index's record, a second
-//     index that agrees can be a copy of the same one, and nobody's posts are searched or read as theirs
-//     on its word. Which is which is one rule, lib/x-authorship.ts, and every reader goes by it.
+//     says what the page shows), a public page that ties it to one person (lib/x-identity.ts), or a
+//     profile lookup that answered with it from a record carrying the very LinkedIn address the account
+//     holds for that person (lib/x-discovery.ts). The evidence is saved with the handle. What a
+//     provider's profile of a published person states (attachGroupProfiles) is kept too, as a candidate
+//     and no more: it is an index's record, a second index that agrees can be a copy of the same one,
+//     and nobody's posts are searched or read as theirs on its word. Which is which is one rule,
+//     lib/x-authorship.ts, and every reader goes by it.
 //
 //   A post is handed on only when X returned it.  The search is a model's (lib/x-search.ts). Each post it
 //     names is then asked of X itself, and kept only when X returns it under the verified handle. The
@@ -61,6 +63,10 @@ export type XHandleEvidence =
   // a verified handle: it is kept so that it can be checked against public pages, and is used for nothing
   // until it has been (lib/x-authorship.ts).
   | { kind: 'profile'; provider: string; person: string; profileUrl?: string }
+  // A profile lookup that answered with this handle from a record carrying the LinkedIn address the
+  // account holds for the person, by their key (lib/x-discovery.ts). That address is the tie: the
+  // account holds it for that person, and a record that carries it and their full name is their record.
+  | { kind: 'lookup'; person: string; linkedinUrl: string }
   // An independent public page that ties the handle to one person on the account, by their key. The
   // handle was first suggested by a provider's profile or a private profile lookup (lib/x-discovery.ts),
   // neither of which verifies anything by itself: `url` is the page that does, `anchor` says what kind of
@@ -183,7 +189,9 @@ type XProfileLookup = { key: string; runId: string; at: string; outcome: string;
 // holds what was tried and how it ended, and nothing private: never an email address, never a candidate
 // handle that was not confirmed, never anything a provider or the lookup returned.
 // Every published person is looked up once, whether or not they already have a verified handle.
-//   verified                an independent public page confirmed the handle, which is now among `handles`
+//   verified                the handle is now among `handles`: an independent public page confirmed it,
+//                           or the lookup answered from a record tied to the person by the LinkedIn
+//                           address the account holds for them
 //   confirmed_existing      they already had a verified handle, and the lookup suggested that same one
 //   kept_existing           they already had a verified handle, and the lookup added nothing to it
 //   candidate_unconfirmed   the lookup suggested a profile and nothing independent ties it to the person
@@ -277,7 +285,7 @@ async function openRun(domain: string) {
 // verified is joined to it the next time it is read.
 function ownerOf(account: Account, record: XHandleRecord): { company?: string; person?: string; key?: string } {
   if (record.owner === 'account') return { company: account.identity.name ?? account.domain };
-  const enriched = record.evidence.kind === 'profile' || record.evidence.kind === 'anchor' ? account.people[record.evidence.person] : undefined;
+  const enriched = record.evidence.kind === 'profile' || record.evidence.kind === 'anchor' || record.evidence.kind === 'lookup' ? account.people[record.evidence.person] : undefined;
   if (enriched) return { person: enriched.name, key: enriched.key };
   const matches = Object.values(account.people).filter((person) => sameName(person.name, record.person ?? ''));
   return matches.length === 1 ? { person: matches[0].name, key: matches[0].key } : { person: record.person };
@@ -286,6 +294,7 @@ function ownerOf(account: Account, record: XHandleRecord): { company?: string; p
 function proofOf(record: XHandleRecord): string {
   const evidence = record.evidence;
   if (evidence.kind === 'profile') return `A provider’s profile of ${record.person ?? 'this person'} states this handle: ${evidence.provider}${evidence.profileUrl ? `, for ${evidence.profileUrl}` : ''}.`;
+  if (evidence.kind === 'lookup') return `A profile lookup answered with this handle from a record that carries ${record.person ?? 'this person'}’s LinkedIn address (${evidence.linkedinUrl}) and their full name.`;
   if (evidence.kind === 'anchor')
     return (
       `An independent public page ties this handle to ${record.person ?? 'this person'}: ${evidence.url} (${evidence.anchor}). ` +

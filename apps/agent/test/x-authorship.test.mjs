@@ -109,11 +109,14 @@ test('a handle stands only on what this server read for itself, and a post is re
   const page = { handle: 'pagehandle', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'page', url: 'https://example.com/team', tie: 'card', shown: 'Ada Lovelace → x.com/pagehandle' } };
   const anchored = (anchor) => ({ handle: 'anchored', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'anchor', url: 'https://github.com/ada', anchor, shown: 'Shown.', person: 'ada' } });
   const provider = { handle: 'vendor', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'profile', provider: PROVIDER, person: 'grace' } };
+  // A lookup that answered with a handle from a record carrying the LinkedIn address the account holds
+  // for the person is the server's own tie, and stands like a page it read.
+  const looked = { handle: 'lookedup', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'lookup', person: 'ada', linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' } };
   // A provider's profile is never evidence, and neither is one handed back as if it were a page.
-  assert.deepEqual([page, anchored('GitHub profile'), anchored('personal site'), anchored('professional bio'), anchored('company page'), provider, anchored('provider profile'), { handle: 'bare' }, undefined].map(rule.independent), [true, true, true, true, true, false, false, false, false]);
+  assert.deepEqual([page, looked, anchored('GitHub profile'), anchored('personal site'), anchored('professional bio'), anchored('company page'), provider, anchored('provider profile'), { handle: 'bare' }, undefined].map(rule.independent), [true, true, true, true, true, true, false, false, false, false]);
 
   const people = { ada: { name: 'Ada Lovelace' }, grace: { name: 'Grace Hopper' } };
-  const handles = [page, provider];
+  const handles = [page, provider, looked];
   const post = (canonical, relation, author) => ({ canonical, publisher: 'X', relation, author });
   const read = (source) => rule.unconfirmedPost(source, handles, people);
   assert.deepEqual(
@@ -123,6 +126,8 @@ test('a handle stands only on what this server read for itself, and a post is re
       read(post('x.com/Vendor/status/190', 'employee_statement', { name: 'Grace Hopper', key: 'grace' })),
       // The same post already saved as a third party's attributes nothing to her.
       read(post('x.com/vendor/status/190', 'press', { name: '@vendor' })),
+      // A post on a handle a lookup tied to her by her LinkedIn address is hers, and so is one on a page.
+      read(post('x.com/lookedup/status/192', 'employee_statement', { name: 'Ada Lovelace', key: 'ada' })),
       // A post on a handle a page verifies is hers.
       read(post('x.com/pagehandle/status/191', 'employee_statement', { name: 'Ada Lovelace', key: 'ada' })),
       // An address that names no account is judged by its author: every handle held for Grace is a
@@ -133,7 +138,7 @@ test('a handle stands only on what this server read for itself, and a post is re
       read(post('x.com/stranger/status/192', 'employee_statement', { name: 'Somebody' })),
       read({ canonical: 'example.com/engineering/java-8', publisher: 'example.com', relation: 'company_engineering' }),
     ],
-    [true, true, false, false, true, false, false, false],
+    [true, true, false, false, false, true, false, false, false],
   );
   assert.deepEqual([rule.holderKey(provider, people), rule.holderKey(page, people), rule.holderKey({ ...page, person: 'Nobody Known' }, people), rule.holderKey({ handle: 'co', owner: 'account' }, people)], ['grace', 'ada', undefined, undefined]);
   // With no candidate held, nothing is withheld and the record is handed back as it is.

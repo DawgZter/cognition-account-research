@@ -354,7 +354,7 @@ function xAuthor(account: Account, handle: string, shownAs?: string): { author: 
   if (record.owner === 'account') return { author: { name: clean(account.identity.name) || shownAs || '@' + handle }, link: 'company' };
   // The person the evidence names by key, and otherwise the one person on the account by that name.
   const evidence = record.evidence;
-  const tied = evidence.kind === 'profile' || evidence.kind === 'anchor' ? account.people[evidence.person] : undefined;
+  const tied = evidence.kind === 'profile' || evidence.kind === 'anchor' || evidence.kind === 'lookup' ? account.people[evidence.person] : undefined;
   const people = tied ? [tied] : Object.values(account.people).filter((person) => sameName(person.name, record.person ?? ''));
   return { author: people.length === 1 ? { name: people[0].name, key: people[0].key } : { name: withHandle(clean(record.person) || shownAs, handle) }, link: 'person' };
 }

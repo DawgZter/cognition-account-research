@@ -133,7 +133,7 @@ export type LiveAccount = {
   // The X handles the agent holds for the account, each with the evidence it was saved on. Only what the
   // authorship rule reads is described here (lib/x-authorship.ts): the page shows none of them, and reads
   // them to tell which saved findings rest on a handle that only a provider's profile ties to a person.
-  x?: { handles?: { handle?: string; owner?: string; person?: string; evidence?: { kind?: string; anchor?: string; person?: string } }[] };
+  x?: { handles?: { handle?: string; owner?: string; person?: string; evidence?: { kind?: string; anchor?: string; person?: string; linkedinUrl?: string } }[] };
   // Set by this reader, never stored: the record came from the snapshot bundled with the app, not the live store.
   bundled?: true;
 };

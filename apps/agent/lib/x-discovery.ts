@@ -13,13 +13,16 @@
 //      returns is again a candidate, drawn from indexed data about people.
 //   3. Something independent.  For a person who already has a verified handle, that handle is the check:
 //      a candidate that is the same handle confirms it, and any other candidate is dropped. For a person
-//      with none, the candidate becomes a verified handle only when an independent public page ties it to
-//      them: a check made by the corroboration module handed in as `corroborate`. With no such check, or
-//      one that does not confirm, the candidate is used for nothing.
-//      A verified handle is one that stands on a page this server read for itself (lib/x-authorship.ts).
-//      A handle a provider's profile states for the person is not one: it is another index's record, and
-//      the two can carry the same upstream record, so the lookup suggesting that same handle confirms
-//      nothing. That person is treated as having no handle, and what the lookup suggests goes to the check.
+//      with none, the candidate becomes a verified handle in one of two ways. When the lookup answered
+//      from a record that carries the very LinkedIn address the account holds for the person, and their
+//      full name, with no caution of its own, the address is the tie and the handle stands on the lookup.
+//      Failing that, an independent public page has to tie it to them: a check made by the corroboration
+//      module handed in as `corroborate`. With neither, the candidate is used for nothing.
+//      A verified handle is one that stands on something this server asked for itself
+//      (lib/x-authorship.ts). A handle a provider's profile states for the person is not one: it is
+//      another index's record, and the two can carry the same upstream record, so the lookup suggesting
+//      that same handle confirms nothing. That person is treated as having no handle, and what the
+//      lookup suggests goes to the check.
 //
 // What is private stays in this file's memory and nowhere else. The address is never written to the
 // account record, a step, an error, a log or a tool's answer, and neither is a candidate handle that was
@@ -348,7 +351,10 @@ export type LookupFlag = (typeof LOOKUP_FLAGS)[number];
 const NO_MATCH_REASONS = ['no_index_record', 'identity_not_corroborated', 'no_x_profile_in_record'] as const;
 type NoMatchReason = (typeof NO_MATCH_REASONS)[number];
 type Looked =
-  | { outcome: 'candidate'; handle: string; hints: string[]; flags: LookupFlag[] }
+  // `anchored` is the lookup's own word that the record it used is the person's: it carries the very
+  // LinkedIn address the account holds for them, and their full name, and it raised no caution. Nothing
+  // else of what the lookup says about its match is acted on.
+  | { outcome: 'candidate'; handle: string; hints: string[]; flags: LookupFlag[]; anchored: boolean }
   | { outcome: 'no_match'; reason?: NoMatchReason; flags: LookupFlag[] }
   | { outcome: 'ambiguous'; flags: LookupFlag[] }
   // `refused` is a request the lookup will not take as it stands, which asking again does not change.
@@ -402,7 +408,13 @@ export function readLookup(result: any): Looked {
   }
   if (payload.status === 'ambiguous' || handles.size > 1) return { outcome: 'ambiguous', flags };
   // "Found" with nobody in it is not a contract answer.
-  return handles.size === 1 ? { outcome: 'candidate', handle: [...handles.values()][0], hints: [], flags } : { outcome: 'error', transient: false };
+  if (handles.size !== 1) return { outcome: 'error', transient: false };
+  // The tie is the address, and it has to be the one this server asked with. A record matched by name
+  // and company, a name that only partly agrees, or any caution the lookup raised about the record it
+  // used, is not a tie: the candidate then goes to the public check like any other.
+  const identity = payload.identity && typeof payload.identity === 'object' ? (payload.identity as Record<string, unknown>) : {};
+  const anchored = identity.anchor === 'linkedin_url' && identity.linkedin === 'match' && identity.name === 'full' && flags.length === 0;
+  return { outcome: 'candidate', handle: [...handles.values()][0], hints: [], flags, anchored };
 }
 async function lookUp(session: Session, id: number, args: Record<string, string>, sleep: (ms: number) => Promise<unknown>): Promise<Looked> {
   for (let attempt = 1; ; attempt++) {
@@ -440,6 +452,8 @@ const SENTENCES: Record<XDiscovery['outcome'], string> = {
   no_linkedin: 'The account holds no LinkedIn address for them, so no lookup could be made.',
   lookup_error: 'The profile lookup did not finish.',
 };
+// What is said in place of the plain `verified` sentence, when the handle stands on the lookup itself.
+const HELD_ON_A_LOOKUP = 'A profile lookup answered with their X handle, from a record carrying the LinkedIn address the account holds for them and their full name.';
 const UNFINISHED = ' The search for an address to look up by did not finish, so this is tried again.';
 // What is said in place of an outcome that rested on a provider's profile being a verified handle.
 const HELD_ON_A_PROFILE =
@@ -510,6 +524,11 @@ async function discoverOne(account: Account, person: Person, own: string[], prio
   if (looked.outcome === 'ambiguous') return noted(end('ambiguous', email, !unfinished, rest));
   if (looked.outcome === 'no_match') return noted(end('no_match', email, !unfinished, (looked.reason ? NO_MATCH[looked.reason] : '') + rest));
   if (companyLike(looked.handle, { domain, name: account.identity.name })) return noted(end('candidate_unconfirmed', email, true, ' The profile it suggested is the company’s own account.'));
+
+  // The lookup answered from a record tied to this person by the address the account holds for them.
+  // That is the independent thing, and the handle stands on it without a public page (lib/x-authorship.ts).
+  if (looked.anchored)
+    return noted({ ...end('verified', email, true, ''), handle: looked.handle, detail: HELD_ON_A_LOOKUP + (flags.length ? flags.map((flag) => CAUTIONS[flag]).join('') : ''), candidate: { handle: looked.handle, owner: 'person', person: person.name, evidence: { kind: 'lookup', person: person.key, linkedinUrl: linkedin } } });
 
   // The candidate is handed to the one check that can make it more than a candidate.
   if (!deps.corroborate) return noted(end('awaiting_corroboration', email, false, ' This server has no check that could confirm it yet.'));

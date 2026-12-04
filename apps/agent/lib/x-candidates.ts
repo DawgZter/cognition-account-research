@@ -5,6 +5,10 @@
 // reads public pages for itself, and a candidate it confirms becomes a verified handle that stands on
 // the page that confirmed it. The provider that first suggested the handle is kept beside it.
 //
+// A candidate the professional profile lookup suggests (lib/x-discovery.ts) that the lookup could not
+// tie to the person by the LinkedIn address the account holds for them comes here as well. One it could
+// tie that way is already a verified handle and never reaches this check.
+//
 // The signals specialist asks for it through its check_x_candidates tool, for everybody at once.
 //
 // It asks no provider. Nothing is bought here: no address to look up by, no profile lookup, no second

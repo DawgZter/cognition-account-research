@@ -49,7 +49,7 @@ import {
 // When a finding stops standing, which one leads, and whether a saved reason to write now is still
 // carried by what it was recorded on: the agent's own rule, word for word.
 import { leadOf, reasonStands } from './finding-end.ts';
-import { outreachWithheld, readableSignals, withheldRecords } from './x-authorship.ts';
+import { holderKey, independent, outreachWithheld, readableSignals, withheldRecords } from './x-authorship.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
@@ -203,6 +203,15 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const placementOf = (person: LivePerson, row?: OrgRow) =>
     person.org ?? (row && !listed ? { department: row.department, tier: row.tier, subTier: row.subTier, lastUpdated: row.lastUpdated, source: 'ZoomInfo org chart' } : undefined);
   const lines = (list: string[]) => list.map((line) => evidencePair(line) ?? [null, line]);
+  // The X handle held for a published person, when it stands on something this server asked for itself
+  // (lib/x-authorship.ts). One a provider's profile states is a candidate and is shown to nobody.
+  const heldFor = new Map<string, string>();
+  for (const record of account.x?.handles ?? []) {
+    const handle = (record.handle ?? '').replace(/^@/, '');
+    if (!handle || !independent(record)) continue;
+    const key = holderKey(record, account.people);
+    if (key && !heldFor.has(key)) heldFor.set(key, handle);
+  }
   const people: Dataset['people'] = {};
   for (const person of group) {
     const row = rowOf.get(person.key);
@@ -231,7 +240,12 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       contact: { email: fieldNote(person.key, 'email'), phone: fieldNote(person.key, 'phone') },
       // No source is saved as a snapshot here, so a profile is the live page it names.
       profiles: [],
-      links: person.linkedinUrl ? [{ kind: 'linkedin', label: 'LinkedIn', url: person.linkedinUrl }] : [],
+      // Their X profile, beside their LinkedIn one, when the account holds a verified handle for them.
+      handle: heldFor.get(person.key) ? '@' + heldFor.get(person.key) : undefined,
+      links: [
+        ...(person.linkedinUrl ? [{ kind: 'linkedin', label: 'LinkedIn', url: person.linkedinUrl }] : []),
+        ...(heldFor.get(person.key) ? [{ kind: 'x', label: 'X', url: 'https://x.com/' + heldFor.get(person.key) }] : []),
+      ],
       evidence: [],
       // On the chart: the department the Org chart tab opens for them.
       department: row ? placement?.department || undefined : undefined,

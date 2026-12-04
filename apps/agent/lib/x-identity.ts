@@ -2,9 +2,11 @@
 // a private lookup (lib/x-discovery.ts hands each candidate here as its `corroborate`) or from a
 // provider's profile of them that the account holds as a candidate (lib/x-candidates.ts does the same).
 // A candidate is confirmed only by something this server reads for itself, which ties that exact handle
-// to that person. What a lookup says about its own match, what a provider's profile states, that the two
-// agree, and any page either points to on anybody else's site, confirm nothing: two indexes can carry the
-// same upstream record.
+// to that person. What a provider's profile states, that a lookup and such a profile agree, and any page
+// either points to on anybody else's site, confirm nothing: two indexes can carry the same upstream
+// record. A lookup's own word about its match is not read here either: a candidate that the lookup tied
+// to the person by the LinkedIn address the account holds for them is settled in lib/x-discovery.ts and
+// never handed here, and one it could not tie that way counts for nothing in these checks.
 //
 // Three things can confirm a handle, asked in this order, and the first to answer decides:
 //

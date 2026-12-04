@@ -89,7 +89,9 @@ const answers = {
   'Ada Lovelace': () => found('Ada_Builds'),
   'Grace Hopper': () => found('grace_other', { flags: ['email_not_matched'] }),
   'Barbara Liskov': () => (later ? found('barbaraliskov') : envelope('No match: the professional index record for this person states no X account.', outcome('no_match', 'no_x_profile_in_record'))),
-  'Edsger Dijkstra': () => found('edsger_d', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'current', email: 'not_provided' } }),
+  // Edsger's first answer comes from a record the lookup ties to him by name and company, which is not
+  // the address the account holds. A later run answers from a record that carries that address.
+  'Edsger Dijkstra': () => (recovered ? found('edsger_d', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'past', email: 'not_provided' } }) : found('edsger_d', { identity: { anchor: 'name_and_company', name: 'full', linkedin: 'not_in_record', companyDomain: 'current', email: 'not_provided' } })),
   'Katherine Johnson': () => envelope('Ambiguous: the index record states 2 different X accounts (@kat_one, @kat_two). Do not pick one without independent corroboration.', outcome('ambiguous', 'multiple_x_handles', { candidates: [xAccount('kat_one'), xAccount('kat_two')] })),
 };
 const server = (answer) => async (address, init) => {
@@ -110,11 +112,9 @@ const checked = [];
 let corroborateBarbara = () => {
   throw new Error('fetch failed');
 };
-let edsgerConfirmed = false;
 const corroborate = async (candidate) => {
   checked.push(candidate);
   if (candidate.handle === 'barbaraliskov') return corroborateBarbara();
-  if (candidate.handle === 'edsger_d' && edsgerConfirmed) return { verified: true, anchor: { kind: 'GitHub profile', url: 'https://github.com/edsger', shown: 'Edsger Dijkstra gives x.com/edsger_d as their X account.' } };
   return { verified: false, reason: 'No public page ties this profile to them.' };
 };
 const read = async () => {
@@ -211,9 +211,9 @@ test('the lookup’s real answer is read from its JSON, never from its summary, 
   assert.deepEqual(readLookup(envelope('No match.', outcome('no_match', 'a_reason_this_server_does_not_know'))), { outcome: 'no_match', flags: [] });
 
   // One account is a candidate and no more, with the lookup's cautions kept by the names this server knows.
-  assert.deepEqual(readLookup(found('jane_doe', { flags: ['name_partial', 'a_flag_this_server_does_not_know', 'email_set_aside'] })), { outcome: 'candidate', handle: 'jane_doe', hints: [], flags: ['name_partial', 'email_set_aside'] });
+  assert.deepEqual(readLookup(found('jane_doe', { flags: ['name_partial', 'a_flag_this_server_does_not_know', 'email_set_aside'] })), { outcome: 'candidate', handle: 'jane_doe', hints: [], flags: ['name_partial', 'email_set_aside'], anchored: false });
   // The same result as structured content is read the same way, whatever the text beside it says.
-  assert.deepEqual(readLookup({ structuredContent: outcome('found', 'x_profile_in_record', { candidates: [xAccount('Jane_Doe')] }), content: [{ type: 'text', text: 'Found one professional X candidate: @somebody_else.' }] }), { outcome: 'candidate', handle: 'Jane_Doe', hints: [], flags: [] });
+  assert.deepEqual(readLookup({ structuredContent: outcome('found', 'x_profile_in_record', { candidates: [xAccount('Jane_Doe')] }), content: [{ type: 'text', text: 'Found one professional X candidate: @somebody_else.' }] }), { outcome: 'candidate', handle: 'Jane_Doe', hints: [], flags: [], anchored: false });
   // Several accounts are an ambiguity, whether the lookup calls it that or calls it found.
   const two = { candidates: [xAccount('a_one'), xAccount('a_two')] };
   assert.deepEqual([readLookup(envelope('Ambiguous: the index record states 2 different X accounts (@a_one, @a_two).', outcome('ambiguous', 'multiple_x_handles', two))), readLookup(envelope('Found.', outcome('found', 'x_profile_in_record', two)))], [{ outcome: 'ambiguous', flags: [] }, { outcome: 'ambiguous', flags: [] }]);
@@ -390,11 +390,13 @@ test('a repeat asks nothing, a lookup left open is resumed by name without payin
 
   // A refresh is a new run. Whoever settled is left alone. Edsger, whose providers could not be used
   // last time, is taken up again without being named, so a failure does not leave him unasked for good.
-  // The providers are back, and the first of them has an address: the other two are not asked.
+  // The providers are back, and the first of them has an address: the other two are not asked. This
+  // time the lookup answers from a record that carries the LinkedIn address the account holds for him,
+  // and that is the tie: no public page is read, and the check is not asked.
   await research.settleRun(domain, 'completed');
   assert.equal(await admit(domain), 'refresh');
-  recovered = edsgerConfirmed = true;
-  const [before, calls] = [bought.length, lookups.length];
+  recovered = true;
+  const [before, calls, checks] = [bought.length, lookups.length, checked.length];
   const refreshed = await discover();
   assert.deepEqual([refreshed.status, refreshed.asked, refreshed.allowance.used, bought.slice(before), lookups.length - calls], ['done', ['edsger-dijkstra'], 1, ['edsger-dijkstra contactout_linkedin_contact_info'], 1]);
   assert.deepEqual(refreshed.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [
@@ -406,6 +408,9 @@ test('a repeat asks nothing, a lookup left open is resumed by name without payin
   ]);
   account = await readAccount(domain);
   assert.deepEqual([lookedUp('edsger-dijkstra').tried, lookedUp('edsger-dijkstra').attempts, lookedUp('edsger-dijkstra').email], [['contactout: candidate'], 1, 'candidate']);
+  const his = xState(account).handles.at(-1);
+  assert.deepEqual([checked.length - checks, his.handle, his.owner, his.person, his.evidence], [0, 'edsger_d', 'person', 'Edsger Dijkstra', { kind: 'lookup', person: 'edsger-dijkstra', linkedinUrl: linkedin('edsger-dijkstra') }]);
+  assert.equal(refreshed.people.find((person) => person.key === 'edsger-dijkstra').detail, 'A profile lookup answered with their X handle, from a record carrying the LinkedIn address the account holds for them and their full name.');
   // Called once more at the end of the pass, with nobody new: a no-op.
   assert.deepEqual([(await discover()).status, bought.length, lookups.length], ['nothing_to_do', before + 1, calls + 1]);
   for (const secret of PRIVATE) assert.ok(!JSON.stringify(refreshed).includes(secret) && !(await saved()).includes(secret), secret);
@@ -556,6 +561,60 @@ test('the specialist has one tool for this, which takes no name, address or hand
   // The specialist is told to call it once the group is published, and once more at the end for whoever is new.
   assert.match(guide, /as soon as `review_account` lists published people/);
   assert.match(guide, /Call it once more at the end of the pass, before `finish_signals`/);
+});
+
+test('a lookup that ties its record to the person by the LinkedIn address the account holds is the tie, and anything weaker still goes to the check', async () => {
+  const site = 'anchored.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  // Ada's record carries the very address the account holds for her, and her full name, and the lookup
+  // raised no caution. Grace's was matched by name and company, which is not the address.
+  const answers = {
+    'Ada Lovelace': () => found('ada_tied', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'past', email: 'matched' } }),
+    'Grace Hopper': () => found('grace_named', { identity: { anchor: 'name_and_company', name: 'full', linkedin: 'not_in_record', companyDomain: 'current', email: 'matched' } }),
+  };
+  const seen = [];
+  const judge = async (candidate) => {
+    seen.push(candidate.person.key + ' ' + candidate.handle);
+    return { verified: false, reason: 'No public page ties this profile to them.' };
+  };
+  const result = await discoverGroupProfiles(site, {}, { ...deps, http: server((name) => answers[name]()), corroborate: judge });
+
+  // Ada's handle stands on the lookup. It is shown, it is settled, and no public page was read for it.
+  assert.deepEqual(result.people.find((person) => person.key === 'ada-lovelace'), { key: 'ada-lovelace', name: 'Ada Lovelace', outcome: 'verified', email: 'candidate', detail: 'A profile lookup answered with their X handle, from a record carrying the LinkedIn address the account holds for them and their full name.', handle: 'ada_tied', next: 'none' });
+  // Grace's goes to the check like any other candidate, and with nothing independent it is used for nothing.
+  assert.deepEqual(result.people.find((person) => person.key === 'grace-hopper'), { key: 'grace-hopper', name: 'Grace Hopper', outcome: 'candidate_unconfirmed', email: 'candidate', detail: 'A profile lookup suggested an X profile, and nothing independent and public ties it to them, so it is not used.', next: 'none' });
+  assert.deepEqual(seen, ['grace-hopper grace_named']);
+  // What is saved for Ada is the handle, who it is for, and the address that tied it: the one already on her.
+  assert.deepEqual(xState(await readAccount(site)).handles.map((entry) => [entry.handle, entry.owner, entry.person, entry.evidence]), [['ada_tied', 'person', 'Ada Lovelace', { kind: 'lookup', person: 'ada-lovelace', linkedinUrl: linkedin('ada-lovelace') }]]);
+  for (const secret of [...PRIVATE, 'grace_named']) assert.ok(!JSON.stringify(result).includes(secret) && !(await saved(site)).includes(secret), secret);
+});
+
+test('a caution of the lookup’s own, or an address it does not match, is not a tie: the candidate goes to the check', async () => {
+  const site = 'untied.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  // Both records carry the address the account holds. Ada's raises a caution of its own about the record
+  // it used, and Grace's carries only part of her name, which the lookup flags as well.
+  const answers = {
+    'Ada Lovelace': () => found('ada_flagged', { identity: { anchor: 'linkedin_url', name: 'full', linkedin: 'match', companyDomain: 'mismatch', email: 'matched' }, flags: ['employer_conflict'] }),
+    'Grace Hopper': () => found('grace_partial', { identity: { anchor: 'linkedin_url', name: 'partial', linkedin: 'match', companyDomain: 'current', email: 'matched' }, flags: ['name_partial'] }),
+  };
+  const seen = [];
+  const judge = async (candidate) => {
+    seen.push(candidate.person.key + ' ' + candidate.handle);
+    return { verified: false, reason: 'No public page ties this profile to them.' };
+  };
+  const result = await discoverGroupProfiles(site, {}, { ...deps, http: server((name) => answers[name]()), corroborate: judge });
+
+  assert.deepEqual(result.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [['ada-lovelace', 'candidate_unconfirmed', 'none', undefined], ['grace-hopper', 'candidate_unconfirmed', 'none', undefined]]);
+  assert.deepEqual(seen, ['ada-lovelace ada_flagged', 'grace-hopper grace_partial']);
+  assert.deepEqual(xState(await readAccount(site)).handles, []);
+  // The cautions are kept in the server's own words, and nothing of what the lookup suggested is kept.
+  assert.deepEqual(xState(await readAccount(site)).discovery.map((entry) => entry.flags), [['employer_conflict'], ['name_partial']]);
+  for (const secret of [...PRIVATE, 'ada_flagged', 'grace_partial']) assert.ok(!JSON.stringify(result).includes(secret) && !(await saved(site)).includes(secret), secret);
 });
 
 test('a handle only a provider’s profile states is no check on the lookup: the same suggestion confirms nothing, and a saved outcome that said otherwise is read as unconfirmed', async () => {

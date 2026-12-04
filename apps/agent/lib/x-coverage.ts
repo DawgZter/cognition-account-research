@@ -8,7 +8,9 @@
 // Four things are told apart for each person, because having one says nothing about the others:
 //
 //   handle          whether a verified X handle is held for them: one that stands on a page this server
-//                   read for itself (lib/x-authorship.ts). A handle a provider's profile states is not one
+//                   read for itself, or on a profile lookup that answered with it from a record carrying
+//                   the LinkedIn address the account holds for them (lib/x-authorship.ts). A handle a
+//                   provider's profile states is not one
 //   handleLookup    for a person with no handle: `candidate` when a provider's profile states one that
 //                   nothing independent has confirmed, and otherwise whether a provider's profile of them
 //                   was asked for a handle in this run (attachGroupProfiles in lib/x-signals.ts). A
