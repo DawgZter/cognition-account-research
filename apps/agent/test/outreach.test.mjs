@@ -345,6 +345,68 @@ test('a rewrite that keeps every word and moves the meaning stays a candidate un
   assert.equal(asked, 4);
 });
 
+test('a rewrite may change the greeting, and the recipient, names, figures and deadline are held as before, with the agent’s review still deciding', async () => {
+  // Seen live: a draft opened “Hi Andrew,”, Prose returned “Hey Andrew,”, and both parts were refused with
+  // “it added Hey”, so the rewording behind the greeting never reached the review.
+  const body = [
+    'Hi Ada,',
+    'Your engineering blog says every Java 8 service retires by June 30, with 214 libraries left to move.',
+    'With Devin, Itaú moved 59 .NET services to Java 6x faster. Cognition pairs Devin with forward-deployed engineers who own the rollout.',
+    'Worth 20 minutes to see whether the last libraries fit the same pattern?',
+  ].join('\n\n');
+  const note = 'Hi Ada, your post on retiring every Java 8 service by June 30 stood out. With Devin, Itaú moved 59 .NET services to Java 6x faster. Would value connecting.';
+  const hey = (text) => text.replace('Hi Ada,', 'Hey Ada,');
+  const protect = ['Ada', 'Greeting Example'];
+  const check = (rewrite) => outreach.keepsFacts(body, rewrite, protect);
+
+  // The greeting alone is a change of wording.
+  for (const greeting of ['Hey', 'Hello', 'Dear']) assert.equal(check(body.replace('Hi Ada,', greeting + ' Ada,')), null, greeting);
+  assert.equal(outreach.keepsFacts(note, hey(note), protect), null);
+  // Behind a changed greeting every fact is held as it was: who it is to, the customer, the tool, the
+  // figure, the deadline, and no new name.
+  assert.equal(check(hey(body).replace('Hey Ada,', 'Hey Grace,')), 'it dropped Ada');
+  assert.equal(check(hey(body).replace('Itaú', 'Wayfair')), 'it dropped Itaú');
+  assert.equal(check(hey(body).replaceAll('Devin', 'an agent')), 'it dropped Devin');
+  assert.equal(check(hey(body).replace('6x faster', '9x faster')), 'it changed the numbers (dropped 6, added 9)');
+  assert.equal(check(hey(body).replace('June 30', 'June 15')), 'it changed the numbers (dropped 30, added 15)');
+  assert.equal(check(hey(body).replace('June 30', 'July 30')), 'it dropped June');
+  assert.equal(check(hey(body).replace('Worth 20 minutes', 'Wayfair did the same. Worth 20 minutes')), 'it added Wayfair');
+  // Only the first word of the copy is read as a greeting. The same word anywhere else, or any other
+  // new word in its place, is still read as a name.
+  assert.equal(check(body.replace('Worth 20 minutes', 'Hey did the same. Worth 20 minutes')), 'it added Hey');
+  assert.equal(check('Wayfair here. ' + body), 'it added Wayfair');
+
+  const domain = 'greeting.example';
+  await researched(domain, { name: 'Greeting Example' });
+  await save(domain, { email: { subject: 'Java 8 retirement by June 30', body }, linkedin: note });
+  const stored = () => saved(domain).drafts.at(-1);
+  const shown = async () => (await outreach.outreachReadback(domain)).drafts[0].copy;
+  let asked = 0;
+  const http = async (_url, init) => {
+    asked++;
+    const copy = JSON.parse(init.body).messages[1].content;
+    return Response.json({ choices: [{ message: { content: hey(copy).replace('Worth 20 minutes', 'Is it worth 20 minutes').replace('Would value', 'I would value') } }] });
+  };
+  const [heyBody, heyNote] = [hey(body).replace('Worth 20 minutes', 'Is it worth 20 minutes'), hey(note).replace('Would value', 'I would value')];
+
+  // Both rewrites pass the mechanical check, so nothing is “kept as written”, and both wait as candidates
+  // beside the evidence. The draft as written is still the copy.
+  const offered = await outreach.polishDraft(domain, 'ada-lovelace', { env: { PROSE_API_KEY: 'test-key' }, http });
+  assert.deepEqual([offered.status, offered.detail, offered.email.body, offered.linkedin], ['candidate', undefined, body, note]);
+  assert.deepEqual(offered.candidate, { email: heyBody, linkedin: heyNote });
+  assert.deepEqual([offered.evidence.findings.map((entry) => [entry.id, entry.passages]), offered.evidence.proof], [[[JAVA, [finding.sources[0].passage]]], PROOF]);
+  assert.deepEqual([stored().polish.status, stored().polish.email, stored().polish.linkedin, await shown()], ['candidate', undefined, undefined, { subject: 'Java 8 retirement by June 30', body, linkedin: note }]);
+  assert.equal(asked, 2);
+
+  // The review is still what adopts it: no decision, no change to the copy.
+  await assert.rejects(outreach.reviewPolish(domain, 'ada-lovelace', {}), /The email body has a rewrite waiting\. Accept it, refine it or decline it\./);
+  assert.deepEqual([stored().polish.status, (await shown()).body], ['candidate', body]);
+  const compared = 'Only the greeting and the ask are reworded; Itaú, Devin, 59, 6x and June 30 stand as cited.';
+  const settled = await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: compared }, linkedin: { decision: 'accept', reason: compared } });
+  assert.deepEqual([settled.status, settled.email.body, settled.linkedin], ['accepted', heyBody, heyNote]);
+  assert.deepEqual([stored().email.body, stored().linkedin, stored().polish.review.email, await shown()], [body, note, { decision: 'accept', reason: compared }, { subject: 'Java 8 retirement by June 30', body: heyBody, linkedin: heyNote }]);
+});
+
 test('Prose is on with its key alone, at one fixed address and model, and copy that is not a message is never sent', async () => {
   assert.deepEqual(prose.proseStatus({}), { ready: false, via: 'PROSE_API_KEY is not set' });
   assert.deepEqual(prose.proseStatus({ PROSE_API_KEY: 'k' }), { ready: true, via: 'PROSE_API_KEY' });

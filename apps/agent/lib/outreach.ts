@@ -173,12 +173,13 @@ export const states = (text: string, quote: string) => {
   const wanted = wordsIn(quote);
   return wanted.split(' ').length >= 4 && (' ' + wordsIn(text) + ' ').includes(' ' + wanted + ' ');
 };
-// Every capitalised word, and whether it only opens a sentence.
+// Every capitalised word, whether it only opens a sentence, and whether it is the first word of the copy.
 function capitalised(text: string) {
-  const found: { word: string; opens: boolean }[] = [];
+  const found: { word: string; opens: boolean; leads: boolean }[] = [];
   for (const match of text.matchAll(/\p{Lu}[\p{L}\p{N}'’&.-]*/gu)) {
     const word = match[0].replace(/[.'’&-]+$/, '').replace(/['’]s$/, '');
-    if (word.length > 1) found.push({ word, opens: /(?:^|[.!?:]|\n)\s*$/.test(text.slice(0, match.index)) });
+    const ahead = text.slice(0, match.index);
+    if (word.length > 1) found.push({ word, opens: /(?:^|[.!?:]|\n)\s*$/.test(ahead), leads: !ahead.trim() });
   }
   return found;
 }
@@ -189,6 +190,9 @@ const namesIn = (text: string) => [...new Set(capitalised(text).filter((entry) =
 const OPENERS = new Set(
   'a after all also an and any are as at before but by can could did do does each every for from glad happy has have here how if in is it its just let may more most my no not now of on one open or our perhaps since so still such thanks that the their then there these they this those to was we were what when where whether which while who why will with worth would yes yet you your'.split(' '),
 );
+// A greeting names nobody: “Hi Andrew,” and “Hey Andrew,” are to the same person. It is one of these as
+// the first word of the copy and nowhere else, and the name after it is held like any other name.
+const GREETINGS = new Set(['dear', 'hello', 'hey', 'hi']);
 const longWords = (text: string) => wordsIn(text).split(' ').filter((word) => word.length > 3);
 const negations = (text: string) => (wordsIn(text).match(/\b(?:not|no|never|none|nothing|without|cannot|(?:isn|aren|wasn|weren|don|doesn|didn|won|can|couldn|wouldn|shouldn|hasn|haven) t)\b/g) ?? []).length;
 // Why a rewrite cannot stand in for the copy it was made from, or null when it can. `protect` names what
@@ -202,7 +206,8 @@ export function keepsFacts(original: string, rewrite: string, protect: string[] 
   const dropped = [...new Set([...namesIn(original), ...protect.filter((name) => name && original.includes(name))])].filter((name) => !rewrite.includes(name));
   if (dropped.length) return 'it dropped ' + dropped.join(', ');
   const before = new Set(wordsIn(original).split(' '));
-  const added = [...new Set(capitalised(rewrite).filter(({ word, opens }) => (opens ? !before.has(wordsIn(word)) && !OPENERS.has(wordsIn(word)) : !original.includes(word))).map((entry) => entry.word))];
+  const plain = (word: string, leads: boolean) => before.has(word) || OPENERS.has(word) || (leads && GREETINGS.has(word));
+  const added = [...new Set(capitalised(rewrite).filter(({ word, opens, leads }) => (opens ? !plain(wordsIn(word), leads) : !original.includes(word))).map((entry) => entry.word))];
   if (added.length) return 'it added ' + added.join(', ');
   if (negations(original) !== negations(rewrite)) return 'it turned a statement around';
   // A rewording keeps most of the words. One that mostly does not is saying something else.
