@@ -19,8 +19,7 @@ type Channel = 'email' | 'linkedin';
 // when it saved none, and `fresh` is a person nobody has asked a draft for yet.
 type View = { draft?: DraftCopy; writing?: boolean; fresh?: boolean; last?: { status: string; reason: string }; unavailable?: string };
 type Problem = { at: 'read' | 'start'; text: string };
-// `plain` is the button of a second suggestion, which does not lead the block as the recommended one's does.
-type Props = { person: string; name: string; title: string; portrait: ReactNode; saved?: DraftCopy; href?: string; plain?: boolean };
+type Props = { person: string; name: string; title: string; portrait: ReactNode; saved?: DraftCopy; href?: string };
 
 const POLL_MS = 2500;
 // A read that fails while a draft is being written is tried this many times before it is reported.
@@ -33,8 +32,8 @@ export function OutreachDraft(props: Props) {
   const opener = useRef<HTMLButtonElement>(null);
   return (
     <>
-      {/* A block can hold two of these, so each says who it drafts for. */}
-      <button ref={opener} type="button" className={props.plain ? 'btn lg' : 'btn primary lg'} aria-haspopup="dialog" aria-label={'Draft outreach to ' + props.name} onClick={() => setOpen(true)}>
+      {/* A block can hold two of these. They look the same, so each says who it drafts for. */}
+      <button ref={opener} type="button" className="btn primary lg" aria-haspopup="dialog" aria-label={'Draft outreach to ' + props.name} onClick={() => setOpen(true)}>
         Draft outreach
       </button>
       {open && (
