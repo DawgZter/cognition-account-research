@@ -205,11 +205,13 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     person.org ?? (row && !listed ? { department: row.department, tier: row.tier, subTier: row.subTier, lastUpdated: row.lastUpdated, source: 'ZoomInfo org chart' } : undefined);
   const lines = (list: string[]) => list.map((line) => evidencePair(line) ?? [null, line]);
   // The X handle held for a published person, when it stands on something this server asked for itself
-  // (lib/x-authorship.ts). One a provider's profile states is a candidate and is shown to nobody.
+  // (lib/x-authorship.ts). One a provider's profile states is a candidate and is shown to nobody, and so
+  // is one a profile lookup tied to them once whose tie does not hold for the person as the record has
+  // them now: the rule reads it against their name and LinkedIn address each time.
   const heldFor = new Map<string, string>();
   for (const record of account.x?.handles ?? []) {
     const handle = (record.handle ?? '').replace(/^@/, '');
-    if (!handle || !independent(record)) continue;
+    if (!handle || !independent(record, account.people)) continue;
     const key = holderKey(record, account.people);
     if (key && !heldFor.has(key)) heldFor.set(key, handle);
   }

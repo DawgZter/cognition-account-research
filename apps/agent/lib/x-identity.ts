@@ -346,7 +346,7 @@ const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // domain out. The company's name standing anywhere else in a bio is a word, and is not taken for that.
 function namesCompany(stated: XProfile, account: Account, company: Company): boolean {
   if (stated.links.some((link) => Boolean(siteOf(link) && onSite(siteOf(link)!, company.domain)))) return true;
-  const own = new Set(xState(account).handles.filter((record) => record.owner === 'account' && independent(record)).map((record) => record.handle.toLowerCase()));
+  const own = new Set(xState(account).handles.filter((record) => record.owner === 'account' && independent(record, account.people)).map((record) => record.handle.toLowerCase()));
   for (const mention of stated.bio.matchAll(/@([A-Za-z0-9_]{1,15})/g)) if (own.has(mention[1].toLowerCase()) || companyLike(mention[1], company)) return true;
   const names = [clean(company.name), company.domain.split('.')[0]].filter((name) => name.length >= 2);
   if (names.some((name) => new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:at|@)\\s+${escaped(name)}(?![\\p{L}\\p{N}])`, 'iu').test(stated.bio))) return true;
@@ -470,7 +470,7 @@ export const corroborateXCandidate: Corroborator = async (candidate, deps: Deps)
   const known = xState(account).handles.find((record) => record.handle.toLowerCase() === handle.toLowerCase());
   if (known) {
     const theirs = known.owner === 'person' && handleOwner(account, known).key === person.key;
-    if (independent(known)) {
+    if (independent(known, account.people)) {
       if (!theirs) return no('The handle is already verified on this account as somebody else’s.');
       const anchor = anchorOf(known);
       if (anchor) return anchor;

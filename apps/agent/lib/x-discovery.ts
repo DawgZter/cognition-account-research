@@ -14,15 +14,23 @@
 //   3. Something independent.  For a person who already has a verified handle, that handle is the check:
 //      a candidate that is the same handle confirms it, and any other candidate is dropped. For a person
 //      with none, the candidate becomes a verified handle in one of two ways. When the lookup answered
-//      from a record that carries the very LinkedIn address the account holds for the person, and their
-//      full name, with no caution of its own, the address is the tie and the handle stands on the lookup.
-//      Failing that, an independent public page has to tie it to them: a check made by the corroboration
-//      module handed in as `corroborate`. With neither, the candidate is used for nothing.
+//      with exactly one account, from a record it says it matched by the very LinkedIn address the
+//      account holds for the person and by their full name, and stated a list of cautions that is
+//      empty, the address is the tie and the handle stands on the lookup (lookupTie below says all of
+//      what is asked, and anything short of it is no tie). Failing that, an independent public page has
+//      to tie it to them: a check made by the corroboration module handed in as `corroborate`. With
+//      neither, the candidate is used for nothing.
 //      A verified handle is one that stands on something this server asked for itself
 //      (lib/x-authorship.ts). A handle a provider's profile states for the person is not one: it is
 //      another index's record, and the two can carry the same upstream record, so the lookup suggesting
 //      that same handle confirms nothing. That person is treated as having no handle, and what the
 //      lookup suggests goes to the check.
+//      A handle that stands on an earlier answer of this lookup is not a check on a later one either:
+//      it is the same lookup. When the lookup is made again for such a person, the later answer is the
+//      one that counts. The same handle tied again stands on the new answer. Any other answer the lookup
+//      finishes withdraws the tie: the handle becomes a candidate, what was read as theirs on it is
+//      withheld, and the public check can still confirm it. A lookup that did not finish changes
+//      nothing. A handle a public page confirms is never touched by any of this.
 //
 // What is private stays in this file's memory and nowhere else. The address is never written to the
 // account record, a step, an error, a log or a tool's answer, and neither is a candidate handle that was
@@ -62,9 +70,10 @@ import { randomUUID } from 'node:crypto';
 import { deeplineStatus, ProviderError, runPlay } from './deepline.ts';
 import { publicUrl, type SignalDeps } from './signals.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type Person, type Run } from './store.ts';
+import { independent, LOOKUP_MATCH, standingOf } from './x-authorship.ts';
 import { companyLike, profileHandle } from './x-handles.ts';
-import { xHandle } from './x-search.ts';
-import { ensureXState, handleOwner, keepHandles, verifiedHandles, xState, type XDiscovery, type XHandleCandidate } from './x-signals.ts';
+import { xHandle, xSearchStatus } from './x-search.ts';
+import { ensureXState, handleOwner, handleStanding, keepHandles, surveyedHandles, verifiedHandles, withdrawLookup, xState, type XDiscovery, type XHandleCandidate } from './x-signals.ts';
 
 // ---------------------------------------------------------------- Settings
 export const PROFILE_MCP = { url: 'https://niamonx-profile-mcp.vercel.app/api/mcp', tool: 'find_professional_x_profile', protocol: '2025-06-18', timeoutMs: 45_000, attempts: 2 };
@@ -351,9 +360,8 @@ export type LookupFlag = (typeof LOOKUP_FLAGS)[number];
 const NO_MATCH_REASONS = ['no_index_record', 'identity_not_corroborated', 'no_x_profile_in_record'] as const;
 type NoMatchReason = (typeof NO_MATCH_REASONS)[number];
 type Looked =
-  // `anchored` is the lookup's own word that the record it used is the person's: it carries the very
-  // LinkedIn address the account holds for them, and their full name, and it raised no caution. Nothing
-  // else of what the lookup says about its match is acted on.
+  // `anchored` is the lookup's own word that the record it used is the person's, in full (lookupTie).
+  // Nothing else of what the lookup says about its match is acted on.
   | { outcome: 'candidate'; handle: string; hints: string[]; flags: LookupFlag[]; anchored: boolean }
   | { outcome: 'no_match'; reason?: NoMatchReason; flags: LookupFlag[] }
   | { outcome: 'ambiguous'; flags: LookupFlag[] }
@@ -412,9 +420,47 @@ export function readLookup(result: any): Looked {
   // The tie is the address, and it has to be the one this server asked with. A record matched by name
   // and company, a name that only partly agrees, or any caution the lookup raised about the record it
   // used, is not a tie: the candidate then goes to the public check like any other.
-  const identity = payload.identity && typeof payload.identity === 'object' ? (payload.identity as Record<string, unknown>) : {};
-  const anchored = identity.anchor === 'linkedin_url' && identity.linkedin === 'match' && identity.name === 'full' && flags.length === 0;
-  return { outcome: 'candidate', handle: [...handles.values()][0], hints: [], flags, anchored };
+  return { outcome: 'candidate', handle: [...handles.values()][0], hints: [], flags, anchored: lookupTie(payload) };
+}
+// The words of the lookup's contract for the record's employer and for the address it was given that
+// leave a tie standing: the ones that agree, and the ones that say nothing either way. Its other words
+// do not: `mismatch` and `not_matched` are contradictions, and `set_aside` is a lookup that had to drop
+// the address because it led to somebody else.
+const EMPLOYER_OK = ['current', 'past', 'not_in_record', 'not_provided'];
+const EMAIL_OK = ['matched', 'unknown', 'not_provided'];
+// Whether one of those two optional words leaves the tie standing. Absent or null is nothing said. Any
+// other value has to be one of the words above: a contradiction, a word this server does not know, and
+// anything that is not a word at all are refused, whatever the list of cautions says.
+const leavesTie = (word: unknown, ok: string[]) => word === undefined || word === null || (typeof word === 'string' && ok.includes(word));
+// Whether the lookup's result, as it came, ties its one account to the person asked about. Four things
+// make the tie, and each has to be stated and be the word that ties. One that is absent, null, of
+// another type or any other word is no tie, and nothing is read into it:
+//   status       found
+//   candidates   a list of exactly one entry. Two entries are two accounts even when they agree
+//   flags        a list, and empty. No list is not “no caution”, and neither is a list holding a caution
+//                this server has no name for, or anything that is not a caution's name
+//   identity     the record was matched by the LinkedIn address (`anchor` and `linkedin`), and by the
+//                full name
+// Those four are sufficient, by the lookup's own contract. What it says beside them of the employer
+// (`companyDomain`) and of the address it was given (`email`) does not make the tie and is not asked
+// for: absent or null, the tie stands. When either is stated it has to be one of the contract's words
+// that agree or say nothing (EMPLOYER_OK, EMAIL_OK). A record that names no employer, a request that
+// gave none, a past employer, an address it could not place or was not given: each is neutral, and so
+// is it when a personal address was sent with the request. A contradiction, an address the lookup set
+// aside, a word this server does not know and a value that is no word stop the tie, also when the
+// list of cautions is empty: the handle goes to the public check, as it would have with the caution.
+// This reads the fields of the lookup's contract as its answers carry them. It is exported for tests.
+export function lookupTie(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  const result = payload as Record<string, unknown>;
+  if (result.status !== LOOKUP_MATCH.status) return false;
+  if (!Array.isArray(result.candidates) || result.candidates.length !== LOOKUP_MATCH.candidates) return false;
+  if (!Array.isArray(result.flags) || result.flags.length !== 0) return false;
+  const identity = result.identity;
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) return false;
+  const said = identity as Record<string, unknown>;
+  if (said.anchor !== LOOKUP_MATCH.anchor || said.linkedin !== LOOKUP_MATCH.linkedin || said.name !== LOOKUP_MATCH.name) return false;
+  return leavesTie(said.companyDomain, EMPLOYER_OK) && leavesTie(said.email, EMAIL_OK);
 }
 async function lookUp(session: Session, id: number, args: Record<string, string>, sleep: (ms: number) => Promise<unknown>): Promise<Looked> {
   for (let attempt = 1; ; attempt++) {
@@ -470,10 +516,24 @@ const CAUTIONS: Record<LookupFlag, string> = {
   email_not_matched: ' The address found for them is not one the record carries.',
   email_set_aside: ' The address found for them did not lead to their record, and the lookup went on without it.',
 };
-type Settled = Omit<XDiscovery, 'runId' | 'at' | 'attempts'> & { candidate?: XHandleCandidate };
+// What is added when a handle held on an earlier answer of this lookup is no longer tied by it.
+const WITHDRAWN = ' A handle held for them on an earlier answer of this lookup is no longer tied to them by it. It is a candidate again, and is not used unless a public page confirms it.';
+// What is said in place of a `verified` outcome whose handle no longer stands: the tie was a lookup's,
+// and it is read against the account each time (lib/x-authorship.ts).
+const NO_LONGER_TIED =
+  'A profile lookup answered with an X handle for them, and what tied it to them no longer holds: the name or the LinkedIn address the account holds for them has changed, a later answer said otherwise, or the tie was saved with less than is asked of one now. The handle is a candidate and is not used unless a public page confirms it.';
+const CHANGED_MEANWHILE = ' What the account holds for them changed while the lookup was out, so its answer is not kept and the lookup is made again.';
+const CONTESTED = ' An earlier lookup gave the same handle to somebody else on this account, so it is nobody’s until a public page says whose it is.';
+// `candidate` is a handle to save with its evidence. `withdraw` are handles held for this person on an
+// earlier answer of the lookup which this answer no longer ties to them. Neither is part of the outcome
+// that is saved.
+type Settled = Omit<XDiscovery, 'runId' | 'at' | 'attempts'> & { candidate?: XHandleCandidate; withdraw?: string[] };
+// The handles already verified as one person's, by what they stand on: `firm` on a public page this
+// server read, `byLookup` on an earlier answer of this lookup alone.
+type Holding = { firm: string[]; byLookup: string[] };
 // `own` are the handles already verified as this person's. `prior` is how their last lookup ended, when
 // it is still to be built on: what each provider answered then is not asked for again.
-async function discoverOne(account: Account, person: Person, own: string[], prior: XDiscovery | undefined, session: Session, id: number, deps: DiscoveryDeps): Promise<Settled> {
+async function discoverOne(account: Account, person: Person, own: Holding, prior: XDiscovery | undefined, session: Session, id: number, deps: DiscoveryDeps): Promise<Settled> {
   const end = (outcome: XDiscovery['outcome'], email: EmailStage | undefined, settled: boolean, more = ''): Settled => ({
     key: person.key,
     outcome,
@@ -497,13 +557,36 @@ async function discoverOne(account: Account, person: Person, own: string[], prio
   const looked = await lookUp(session, id, { expected_name: person.name, linkedin_url: linkedin, company_domain: domain, ...(address ? { email: address } : {}) }, deps.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms))));
   // The lookup's cautions about the record it used are kept with the outcome, as words of our own.
   const flags = looked.outcome === 'error' ? [] : looked.flags;
-  const noted = (settled: Settled): Settled => (flags.length ? { ...settled, flags, detail: settled.detail + flags.map((flag) => CAUTIONS[flag]).join('') } : settled);
+  const company = { domain, name: account.identity.name };
+  // What this answer ties to the person, when it ties anything. The lookup's own word comes first
+  // (lookupTie), and whether a personal address was sent with the request has no part in it. Then the
+  // handle with its evidence has to pass the very rule every reader holds a saved one to, against this
+  // person as the account holds them (lib/x-authorship.ts), so nothing is saved here that would not be
+  // read as a tie.
+  const tieOf = (handle: string): XHandleCandidate => ({ handle, owner: 'person', person: person.name, evidence: { kind: 'lookup', person: person.key, linkedinUrl: linkedin, name: person.name, handle, match: { ...LOOKUP_MATCH, flags: [] } } });
+  const offered = looked.outcome === 'candidate' && looked.anchored && !companyLike(looked.handle, company) ? tieOf(looked.handle) : undefined;
+  const answered = offered && standingOf(offered, account.people) === 'lookup' ? offered : undefined;
+  // A handle held on an earlier answer of this lookup is held to this one. Tied again, it stands on the
+  // new answer. Any other answer the lookup finished withdraws it. One that did not finish says nothing.
+  // The same handle is the same whatever the case it is written in, and the one the account holds keeps
+  // the spelling it is held under, as a handle a page confirms does when the lookup suggests it again.
+  const again = answered ? own.byLookup.find((handle) => handle.toLowerCase() === answered.handle.toLowerCase()) : undefined;
+  const tied = answered && again ? tieOf(again) : answered;
+  const withdraw = looked.outcome === 'error' ? [] : own.byLookup.filter((handle) => handle !== again);
+  // The lookup's cautions and what was withdrawn go with the outcome. A handle that is withdrawn and
+  // confirmed by a public page in the same breath is not said to be a candidate.
+  const noted = (settled: Settled): Settled => {
+    const lapsed = withdraw.filter((handle) => handle.toLowerCase() !== settled.candidate?.handle.toLowerCase());
+    return { ...settled, ...(flags.length ? { flags } : {}), ...(withdraw.length ? { withdraw } : {}), detail: settled.detail + flags.map((flag) => CAUTIONS[flag]).join('') + (lapsed.length ? WITHDRAWN : '') };
+  };
   const rest = unfinished ? UNFINISHED : '';
-  // A person who already has a verified handle keeps it whatever the lookup says. The handle they have
-  // is the independent check on what the lookup suggests: the same handle confirms it, and anything else
-  // the lookup returns is dropped.
-  if (own.length) {
-    const same = looked.outcome === 'candidate' ? own.find((handle) => handle.toLowerCase() === looked.handle.toLowerCase()) : undefined;
+  // A person who already has a handle that a public page confirms keeps it whatever the lookup says. The
+  // handle they have is the independent check on what the lookup suggests: the same handle confirms it,
+  // and anything else the lookup returns is dropped. A handle held on the lookup alone is no such check.
+  // It is kept through a lookup that did not finish, and otherwise goes by what this answer ties.
+  const kept = own.firm.length ? own.firm : looked.outcome === 'error' ? own.byLookup : [];
+  if (kept.length) {
+    const same = looked.outcome === 'candidate' ? kept.find((handle) => handle.toLowerCase() === looked.handle.toLowerCase()) : undefined;
     if (same) return noted({ ...end('confirmed_existing', email, !unfinished, rest), handle: same });
     const said =
       looked.outcome === 'error'
@@ -523,12 +606,11 @@ async function discoverOne(account: Account, person: Person, own: string[], prio
       : end('lookup_error', email, false, looked.transient ? ' It can be asked again.' : looked.down ? ' The lookup says it cannot answer until it is put right on its side.' : ' It answered in a way this server could not read.');
   if (looked.outcome === 'ambiguous') return noted(end('ambiguous', email, !unfinished, rest));
   if (looked.outcome === 'no_match') return noted(end('no_match', email, !unfinished, (looked.reason ? NO_MATCH[looked.reason] : '') + rest));
-  if (companyLike(looked.handle, { domain, name: account.identity.name })) return noted(end('candidate_unconfirmed', email, true, ' The profile it suggested is the company’s own account.'));
+  if (companyLike(looked.handle, company)) return noted(end('candidate_unconfirmed', email, true, ' The profile it suggested is the company’s own account.'));
 
   // The lookup answered from a record tied to this person by the address the account holds for them.
   // That is the independent thing, and the handle stands on it without a public page (lib/x-authorship.ts).
-  if (looked.anchored)
-    return noted({ ...end('verified', email, true, ''), handle: looked.handle, detail: HELD_ON_A_LOOKUP + (flags.length ? flags.map((flag) => CAUTIONS[flag]).join('') : ''), candidate: { handle: looked.handle, owner: 'person', person: person.name, evidence: { kind: 'lookup', person: person.key, linkedinUrl: linkedin } } });
+  if (tied) return noted({ ...end('verified', email, true), handle: tied.handle, detail: HELD_ON_A_LOOKUP, candidate: tied });
 
   // The candidate is handed to the one check that can make it more than a candidate.
   if (!deps.corroborate) return noted(end('awaiting_corroboration', email, false, ' This server has no check that could confirm it yet.'));
@@ -594,23 +676,51 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
     // They do not: what they hold is a candidate. The outcome is read as that, and nothing is bought again
     // for it, since the lookup was made. The public check is what can confirm the candidate.
     const lapsed = !own.length && (prior.outcome === 'confirmed_existing' || prior.outcome === 'kept_existing');
+    // An outcome that says a handle was verified, for somebody who holds none that stands, was a
+    // lookup's tie that no longer holds: the person's name or address changed, a later answer withdrew
+    // it, or it was saved with less than the rule asks. It is read as the candidate it now is. Nothing
+    // is bought again for it either: the public check is what can confirm it, at no provider's cost.
+    const undone = !own.length && prior.outcome === 'verified';
     return {
       key: person.key,
       name: person.name,
-      outcome: lapsed ? 'candidate_unconfirmed' : prior.outcome,
+      outcome: lapsed || undone ? 'candidate_unconfirmed' : prior.outcome,
       email: prior.email,
-      detail: (lapsed ? HELD_ON_A_PROFILE : prior.detail) + (step === 'tried_out' ? ' It has been tried as often as it will be in this run.' : ''),
+      detail: (lapsed ? HELD_ON_A_PROFILE : undone ? NO_LONGER_TIED : prior.detail) + (step === 'tried_out' ? ' It has been tried as often as it will be in this run.' : ''),
       ...handle,
       next: step === 'settled' || step === 'tried_out' ? 'none' : step,
     };
   };
-  const report = (record: Account, status: 'done' | 'nothing_to_do' | 'unavailable' | 'in_progress', note: string, more: Record<string, unknown> = {}) => ({
-    status,
-    people: everyone(record).map((person) => standing(record, person, latest(record).get(person.key), holdings(record).get(person.key) ?? [])),
-    allowance: { allowed, used: used(record) },
-    note,
-    ...more,
-  });
+  // The published people who hold a verified handle that no survey of this run has asked for. A handle
+  // verified by this call is read by nothing until a survey is made, and this call makes none: it has
+  // the lookup's permissions and allowance, and the search has its own. So they are named for the caller,
+  // on a server that can search X at all.
+  const unread = (record: Account) => {
+    if (!xSearchStatus(env).ready) return [];
+    const { read, unconfirmed } = surveyedHandles(record);
+    const own = holdings(record);
+    return everyone(record)
+      .filter((person) => {
+        const handles = (own.get(person.key) ?? []).map((handle) => handle.toLowerCase());
+        return handles.length > 0 && !handles.some((handle) => read.has(handle) || unconfirmed.has(handle));
+      })
+      .map((person) => ({ key: person.key, name: person.name }));
+  };
+  const report = (record: Account, status: 'done' | 'nothing_to_do' | 'unavailable' | 'in_progress', note: string, more: Record<string, unknown> = {}) => {
+    const toSurvey = unread(record);
+    return {
+      status,
+      people: everyone(record).map((person) => standing(record, person, latest(record).get(person.key), holdings(record).get(person.key) ?? [])),
+      allowance: { allowed, used: used(record) },
+      note:
+        note +
+        (toSurvey.length
+          ? ` \`toSurvey\` names ${plural(toSurvey.length, 'person', 'people')} with a verified handle whose posts no survey of this run has read. Call search_x_posts with no \`query\` next, before any further question: a search request is kept for each of them until then.`
+          : ''),
+      ...(toSurvey.length ? { toSurvey } : {}),
+      ...more,
+    };
+  };
   const who = (record: Account) => everyone(record).filter((person) => due(record, person, latest(record).get(person.key)));
   const NOBODY_LEFT = 'Everybody published has been looked up, and nothing was asked or paid for by this call. A person marked `retry_by_name` is tried again only when their key is given in `retry`.';
   // With nobody due on the record as it was read, or no lookup to ask, the call ends here and writes nothing.
@@ -675,6 +785,12 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
     // Whose handles stand, and what each person's last lookup left, as the record had them when the
     // place was taken.
     const own = holdings(claimed);
+    // Which of those handles stand on an earlier answer of this lookup alone, and which on a public page.
+    const onLookup = new Set(verifiedHandles(claimed).filter((entry) => handleStanding(claimed, entry) === 'lookup').map((entry) => entry.handle.toLowerCase()));
+    const holdingOf = (person: Person): Holding => {
+      const handles = own.get(person.key) ?? [];
+      return { firm: handles.filter((handle) => !onLookup.has(handle.toLowerCase())), byLookup: handles.filter((handle) => onLookup.has(handle.toLowerCase())) };
+    };
     // What a person's last lookup left to build on. One that settled and went stale starts afresh.
     const earlier = (person: Person) => {
       const prior = latest(claimed).get(person.key);
@@ -693,35 +809,61 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
         // Before each further batch the round makes sure the place is still its own. One that lost it
         // asks about nobody else: whoever took the place is asking about the same people.
         if (start > 0 && !(await renew())) break;
-        results.push(...(await Promise.all(asked.slice(start, start + discoveryLimits.together).map((person, index) => discoverOne(claimed, person, own.get(person.key) ?? [], earlier(person), session, start + index + 1, deps)))));
+        results.push(...(await Promise.all(asked.slice(start, start + discoveryLimits.together).map((person, index) => discoverOne(claimed, person, holdingOf(person), earlier(person), session, start + index + 1, deps)))));
       }
     }
     // A profile suggested for more than one person is nobody's: a result can only ever be its own member's.
     const suggested = results.flatMap((result) => (result.candidate ? [result.candidate.handle.toLowerCase()] : []));
-    for (const result of results)
-      if (result.candidate && suggested.filter((handle) => handle === result.candidate!.handle.toLowerCase()).length > 1)
-        Object.assign(result, { candidate: undefined, handle: undefined, outcome: 'candidate_unconfirmed', settled: true, detail: SENTENCES.candidate_unconfirmed + ' The same profile was suggested for more than one person.' });
+    // That holds for a lookup's tie as for a page: one index that gives one handle to two people has tied
+    // it to neither, so a tie either of them held on an earlier answer is withdrawn with it.
+    for (const result of results) {
+      const shared = result.candidate && suggested.filter((handle) => handle === result.candidate!.handle.toLowerCase()).length > 1 ? result.candidate : undefined;
+      if (!shared) continue;
+      Object.assign(result, {
+        candidate: undefined,
+        handle: undefined,
+        outcome: 'candidate_unconfirmed',
+        settled: true,
+        detail: SENTENCES.candidate_unconfirmed + ' The same profile was suggested for more than one person.',
+        ...(shared.evidence.kind === 'lookup' ? { withdraw: [...(result.withdraw ?? []), shared.handle] } : {}),
+      });
+    }
     // Set afresh each time the change is applied, as any change that reports to its caller must be.
-    const kept: { refused: { handle: string; reason: string }[]; mine: boolean } = { refused: [], mine: false };
+    const kept: { refused: { handle: string; reason: string; contested?: true }[]; unsound: string[]; mine: boolean } = { refused: [], unsound: [], mine: false };
     const after = await updateAccount(domain, (a) => {
       const state = ensureXState(a);
       kept.refused = [];
+      kept.unsound = [];
       kept.mine = state.discovering?.by === by;
       // Only the round that still holds the place writes. One that lost it was held up for longer than a
       // place lasts, and the round that took it over asked about the same people: its handles and
       // outcomes are the later ones, and its place is its own to give up.
       if (!kept.mine) return false;
-      kept.refused = keepHandles(a, results.flatMap((result) => (result.candidate ? [result.candidate] : []))).refused;
+      // What a later answer no longer ties is withdrawn first, for the person it was held for and only
+      // while it is still held on a lookup. A handle a public page has come to confirm is left alone.
+      for (const result of results) for (const handle of result.withdraw ?? []) withdrawLookup(a, handle, result.key, 'answer_changed');
+      // A lookup's tie was worked out on the record as it was when the round began. It is saved only if
+      // it is still a tie on the record as it is now: the person can have been renamed, or given another
+      // LinkedIn address, while the lookup was out. One that is not is kept nowhere, as a handle that was
+      // never confirmed is kept nowhere.
+      const sound: XHandleCandidate[] = [];
+      for (const result of results) {
+        if (!result.candidate) continue;
+        if (result.candidate.evidence.kind !== 'lookup' || independent(result.candidate, a.people)) sound.push(result.candidate);
+        else kept.unsound.push(result.key);
+      }
+      kept.refused = keepHandles(a, sound).refused;
       const at = now();
       const before = new Map((state.discovery ?? []).map((entry) => [entry.key, entry]));
       // An outcome belongs to the run the round was made in, whichever run the account is on by now.
-      const fresh: XDiscovery[] = results.map(({ candidate, ...result }) => {
+      const fresh: XDiscovery[] = results.map(({ candidate, withdraw, ...result }) => {
         // A handle already verified as somebody else's stays theirs.
-        const refused = candidate && kept.refused.some((one) => one.handle === candidate.handle);
+        const refused = candidate ? kept.refused.find((one) => one.handle === candidate.handle) : undefined;
         const last = before.get(result.key);
         const attempts = last && last.runId === runId ? last.attempts + 1 : 1;
+        if (kept.unsound.includes(result.key)) return { ...result, handle: undefined, outcome: 'candidate_unconfirmed', detail: SENTENCES.candidate_unconfirmed + CHANGED_MEANWHILE, settled: false, runId, at, attempts };
         return refused
-          ? { ...result, handle: undefined, outcome: 'candidate_unconfirmed', detail: SENTENCES.candidate_unconfirmed + ' The handle is already verified as somebody else’s.', settled: true, runId, at, attempts }
+          ? { ...result, handle: undefined, outcome: 'candidate_unconfirmed', detail: SENTENCES.candidate_unconfirmed + (refused.contested ? CONTESTED : ' The handle is already verified as somebody else’s.'), settled: true, runId, at, attempts }
           : { ...result, runId, at, attempts };
       });
       state.discovery = [...(state.discovery ?? []).filter((entry) => !fresh.some((one) => one.key === entry.key)), ...fresh].slice(-200);

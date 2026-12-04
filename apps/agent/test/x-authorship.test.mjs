@@ -26,7 +26,7 @@ Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 
 const { emptyAccount, newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const rule = await import('../lib/x-authorship.ts');
 const signals = await import('../lib/signals.ts');
-const { attachProfileHandle, candidateHandles, listXHandles, verifiedHandles, verifyPageHandles, xState } = await import('../lib/x-signals.ts');
+const { attachProfileHandle, candidateHandles, keepHandles, listXHandles, verifiedHandles, verifyPageHandles, withdrawLookup, xState } = await import('../lib/x-signals.ts');
 const { candidateLabel, candidateLimits, checkCandidates } = await import('../lib/x-candidates.ts');
 const { corroborateXCandidate, embeddedProfile } = await import('../lib/x-identity.ts');
 const { groupOnX } = await import('../lib/x-coverage.ts');
@@ -34,6 +34,10 @@ const { xTools } = await import('../lib/x-tools.ts');
 
 const text = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
 const PROVIDER = 'Crustdata, through Deepline';
+// The answer of a profile lookup that ties a handle to a person, as it is saved with the handle
+// (lib/x-discovery.ts), and the address one invented person was asked about by.
+const TIE = { status: 'found', candidates: 1, anchor: 'linkedin_url', linkedin: 'match', name: 'full', flags: [] };
+const LINKEDIN_ADA = 'https://www.linkedin.com/in/ada-lovelace';
 
 // ---------------------------------------------------------------- Stand-ins
 // GitHub's API and X's embed service. A GitHub user comes back with everything GitHub returns for one,
@@ -109,13 +113,18 @@ test('a handle stands only on what this server read for itself, and a post is re
   const page = { handle: 'pagehandle', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'page', url: 'https://example.com/team', tie: 'card', shown: 'Ada Lovelace → x.com/pagehandle' } };
   const anchored = (anchor) => ({ handle: 'anchored', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'anchor', url: 'https://github.com/ada', anchor, shown: 'Shown.', person: 'ada' } });
   const provider = { handle: 'vendor', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'profile', provider: PROVIDER, person: 'grace' } };
-  // A lookup that answered with a handle from a record carrying the LinkedIn address the account holds
-  // for the person is the server's own tie, and stands like a page it read.
-  const looked = { handle: 'lookedup', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'lookup', person: 'ada', linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' } };
+  // A lookup that answered with one handle from a record it matched to the LinkedIn address and the full
+  // name the account holds for the person, with no caution, is the server's own tie. It is saved with
+  // what the tie was, and stands while that agrees with the account (the next test holds every part).
+  const people = { ada: { name: 'Ada Lovelace', linkedinUrl: LINKEDIN_ADA }, grace: { name: 'Grace Hopper', linkedinUrl: 'https://www.linkedin.com/in/grace-hopper' } };
+  const looked = { handle: 'lookedup', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'lookup', person: 'ada', linkedinUrl: LINKEDIN_ADA, name: 'Ada Lovelace', handle: 'lookedup', match: TIE } };
   // A provider's profile is never evidence, and neither is one handed back as if it were a page.
-  assert.deepEqual([page, looked, anchored('GitHub profile'), anchored('personal site'), anchored('professional bio'), anchored('company page'), provider, anchored('provider profile'), { handle: 'bare' }, undefined].map(rule.independent), [true, true, true, true, true, true, false, false, false, false]);
+  const kinds = [page, looked, anchored('GitHub profile'), anchored('personal site'), anchored('professional bio'), anchored('company page'), provider, anchored('provider profile'), { handle: 'bare' }, undefined];
+  assert.deepEqual(kinds.map((record) => rule.independent(record, people)), [true, true, true, true, true, true, false, false, false, false]);
+  assert.deepEqual(kinds.map((record) => rule.standingOf(record, people)), ['page', 'lookup', 'page', 'page', 'page', 'page', 'candidate', 'candidate', 'candidate', 'candidate']);
+  // A page stands whoever is on the account. A lookup's tie is to a person, and stands for nobody without them.
+  assert.deepEqual([rule.independent(page, undefined), rule.independent(looked, undefined), rule.independent(looked, {})], [true, false, false]);
 
-  const people = { ada: { name: 'Ada Lovelace' }, grace: { name: 'Grace Hopper' } };
   const handles = [page, provider, looked];
   const post = (canonical, relation, author) => ({ canonical, publisher: 'X', relation, author });
   const read = (source) => rule.unconfirmedPost(source, handles, people);
@@ -146,6 +155,166 @@ test('a handle stands only on what this server read for itself, and a post is re
   assert.equal(rule.readableSignals(saved, [page], people), saved);
   assert.equal(rule.readableSignals(saved, undefined, undefined), saved);
   assert.equal(rule.readableSignals(undefined, handles, people), undefined);
+});
+
+test('a handle held on a lookup stands only while every part of its tie is on the record and agrees with the account: one that only says “lookup” is a candidate, to the agent and the page alike', () => {
+  const people = { ada: { name: 'Ada Lovelace', linkedinUrl: LINKEDIN_ADA }, grace: { name: 'Grace Hopper', linkedinUrl: 'https://www.linkedin.com/in/grace-hopper' } };
+  const sound = { handle: 'lookedup', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'lookup', person: 'ada', linkedinUrl: LINKEDIN_ADA, name: 'Ada Lovelace', handle: 'lookedup', match: TIE } };
+  const saying = (change) => ({ ...sound, evidence: { ...sound.evidence, ...change } });
+  const matched = (change) => saying({ match: { ...TIE, ...change } });
+  const without = (part) => ({ ...sound, evidence: Object.fromEntries(Object.entries(sound.evidence).filter(([name]) => name !== part)) });
+  const stands = (record, among = people) => rule.independent(record, among);
+
+  // The tie as the lookup's round saves it stands. The same address written another way is the same
+  // address, and a name is the same name whatever its case and spacing.
+  assert.deepEqual([stands(sound), rule.tiedByLookup(sound, people), stands(saying({ linkedinUrl: 'http://linkedin.com/in/Ada-Lovelace/?trk=x' })), stands(saying({ name: 'ada  LOVELACE' }))], [true, true, true, true]);
+  assert.deepEqual(rule.LOOKUP_MATCH, { status: 'found', candidates: 1, anchor: 'linkedin_url', linkedin: 'match', name: 'full' });
+  assert.deepEqual(
+    ['https://www.linkedin.com/in/Ada-Lovelace/', 'linkedin.com/in/ada-lovelace?trk=x', 'https://uk.linkedin.com/in/ada%2Dlovelace', 'https://example.com/?next=linkedin.com/in/ada-lovelace', 'https://notlinkedin.com/in/ada-lovelace', 'https://www.linkedin.com/company/ada-lovelace', 'https://www.linkedin.com/in/ada-lovelace/details/', '', undefined].map(rule.linkedinProfile),
+    ['ada-lovelace', 'ada-lovelace', 'ada-lovelace', undefined, undefined, undefined, undefined, undefined, undefined],
+  );
+
+  // Everything short of it is a candidate. First what a record can lack: all that an earlier build
+  // saved, the bare word, and each part by itself.
+  const short = {
+    'as it was first saved, with the address alone': { ...sound, evidence: { kind: 'lookup', person: 'ada', linkedinUrl: LINKEDIN_ADA } },
+    'the word alone': { ...sound, evidence: { kind: 'lookup' } },
+    'no answer saved': without('match'),
+    'no name saved': without('name'),
+    'no handle saved': without('handle'),
+    'no address saved': without('linkedinUrl'),
+    'no person named': without('person'),
+    // What the answer has to have said, and did not.
+    'an answer that is not a record': saying({ match: 'found' }),
+    'an answer that is a list': saying({ match: [TIE] }),
+    'an answer that is null': saying({ match: null }),
+    'no list of cautions': matched({ flags: undefined }),
+    'a null in place of the list': matched({ flags: null }),
+    'a word in place of the list': matched({ flags: 'none' }),
+    'a record in place of the list': matched({ flags: {} }),
+    'a caution': matched({ flags: ['name_partial'] }),
+    'a caution nobody has a name for': matched({ flags: ['something_new'] }),
+    'a list holding nothing readable': matched({ flags: [null] }),
+    'two accounts': matched({ candidates: 2 }),
+    'a count that is not a number': matched({ candidates: '1' }),
+    'an ambiguous answer': matched({ status: 'ambiguous' }),
+    'matched by name and company': matched({ anchor: 'name_and_company' }),
+    'an address the record does not carry': matched({ linkedin: 'not_in_record' }),
+    'part of the name': matched({ name: 'partial' }),
+    // What has to agree with the record it is saved on.
+    'an answer for another handle': saying({ handle: 'somebody_else' }),
+    'a record that is not a handle': { ...sound, handle: '@lookedup' },
+    'another name asked about': saying({ name: 'Ada Byron' }),
+    'half a name asked about': { ...saying({ name: 'Ada' }), person: 'Ada' },
+    'another name saved beside it': { ...sound, person: 'Ada Byron' },
+    'another profile asked about': saying({ linkedinUrl: LINKEDIN_ADA + '-2' }),
+    'an address that only contains hers': saying({ linkedinUrl: 'https://example.com/?next=' + LINKEDIN_ADA }),
+    'a person the account does not hold': saying({ person: 'nobody' }),
+    'a key that is no person': saying({ person: 'constructor' }),
+    'the company’s own account': { ...sound, owner: 'account' },
+    // What a later answer did to it.
+    'a tie that was withdrawn': saying({ withdrawn: { at: AT, runId: 'a-later-run', why: 'answer_changed' } }),
+    'a tie marked withdrawn with nothing said': saying({ withdrawn: null }),
+  };
+  for (const [why, record] of Object.entries(short)) assert.deepEqual([stands(record), rule.standingOf(record, people)], [false, 'candidate'], why);
+
+  // And what the account can have changed since: her name, her address, or that she is on it at all.
+  const since = {
+    'she is on the account under another name': { ...people, ada: { ...people.ada, name: 'Ada King' } },
+    'the account holds another address for her': { ...people, ada: { ...people.ada, linkedinUrl: LINKEDIN_ADA + '-2' } },
+    'the account holds no address for her': { ...people, ada: { name: 'Ada Lovelace' } },
+    'she is no longer on the account': { grace: people.grace },
+    'her key now names somebody else': { ...people, ada: people.grace },
+  };
+  for (const [why, among] of Object.entries(since)) assert.equal(stands(sound, among), false, why);
+
+  // What rests on it follows. Her post is hers while the tie holds. Under any of the above it is a post
+  // on a candidate: the finding that cites it is withheld whole, and so is what was drafted from it.
+  const signals = { findings: [{ id: 'her-own-words', sources: [{ canonical: 'x.com/lookedup/status/190', publisher: 'X', relation: 'employee_statement', author: { name: 'Ada Lovelace', key: 'ada' } }] }, { id: 'from-the-blog', sources: [{ canonical: 'example.com/blog', publisher: 'example.com', relation: 'company_engineering' }] }], tools: [] };
+  const outreach = { findings: ['her-own-words'] };
+  assert.equal(rule.readableSignals(signals, [sound], people), signals);
+  assert.equal(rule.outreachWithheld(outreach, rule.withheldRecords(signals, [sound], people)), false);
+  for (const [why, record] of Object.entries(short).filter(([, record]) => record.handle === 'lookedup')) {
+    const withheld = rule.withheldRecords(signals, [record], people);
+    assert.deepEqual([withheld, rule.readableSignals(signals, [record], people).findings.map((finding) => finding.id), rule.outreachWithheld(outreach, withheld)], [{ findings: ['her-own-words'], tools: [] }, ['from-the-blog'], true], why);
+  }
+  for (const [why, among] of Object.entries(since)) assert.deepEqual(rule.withheldRecords(signals, [sound], among), { findings: ['her-own-words'], tools: [] }, why);
+  // A public page that ties the same handle stands whatever became of the lookup beside it.
+  const paged = { ...sound, evidence: { kind: 'anchor', url: 'https://github.com/ada', anchor: 'GitHub profile', shown: 'Shown.', person: 'ada' } };
+  for (const among of Object.values(since)) assert.equal(rule.readableSignals(signals, [paged], among), signals);
+});
+
+test('a public page outranks a lookup’s tie and is never traded for one, two lookups that disagree leave the handle nobody’s, and a withdrawn tie stays on the record as a candidate', async () => {
+  const domain = 'ranked.example.com';
+  await seed(domain, 'Example Systems', [person('ada-lovelace', 'Ada Lovelace', 'Chief Technology Officer'), person('grace-hopper', 'Grace Hopper', 'VP of Engineering')]);
+  const tiedTo = (key, name, handle) => ({ handle, owner: 'person', person: name, evidence: { kind: 'lookup', person: key, linkedinUrl: 'https://www.linkedin.com/in/' + key, name, handle, match: TIE } });
+  const pageFor = (key, name, handle) => ({ handle, owner: 'person', person: name, evidence: { kind: 'anchor', url: 'https://github.com/' + key, anchor: 'GitHub profile', shown: `${name} gives x.com/${handle} as their X account.`, person: key } });
+  const keeping = async (...candidates) => {
+    const out = {};
+    await updateAccount(domain, (account) => void Object.assign(out, keepHandles(account, candidates)));
+    return out;
+  };
+  const held = async () => {
+    const account = await readAccount(domain);
+    return { verified: verifiedHandles(account).map((record) => record.handle), candidates: candidateHandles(account).map((record) => record.handle), kinds: Object.fromEntries(xState(account).handles.map((record) => [record.handle, record.evidence.kind])) };
+  };
+
+  // A lookup's tie makes a verified handle, listed with how it is known and searched like any other.
+  await keeping(tiedTo('ada-lovelace', 'Ada Lovelace', 'ada_tied'), tiedTo('grace-hopper', 'Grace Hopper', 'grace_tied'));
+  assert.deepEqual(await held(), { verified: ['ada_tied', 'grace_tied'], candidates: [], kinds: { ada_tied: 'lookup', grace_tied: 'lookup' } });
+  assert.equal((await listXHandles(domain)).verified[0].proof, 'A profile lookup answered with this handle from a record that carries Ada Lovelace’s LinkedIn address (https://www.linkedin.com/in/ada-lovelace) and their full name.');
+  // A public page then confirms Ada's. The page becomes the evidence, and a lookup that ties the handle
+  // again afterwards does not take its place: the confirmation this server read is kept.
+  await keeping(pageFor('ada-lovelace', 'Ada Lovelace', 'ada_tied'));
+  await keeping(tiedTo('ada-lovelace', 'Ada Lovelace', 'ada_tied'));
+  assert.deepEqual((await held()).kinds, { ada_tied: 'anchor', grace_tied: 'lookup' });
+  // A provider's profile adds nothing to either, and cannot give one to somebody else.
+  assert.equal((await attachProfileHandle(domain, { person: 'ada-lovelace', handle: 'grace_tied', provider: PROVIDER })).attached, false);
+  assert.deepEqual((await held()).kinds, { ada_tied: 'anchor', grace_tied: 'lookup' });
+
+  // A second lookup gives Grace's handle to Ada. One index has given one handle to two people, so it is
+  // tied to neither: the second is refused, and the first is withdrawn and held as a candidate.
+  const second = await keeping(tiedTo('ada-lovelace', 'Ada Lovelace', 'grace_tied'));
+  assert.deepEqual([second.saved, second.refused.map((one) => [one.handle, one.contested])], [[], [['grace_tied', true]]]);
+  assert.match(second.refused[0].reason, /^Already verified as “Grace Hopper”’s: .* so the handle is nobody’s until a public page says whose it is\.$/);
+  assert.deepEqual(await held(), { verified: ['ada_tied'], candidates: ['grace_tied'], kinds: { ada_tied: 'anchor', grace_tied: 'lookup' } });
+  const withdrawn = xState(await readAccount(domain)).handles.find((record) => record.handle === 'grace_tied');
+  assert.deepEqual([withdrawn.person, withdrawn.evidence.withdrawn.why, withdrawn.evidence.match], ['Grace Hopper', 'given_to_another', TIE]);
+  // She is named as holding a candidate, and what the candidate is is not handed on.
+  const listed = await listXHandles(domain);
+  assert.deepEqual([listed.candidates.map((entry) => entry.key), JSON.stringify(listed).includes('grace_tied')], [['grace-hopper'], false]);
+  // A public page that says whose it is settles it, for the person the page names.
+  await keeping(pageFor('grace-hopper', 'Grace Hopper', 'grace_tied'));
+  assert.deepEqual(await held(), { verified: ['ada_tied', 'grace_tied'], candidates: [], kinds: { ada_tied: 'anchor', grace_tied: 'anchor' } });
+  assert.match((await listXHandles(domain)).verified[1].proof, /A private profile lookup suggested the handle, which by itself would not have been enough\.$/);
+
+  // A tie can also be withdrawn by the lookup's own later answer. Only a handle still held on a lookup,
+  // for the person named, is touched: one a public page confirms is left as it is.
+  await keeping(tiedTo('grace-hopper', 'Grace Hopper', 'grace_second'));
+  const touched = [];
+  await updateAccount(domain, (account) => void touched.splice(0, 9, withdrawLookup(account, 'grace_tied', 'grace-hopper', 'answer_changed'), withdrawLookup(account, 'grace_second', 'ada-lovelace', 'answer_changed'), withdrawLookup(account, 'GRACE_second', 'grace-hopper', 'answer_changed')));
+  assert.deepEqual([touched, await held()], [[false, false, true], { verified: ['ada_tied', 'grace_tied'], candidates: ['grace_second'], kinds: { ada_tied: 'anchor', grace_tied: 'anchor', grace_second: 'lookup' } }]);
+  // The lookup's later answer for the same person takes the withdrawn one's place when it ties again.
+  await keeping(tiedTo('grace-hopper', 'Grace Hopper', 'grace_second'));
+  assert.deepEqual((await held()).verified, ['ada_tied', 'grace_tied', 'grace_second']);
+
+  // Nothing above was asked of the account as it stands later. Grace's LinkedIn address on the account
+  // changes: the tie was to the other address, so the handle held on it is a candidate from that moment,
+  // with nothing rewritten. The handle the page confirms is still hers.
+  await updateAccount(domain, (account) => void (account.people['grace-hopper'].linkedinUrl = 'https://www.linkedin.com/in/grace-hopper-2'));
+  assert.deepEqual(await held(), { verified: ['ada_tied', 'grace_tied'], candidates: ['grace_second'], kinds: { ada_tied: 'anchor', grace_tied: 'anchor', grace_second: 'lookup' } });
+  assert.equal('withdrawn' in xState(await readAccount(domain)).handles.at(-1).evidence, false);
+  // A post saved as her own words on it is withheld by the agent. She still holds a handle a page
+  // confirms, so the public check is owed nothing for this one, as for any second candidate.
+  await updateAccount(domain, (account) => {
+    account.signals = { status: 'available', runId: account.run.id, startedAt: account.run.startedAt, orgs: [], tools: [], findings: [{ id: 'on-a-lapsed-tie', title: 'A stand-in finding', summary: 'What the post says.', kind: 'Engineering work', strength: 'moderate', people: [{ name: 'Grace Hopper', key: 'grace-hopper' }], sources: [cited('https://x.com/grace_second/status/1900000000000000009', 'X', 'employee_statement', { name: 'Grace Hopper', key: 'grace-hopper' }, 'A stand-in for a post.')], ...stamp }] };
+  });
+  const lapsed = await readAccount(domain);
+  assert.deepEqual([signals.withheldSignals(lapsed), signals.standingSignals(lapsed).findings, groupOnX(lapsed, {}).candidatesUnchecked], [{ findings: ['on-a-lapsed-tie'], tools: [] }, [], []]);
+  // With the address put back, the tie holds again and the finding is read again, as it was saved.
+  await updateAccount(domain, (account) => void (account.people['grace-hopper'].linkedinUrl = 'https://www.linkedin.com/in/grace-hopper'));
+  const back = await readAccount(domain);
+  assert.deepEqual([signals.withheldSignals(back), signals.standingSignals(back) === back.signals], [{ findings: [], tools: [] }, true]);
 });
 
 test('what X’s embed service returns is read for one account’s own bio and links, and nobody else’s', () => {

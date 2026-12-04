@@ -351,7 +351,7 @@ const heldHandles = (account: Account): XHandleRecord[] => (account as Account &
 function xAuthor(account: Account, handle: string, shownAs?: string): { author: SignalPerson; link?: 'company' | 'person'; candidate?: true } {
   const record = heldHandles(account).find((entry) => entry.handle.toLowerCase() === handle.toLowerCase());
   if (!record) return { author: { name: withHandle(shownAs, handle) } };
-  if (!independent(record)) return { author: { name: withHandle(shownAs, handle) }, candidate: true };
+  if (!independent(record, account.people)) return { author: { name: withHandle(shownAs, handle) }, candidate: true };
   if (record.owner === 'account') return { author: { name: clean(account.identity.name) || shownAs || '@' + handle }, link: 'company' };
   // The person the evidence names by key, and otherwise the one person on the account by that name.
   const evidence = record.evidence;
