@@ -248,7 +248,17 @@ The account agent and its specialists, including the signals scout, use the shar
 
 The tier is asked for by its exact name. Nothing substitutes priority, the SDK's `fast` alias for it, or the `openai/gpt-6.2-sol-fast` catalog model. If Gateway or OpenAI refuses the tier, the model call fails and the run is recorded as failed with that error. [OpenAI Ultrafast mode](https://developers.openai.com/api/docs/guides/ultrafast-mode)
 
-`RESEARCH_MODEL` names another choice: `scripted` for the fixed pass with no model, `openai:gpt-6.2-sol` for the same model and settings on `OPENAI_API_KEY` without Gateway, or any other Gateway id or `anthropic[:id]`, `openai[:id]`, `chatgpt[:id]`, which run as named on the provider's defaults with no reasoning or tier set. With no `RESEARCH_MODEL`, a server that has `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` uses that key before Gateway, and a machine with no credential runs the scripted pass. Eve reads the agent's model when it builds, so a changed setting takes effect on the next deployment.
+`RESEARCH_MODEL=openai:gpt-6.2-sol` asks OpenAI directly for the same model, on `OPENAI_API_KEY`, with the same two settings. The label then reads `openai/gpt-6.2-sol, medium reasoning, ultrafast tier`. What changes is who runs each built-in:
+
+| Part | Through AI Gateway | On an OpenAI key |
+| --- | --- | --- |
+| Model calls | Gateway, with the project's own identity. | OpenAI's Responses API through Eve's `openai()` helper, which reads `OPENAI_API_KEY`. The OpenAI adapter Eve ships takes `serviceTier: "ultrafast"` by that name and sends it as `service_tier`. |
+| Context window | Read by Eve from the Gateway model catalog. | 200,000 tokens, which `lib/agent-model.ts` sets for every model it builds from a key. Eve compacts a session by this number. |
+| The thread's search (`public_search`) | Parallel in `turbo` mode, in one step asked of the agent's model. | The same search. That one step still goes through Gateway, asked of `openai/gpt-6.2-sol` at the same reasoning and tier, so the server has to reach Gateway as well. Without that the tool answers `unavailable` and makes no call. |
+| Signals search (`web_search`) | Parallel, through Gateway. | OpenAI's own web search. Eve gives a direct OpenAI model its vendor's search and does not apply `provider: 'parallel'` to it. |
+| Page reads (`read_source`, Eve's `web_fetch`) | The server's own fetch. | The same. |
+
+`RESEARCH_MODEL` names another choice: `scripted` for the fixed pass with no model, `openai:gpt-6.2-sol` for the same model and settings on `OPENAI_API_KEY` (the table above), or any other Gateway id or `anthropic[:id]`, `openai[:id]`, `chatgpt[:id]`, which run as named on the provider's defaults with no reasoning or tier set. With no `RESEARCH_MODEL`, a server that has `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` uses that key before Gateway, and a machine with no credential runs the scripted pass. Eve reads the agent's model when it builds, so a changed setting takes effect on the next deployment.
 
 `GET /eve/v1/research` reports the choice as `model`, `reasoning` and `serviceTier`, and each run record keeps the label it was admitted with, for example `openai/gpt-6.2-sol via AI Gateway, medium reasoning, ultrafast tier`. These are what the server asks for. The tier a call was actually served on is in the provider's response.
 
