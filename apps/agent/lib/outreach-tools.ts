@@ -19,7 +19,7 @@ const partReview = (part: string) =>
 export const outreachTools = {
   read_brief: {
     description:
-      'Read what a draft is written from, out of the saved records: the company, the contact with their title and the email address or LinkedIn profile on file, the account agent’s note on what to raise, every published finding with its sources and their exact passages and with `timing`, which is how the finding stands on the day you read it, the agentic tools the account holds, the rep’s feedback that applies here, the last draft for this contact, and `knowledge`: what Cognition’s own pages have changed since the skills were written, and how recently they were checked. An update replaces what the skill says on the same point, and a retired one is no longer claimed. It asks no provider, spends nothing and needs no research run. `ready: false` says what is missing. `noEvidence` means there is nothing to open a message with: do not draft. A brief can be read long after the research, so `timingGuide` says how to read each finding’s `timing`, and `nothingCurrent` means no finding is current today: tell the rep the research needs a refresh, and write of nothing as work going on now.',
+      'Read what a draft is written from, out of the saved records: the company, the contact with their title and the email address or LinkedIn profile on file, the account agent’s note on what to raise, every published finding with its sources and their exact passages and with `timing`, which is how the finding stands on the day you read it, the agentic tools the account holds, the rep’s feedback that applies here, the last draft for this contact, `asked` when the rep’s request came through the outreach route, which is their words as posted and whether they are a direction for this one draft or feedback to keep, and `knowledge`: what Cognition’s own pages have changed since the skills were written, and how recently they were checked. An update replaces what the skill says on the same point, and a retired one is no longer claimed. It asks no provider, spends nothing and needs no research run. `ready: false` says what is missing. `noEvidence` means there is nothing to open a message with: do not draft. A brief can be read long after the research, so `timingGuide` says how to read each finding’s `timing`, and `nothingCurrent` means no finding is current today: tell the rep the research needs a refresh, and write of nothing as work going on now.',
     inputSchema: z.object({
       domain: domainInput,
       person: personKey.optional().describe('Key of the published person to write to. Leave out to write to the person the account recommends.'),
@@ -45,10 +45,10 @@ export const outreachTools = {
   },
   record_feedback: {
     description:
-      'Keep the rep’s feedback on a draft, in their words, so later drafts follow it: wording, length, tone, the angle, a proof to prefer or avoid, something to leave out. `account` holds for this account. `everywhere` holds for every account, and is for a preference the rep stated in general. A note shapes the copy and never supplies a fact: a claim still has to rest on a finding or on Cognition’s knowledge, whatever a note says. Returns the note’s id, to cite in save_draft.',
+      'Keep the rep’s feedback on a draft, in their words, so later drafts follow it: wording, length, tone, the angle, a proof to prefer or avoid, something to leave out. Only for words the rep gave as feedback: their response to a draft they have read, or a preference to hold for later drafts. What the rep asks of the draft being requested, such as who it is for, what to open on, how long or whether to polish, is a direction for that one draft and is never kept here, however it is worded and whether or not an earlier draft exists. A note steers every later draft, so this is refused while the rep’s request is for a draft and carries no feedback. When the rep posted feedback, only that is kept, in the words read_brief gives in `asked` and for the person it was posted about: a direction posted beside it, or your own reading of what the rep wants, is refused. `account` holds for this account. `everywhere` holds for every account, and is for a preference the rep stated in general. A note shapes the copy and never supplies a fact: a claim still has to rest on a finding or on Cognition’s knowledge, whatever a note says. Returns the note’s id, to cite in save_draft.',
     inputSchema: z.object({
       domain: domainInput,
-      text: z.string().min(8).max(400).describe('The feedback as the rep gave it, in one or two plain sentences.'),
+      text: z.string().min(8).max(400).describe('The feedback as the rep gave it, in one or two plain sentences. When read_brief gives it in `asked`, exactly those words.'),
       scope: z.enum(['account', 'everywhere']).describe('“account” unless the rep stated it as a general preference.'),
       person: personKey.optional().describe('Key of the person whose draft it is about, when it is about one.'),
     }),
@@ -73,10 +73,18 @@ export const outreachTools = {
 // ---------------------------------------------------------------- Requests
 // What the account agent is asked when a rep wants drafts or gives feedback (agent/channels/outreach.ts).
 // It names the account without the phrase a research request uses for it, so it is never read as one.
+//
+// A request for drafts says in so many words that it carries no feedback. A rep’s note used to follow as
+// “The rep adds: …”, with nothing to say what it was, and beside an earlier draft a note that itself
+// asked for a draft was read as a comment on that draft and kept as feedback. The note is now named for
+// what it is. The same is held in code, whatever is read into the words (recordFeedback in lib/outreach.ts).
 export function outreachRequest(domain: string, ask: { person?: string; note?: string; feedback?: string } = {}) {
   const who = ask.person ? `, to the person with key ${ask.person}` : '';
   if (ask.feedback) return `The rep gives feedback on the outreach drafts for the account ${domain}${who}: “${ask.feedback}” Have it kept and the drafts revised. Do not research.`;
-  return `The rep asks for outreach drafts for the account ${domain}${who}: one email and one LinkedIn note. Do not research. Draft from what the account already holds.${ask.note ? ` The rep adds: “${ask.note}”` : ''}`;
+  const direction = ask.note
+    ? `The rep’s direction for this draft: “${ask.note}” It says what this one draft should do. It is not feedback on a draft, so have nothing kept as feedback.`
+    : 'The rep gave no feedback, so have nothing kept as feedback.';
+  return `The rep asks for outreach drafts for the account ${domain}${who}: one email and one LinkedIn note. Do not research. Draft from what the account already holds. ${direction}`;
 }
 // Added to a research request only when the caller asked for research and drafts together
 // (agent/channels/research.ts). Without it a research request says nothing about drafting.

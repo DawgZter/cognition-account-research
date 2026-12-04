@@ -62,7 +62,7 @@ export const signalTools = {
       unknown: z.string().max(240).optional().describe('The one thing the sources leave open that matters most.'),
       kind: z.enum(['Migration', 'Deadline', 'Hiring', 'Workload', 'Incident', 'Leadership', 'Public ask', 'Engineering work', 'Tooling', 'Funding']).describe('The kind of signal. “Tooling” is a change in how engineering works that is not one team’s use of an agentic tool, which belongs in publish_tool.'),
       strength: z.enum(['strong', 'moderate', 'weak']).describe('How far a rep can lean on it. strong: present work that could be handed off, stated plainly by a dated first-party source, still current, and a source says it presses or names who carries it. moderate: real and current, but the source is indirect, or nothing says it presses and nobody is named. weak: one indirect source, a third party only, or sources that disagree or have aged. Good sourcing alone does not make a finding strong.'),
-      date: z.string().optional().describe('When it happened or falls due, when a source states it: YYYY-MM-DD, YYYY-MM or YYYY. Leave out otherwise, and the latest dated source stands for it. A day it falls due that is still ahead keeps the finding current until that day has passed, however old the source, when the passage you quote from one of its sources states that day. A day no quoted passage states holds nothing up.'),
+      date: z.string().optional().describe('When it happened or falls due, when a source states it: YYYY-MM-DD, YYYY-MM or YYYY. Leave out otherwise, and the latest dated source stands for it. A day it falls due that is still ahead keeps the finding current until that day has passed, however old the source, when the passage you quote from one of its sources states that day as one date, such as “December 12” or “12 December 2026”, and looks ahead to it. A day no quoted passage states holds nothing up: not a number and a month that only share the passage, not a date written with another year, and not one the passage tells of as already over.'),
       state: z
         .enum(['open', 'resolved'])
         .optional()
@@ -133,7 +133,7 @@ export const signalTools = {
             .string()
             .optional()
             .describe(
-              'When the reason is something the source’s passage states that falls today or is still ahead, such as a deadline or the day a decision is made: that date, as the passage’s own words give it and no finer. YYYY-MM-DD when it names the day, YYYY-MM when it names only the month, YYYY when only the year. The reason then stands until that date has passed, however old the source. Leave out when the reason rests on the source being recent.',
+              'When the reason is something the source’s passage states that falls today or is still ahead, such as a deadline or the day a decision is made: that date, as the passage’s own words give it and no finer. YYYY-MM-DD when it names the day, YYYY-MM when it names only the month, YYYY when only the year. The passage has to write it as one date and look ahead to it: a number and a month that only share the passage, a date written with another year, or one the passage tells of as already over is refused. The reason then stands until that date has passed, however old the source. Leave out when the reason rests on the source being recent.',
             ),
         })
         .optional()

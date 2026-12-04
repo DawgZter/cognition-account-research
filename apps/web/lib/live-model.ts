@@ -45,8 +45,9 @@ import {
   type SignalSource,
   type Signals,
 } from './live.ts';
-// When a finding stops standing and which one leads: the agent's own rule, word for word.
-import { leadOf } from './finding-end.ts';
+// When a finding stops standing, which one leads, and whether a saved reason to write now is still
+// carried by what it was recorded on: the agent's own rule, word for word.
+import { leadOf, reasonStands } from './finding-end.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
 // The Logo Link service needs a public client id. Without one the account shows its monogram.
@@ -158,7 +159,9 @@ export function orderFindings(signals: Signals | undefined, nowMs: number): Find
 // when it records the reason (presentBasis in apps/agent/lib/signals.ts) and saves it as `until`, and
 // brings it forward if the finding is later confirmed for fewer days. A reason is also left out once the
 // finding it rests on is recorded as resolved, however far off that moment still is, and so is a reason
-// with no basis, as records saved before that check have.
+// with no basis, as records saved before that check have. One recorded on an event is shown only while
+// the passage saved with it states that event, by the same rule the agent records it with (reasonStands
+// in lib/finding-end.ts), so a reason saved on words that state no such date is left out as well.
 export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const id = account.identity;
   const name = displayName(account);
@@ -377,7 +380,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const readingSignals = held?.status === 'pending' && active;
   const basis = account.outreach?.whyNowBasis;
   const closed = Boolean(basis && held?.findings.some((finding) => finding.id === basis.finding && isResolved(finding)));
-  const whyNow = !closed && Date.parse(basis?.until ?? '') > nowMs ? account.outreach?.whyNow : undefined;
+  const whyNow = !closed && reasonStands(basis, nowMs) ? account.outreach?.whyNow : undefined;
   const outreach = account.outreach && published.has(account.outreach.person) ? { person: account.outreach.person, text: account.outreach.message, whyNow, signals: account.outreach.findings.filter((key) => signalRecords[key]) } : null;
 
   // ---------------------------------------------------------------- Org chart

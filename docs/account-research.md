@@ -99,7 +99,18 @@ Nothing stays timely for a fixed time. The first version let every recent source
 
 Two things keep a finding current past its days: a later source, from whose date the days count again, or a day it falls due that is still ahead. A page read again on a refresh is not a later source.
 
-Records saved before this are read as they are and not rewritten. A reason saved under the earlier 92 days keeps the `until` it was saved with.
+A day counts as stated only when a passage writes it as one date (`statesDate` in `finding-end.ts`). The same check holds a finding’s due day and the `event` of a reason to write now:
+
+| What the passage says, for 11 December 2026 | Stated? |
+| --- | --- |
+| “Regression testing is due December 11.” on a page dated 20 November 2026 | Yes. The year follows from the page’s date: the next such day after it was written. |
+| “We evaluated 11 vendors in December. The pilot ended on November 30, 2026.” | No. A number, a month and a year that only share a passage are not a date. |
+| “We completed the migration on December 11, 2025.” on a page dated 10 January 2026 | No. A year written with the date is the year meant. |
+| “We completed the migration on December 11.” on that page | No. With no year written, words that tell of the date as over mean the one before the page was written. |
+
+Whether words look ahead or back is read from the verb nearest the date and no further. In doubt the day is not stated, and the finding is read by its source’s date and its own days, so an unsupported date makes nothing more pressing than its source does.
+
+Records saved before this are read as they are and not rewritten. A reason saved under the earlier 92 days keeps the `until` it was saved with. Two saved moments are checked again on each read, with no research and no provider: a `currentUntil` that is the end of the finding’s own `date`, which is what a due day was saved as, and the `until` of a reason recorded on an `event`. Each is kept only while a passage on the record still states that day. Where none does, the finding is read by its latest source and the reason is withheld.
 
 A finding saved before `currentUntil` was kept has none, and is read by the same rule from what it does hold, so an old account does not go on leading with what it found long ago:
 
@@ -117,10 +128,20 @@ A third specialist, `outreach`, drafts one email and one LinkedIn connection not
 
 | Request | How | What happens |
 | --- | --- | --- |
-| Drafts for a researched account | `POST /eve/v1/outreach` with `{ "domain", "person"?, "note"? }` | The agent delegates to `outreach`. No research run is opened and no provider is asked. |
+| Drafts for a researched account | `POST /eve/v1/outreach` with `{ "domain", "person"?, "note"? }` | The agent delegates to `outreach`. No research run is opened and no provider is asked. `note` is the rep’s direction for this one draft. It is followed once and never kept as feedback. |
 | Feedback on a draft | `POST /eve/v1/outreach` with `{ "domain", "feedback" }` | The feedback is kept and a new version is drafted. |
 | Research and drafts together | `POST /eve/v1/research` with `{ "domain", "outreach": true }` | The usual run, then drafts to the recommended person. The account page never sends the flag. |
-| Read the result | `GET /eve/v1/outreach?domain=` | Every saved version, and each feedback note with the drafts it shaped. |
+| Read the result | `GET /eve/v1/outreach?domain=` | Every saved version, each feedback note with the drafts it shaped, and each request with how it ended. |
+
+A `POST` answers with `request`, the id of what was asked. The readback lists it under `requests`, the latest first, and a caller waits only while its `status` is `open`:
+
+| `status` | What it means |
+| --- | --- |
+| `open` | The turn has not ended. `drafts` already lists a version saved so far. |
+| `drafted` | The turn ended and saved the versions in `drafts`. |
+| `no_draft` | The turn ended and saved none. `reply` is the agent’s closing answer, which says why. The earlier version is still the copy. |
+| `failed` | The turn failed, or 15 minutes passed with no end reported. `error` says which. |
+| `cancelled` | The turn was stopped. |
 
 ```zsh
 curl -s -X POST localhost:4317/eve/v1/research -H 'content-type: application/json' -d '{"domain":"example.com","outreach":true}'
@@ -128,17 +149,18 @@ curl -s -X POST localhost:4317/eve/v1/outreach -H 'content-type: application/jso
 curl -s 'localhost:4317/eve/v1/outreach?domain=example.com'
 ```
 
-Five rules hold in code (`apps/agent/lib/outreach.ts`), whatever a model writes:
+Six rules hold in code (`apps/agent/lib/outreach.ts`), whatever a model writes:
 
 | Rule | How it is held |
 | --- | --- |
+| A direction is not feedback | Which of the two a rep’s words are comes from the field the caller used, `note` or `feedback`, and the route records it before the turn starts. While a session is answering a request, `record_feedback` keeps only what the rep posted as feedback: the same words, saved as posted, about the person they were posted about. A direction is refused, however it reads and whether or not an earlier draft exists, and so is anything else a model passes, also when feedback was posted beside it. The brief hands the specialist the rep’s words as posted, in `asked`, named for what they are, and only those that bear on the person the brief is for. A request belongs to the account’s session on the release that took the post: a session on another release is not handed it, is not held back by it, and adds no draft to it. Feedback that reaches the agent with no request on record is still judged by the agent. |
 | A draft is to a person on the page, about something the page holds | The contact is a published person, addressed from the record. Every draft cites at least one published finding. An account with none gets no draft. The address on a draft is one at the account’s own domain. Any other address a lookup returned may be personal and is left off. |
 | A figure is one a cited source states | Each number in the copy has to be in a cited finding, the company’s facts, or the one proof quoted, and that proof has to be in Cognition’s knowledge word for word. Lengths follow the messaging guide. |
 | The knowledge is the current one | The brief carries `currentKnowledge()` (`lib/knowledge.ts`): what Cognition’s own pages have changed since the skills were written, and how recently they were checked. A proof can be quoted from a skill or from an update’s passage. A proof that an update has changed or retired is refused, with what replaced it. Each draft records the skills’ date and the freshness it was checked at, and says so to the rep when the pages were not checked recently. |
 | Feedback shapes the copy and supplies no fact | A note is the rep’s words, for one account or for every account. The brief lists the notes that apply, a draft lists the ones it followed, and each note lists the drafts that followed it. Notes are never read when a draft’s claims are checked. |
 | Prose changes wording only | `polish_draft` is optional and comes after a draft is saved. It takes a person’s key and no text, so Prose is sent the saved email body and note, which is what the rep reads, and nothing else. A rewrite passes two gates. The first is mechanical: every name, figure and link still there, none added, nothing negated, most of the words the same. What passes is saved as a candidate and is not the copy. The second is the outreach agent’s own comparison of each statement and qualifier with the draft and the cited evidence, settled through `review_polish` as accept, refine or decline. Until then, after a decline, and whenever Prose is not set up or fails, the draft as written is the copy. Prose is asked once and no person is asked. |
 
-Drafts and notes are their own documents beside the accounts (`outreach/<domain>.json`, `outreach/feedback.json`). The account record and the account page are untouched.
+Drafts and notes are their own documents beside the accounts (`outreach/<domain>.json`, which also holds the requests, and `outreach/feedback.json`). The account record and the account page are untouched.
 
 Prose is on when `PROSE_API_KEY` is set, and that is its only setting. `lib/prose.ts` posts to `https://api.slashy.com/v1/chat/completions` with the model `prose`, as its [API reference](https://labs.slashy.com/docs/api-reference/create-a-chat-completion) gives them. The address and model are fixed in code and a redirect is not followed. Copy that holds an email address, a phone number, something shaped like a key, or working notes is not sent.
 

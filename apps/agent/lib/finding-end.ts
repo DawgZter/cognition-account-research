@@ -10,7 +10,10 @@
 //
 //   the moment saved with it   `currentUntil`, which the agent works out with this same rule when it saves
 //                              the finding. A record saved before that was kept has none, and is read by
-//                              its own dates, below, exactly as a new record is worked out.
+//                              its own dates, below, exactly as a new record is worked out. A saved moment
+//                              that is the end of the finding's own `date` was saved as a day it falls
+//                              due. It is kept only while a passage states that day by this rule as it now
+//                              is, and otherwise the finding is read by its latest source (standsUntil).
 //   a day it falls due         the finding's `date`, when it is later than every dated source and a
 //                              source's own passage states it. It stands until that day is over. A date
 //                              no passage states is somebody's word and holds nothing up.
@@ -28,6 +31,8 @@ export const DAY_MS = 864e5;
 export const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 // What the rule reads of a finding. Both apps' own finding types fit it.
 export type Dated = { id?: string; state?: string; strength?: string; date?: string; usefulDays?: number; currentUntil?: string; sources: { date?: string; passage?: string }[] };
+// What the rule reads of the one source a saved reason to write now was recorded on.
+export type Basis = { passage?: string; date?: string; event?: string; until?: string };
 
 const anyDate = (date: unknown): date is string => typeof date === 'string' && /^\d{4}(-\d{2}(-\d{2})?)?$/.test(date);
 const toTheMonth = (date: unknown): date is string => anyDate(date) && date.length >= 7;
@@ -36,20 +41,89 @@ export const span = (date: string): [number, number] => {
   const [year, month, dayOfMonth] = date.split('-').map(Number);
   return [Date.UTC(year, (month || 1) - 1, dayOfMonth || 1), dayOfMonth ? Date.UTC(year, month - 1, dayOfMonth + 1) : month ? Date.UTC(year, month, 1) : Date.UTC(year + 1, 0, 1)];
 };
-// Whether words state a date, at the precision given and no finer: the year, the month by its English
-// name, the day by its number, or the whole day written as YYYY-MM-DD. Words that name no year take it
-// from the date they were written on: the date meant is the next one after that. So “by December 11” in a
-// page from an earlier year is not this December.
+// Whether a sentence tells of the date in it as over, from the words before the date and the words after
+// it. The verb nearest the date decides: the last one before it, and when none comes before it, the first
+// one after. “Is switched off on” and “will be completed by” look ahead. “Ended on” and “we completed the
+// migration on” look back, and so does “last December”. Tense is read no further than that. A word in
+// “-ed” that only describes (“the scheduled cutover”, “self-hosted runners”) is passed over, and words
+// with no such verb at all (“Apply by”) tell of nothing as over. A shortened “is”, “are” or “will” counts
+// only straight before the word it helps (“it’s scheduled for”), since “’s” is far more often a
+// possessive: “the team’s pilot ended on” looks back.
+const OVER = new Set(['was', 'were', 'did', 'had', 'went', 'took', 'began', 'ran', 'came', 'saw', 'broke', 'fell', 'ago']);
+const AHEAD = new Set(['is', 'are', 'am', 'be', 'being', 'will', 'shall', 'must', 'should']);
+const SHORTENED = new Set(['s', 're', 'll']);
+const NAMING = new Set(['the', 'a', 'an', 'our', 'their', 'its', 'his', 'her', 'my', 'your', 'every', 'each', 'any', 'no', 'of', 'with', 'by', 'in', 'for']);
+const wordsIn = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}-]+/u).filter(Boolean);
+function toldAsOver(before: string[], after: string[]): boolean {
+  if (before.at(-1) === 'last' || /^(of )?last year( |$)/.test(after.join(' '))) return true;
+  const told = (words: string[], at: number): boolean | undefined => {
+    const word = words[at] ?? '';
+    if (OVER.has(word)) return true;
+    if (AHEAD.has(word)) return false;
+    if (word.includes('-') || word.length < 5 || !/[^e]ed$/.test(word)) return undefined;
+    const [helper, oneBack] = [words[at - 1] ?? '', words[at - 2] ?? ''];
+    if (AHEAD.has(helper) || SHORTENED.has(helper) || AHEAD.has(oneBack)) return false;
+    return NAMING.has(helper) ? undefined : true;
+  };
+  for (let at = before.length - 1; at >= 0; at--) {
+    const answer = told(before, at);
+    if (answer !== undefined) return answer;
+  }
+  for (let at = 0; at < after.length; at++) {
+    const answer = told(after, at);
+    if (answer !== undefined) return answer;
+  }
+  return false;
+}
+// Whether words state a date, at the precision given and no finer. A date is stated when it is written as
+// one date: a year by its number, a month by its English name, a day by its number beside the month's
+// name (“December 11”, “11 Dec”, “the 11th of December”), or the whole day as YYYY-MM-DD. A month, a
+// number and a year that only share a passage state nothing: “11 vendors in December” is not December 11,
+// and the year written with some other date is not this date's year.
+//
+// The year is the one written with the date, when one is: “December 11, 2025” is never a later December.
+// Words that name no year take it from the date they were written on, and the date meant is then the next
+// one after that. So “by December 11” in a page from an earlier year is not this December. That reading
+// holds only for words that look ahead. Words that tell of the date as over (toldAsOver) mean the one
+// before they were written, which is no date still to come.
+//
+// In doubt the date is not stated. Whoever asked then reads the record by its source's own date, so a date
+// that words do not plainly set makes nothing more pressing than its source does.
 export function statesDate(text: string, date: string, written?: string): boolean {
-  const words = ' ' + text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
-  const has = (pattern: string) => new RegExp(` (${pattern}) `).test(words);
+  if (!anyDate(date)) return false;
+  const words = text.normalize('NFKC');
   const [year, month, dayOfMonth] = date.split('-');
-  if (!month) return has(year);
-  if (dayOfMonth && has(`${year} ${month} ${dayOfMonth}`)) return true;
+  const left = '(?<![\\p{L}\\p{N}])';
+  const right = '(?![\\p{L}\\p{N}])';
+  if (!month) return new RegExp(left + year + right, 'u').test(words);
+  if (dayOfMonth && new RegExp(`(?<!\\d)${year}[-/.\\u2010-\\u2015]${month}[-/.\\u2010-\\u2015]${dayOfMonth}(?!\\d)`, 'u').test(words)) return true;
   const name = MONTHS[Number(month) - 1];
   if (!name) return false;
-  const yearKnown = has(year) || (written !== undefined && span(date)[0] >= span(written)[0] && span(date)[0] < span(written)[0] + 366 * DAY_MS);
-  return yearKnown && has(`${name}|${name.slice(0, 3)}`) && (!dayOfMonth || has(`${Number(dayOfMonth)}(st|nd|rd|th)?`));
+  // “May” is a month only with its capital: “the remaining 11 may slip” names none.
+  const named = name === 'may' ? 'M(?:ay|AY)' : `(?:${name}|${name.slice(0, 3)}\\.?)`;
+  const numbered = (day: string) => `${day}(?:st|nd|rd|th)?${right}`;
+  // A year written with the date, after it and in the same sentence: “, 2026”, “ 2026”, “ of 2026”.
+  const yearToo = `(?:[^\\p{L}\\p{N}.!?;\\n]+(?:of\\s+)?((?:19|20)\\d{2})${right})?`;
+  const shapes = dayOfMonth
+    ? [`${named}\\s+(?:the\\s+)?${numbered('0?' + Number(dayOfMonth))}`, `${numbered('0?' + Number(dayOfMonth))}\\s+(?:of\\s+)?${named}${right}`]
+    : [`${named}${right}(?:\\s+(?:the\\s+)?${numbered('\\d{1,2}')})?`];
+  const from = anyDate(written) ? span(written)[0] : undefined;
+  const follows = from !== undefined && span(date)[0] >= from && span(date)[0] < from + 366 * DAY_MS;
+  const stop = /[.!?;]\s|\n/u;
+  for (const shape of shapes) {
+    const pattern = new RegExp(left + shape + yearToo, name === 'may' ? 'gu' : 'giu');
+    for (let found = pattern.exec(words); found; found = pattern.exec(words)) {
+      if (found[1]) {
+        if (found[1] === year) return true;
+        continue;
+      }
+      if (!follows) continue;
+      const before = words.slice(0, found.index).split(stop).at(-1) ?? '';
+      const after = words.slice(found.index + found[0].length).split(stop)[0] ?? '';
+      if (!toldAsOver(wordsIn(before), wordsIn(after))) return true;
+    }
+  }
+  return false;
 }
 // The days a finding was judged worth raising, or the short default when nobody judged.
 export const daysOf = (finding: Dated): number => {
@@ -71,16 +145,31 @@ export function endFromDates(finding: Dated): { until: number; by: 'due' | 'sour
 }
 // The moment a finding stops standing: the one saved with it, or the one its own dates give. None for a
 // resolved finding and for one nothing dates.
+//
+// One saved moment is read again and not taken as it was saved: the end of the finding's own `date`, which
+// is what a day it falls due was saved as. How words state a date has been held more closely since some of
+// those were saved, so such a moment is kept only while a passage of the finding still states that day.
+// Where none does, the finding is read by its latest source, as it is worked out when saved today. Nothing
+// is researched again for that and the record is not rewritten. Every other saved moment is used as it is.
 export function standsUntil(finding: Dated): number | undefined {
   if (finding.state === 'resolved') return undefined;
   const saved = typeof finding.currentUntil === 'string' ? Date.parse(finding.currentUntil) : NaN;
-  return Number.isNaN(saved) ? endFromDates(finding)?.until : saved;
+  const own = endFromDates(finding);
+  const savedAsDue = anyDate(finding.date) && saved === span(finding.date)[1];
+  return Number.isNaN(saved) || (savedAsDue && own?.by !== 'due') ? own?.until : saved;
 }
 // Whether a finding is one a rep can still raise as it is recorded, at the moment asked.
 export const stands = (finding: Dated, nowMs: number): boolean => {
   const until = standsUntil(finding);
   return until !== undefined && until > nowMs;
 };
+// Whether a saved reason to write now is still carried by the source it was recorded on, at the moment
+// asked: before the moment saved with it, which is compared as it was saved. A reason recorded on an event
+// its passage states is read again in one respect, as a finding's due day is above: it is carried only
+// while that passage still states the event by this rule as it now is. A reason recorded on its source
+// being recent names no event and is read by its moment alone, as it always was.
+export const reasonStands = (basis: Basis | undefined, nowMs: number): boolean =>
+  basis !== undefined && Date.parse(basis.until ?? '') > nowMs && (basis.event === undefined || statesDate(basis.passage ?? '', basis.event, basis.date));
 const RANK: Record<string, number> = { strong: 0, moderate: 1, weak: 2 };
 // The date a finding is listed by: when it happened or falls due, or else its latest source's date.
 export const listedDate = (finding: Dated): string => finding.date ?? finding.sources.map((source) => source.date).filter(Boolean).sort().at(-1) ?? '';
