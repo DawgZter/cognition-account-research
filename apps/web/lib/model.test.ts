@@ -452,3 +452,39 @@ test('the recommended outreach is one person, a short note and the signals it re
     account.outreach = saved;
   }
 });
+
+test('a second suggestion is for somebody else, and keeps its own note, reason and signals', () => {
+  // The sample holds the one recommendation, and its block shows that and nothing more.
+  assert.equal(account.additionalOutreach, undefined);
+  assert.deepEqual(sample.outreaches(), [sample.outreach()]);
+  const first = sample.outreach()!;
+  const dana = { person: 'dana', text: 'Dana runs the team the migration lands on. Ask what a first batch would have to prove.', signals: ['deadline', 'gone'] };
+  const saved = account.outreach;
+  try {
+    // The recommended one leads and is unchanged. The second is its own: another person, their note, no
+    // reason to write now because it gave none, and only the signals the account holds.
+    account.additionalOutreach = [dana];
+    assert.deepEqual(sample.outreaches(), [first, { person: 'dana', text: dana.text, whyNow: undefined, signals: ['deadline'] }]);
+    assert.deepEqual(sample.outreach(), first);
+    // Each opens its own person and has a draft of its own to open.
+    assert.deepEqual(sample.outreaches().map((o) => [sample.sheetHref({ person: o.person }), sample.hasDraft(o.person)]), [['/halden-freight?person=marcus', true], ['/halden-freight?person=dana', true]]);
+    // At most one more, and never the recommended person again or someone the account does not hold: the
+    // first in the list that is somebody else is the second.
+    account.additionalOutreach = [{ ...dana, person: 'marcus' }, { ...dana, person: 'nobody' }, null, { ...dana, person: 'priya', whyNow: 'Budget closes this month.' }, dana];
+    assert.deepEqual(sample.outreaches().map((o) => [o.person, o.whyNow]), [['marcus', first.whyNow], ['priya', 'Budget closes this month.']]);
+    for (const none of [[], [{ ...dana, person: 'marcus' }], 'dana', null]) {
+      account.additionalOutreach = none;
+      assert.deepEqual(sample.outreaches(), [first]);
+    }
+    // When the recommended one is not shown, a suggestion beside it that stands is shown alone. With
+    // neither there is nothing, and the block says there is no recommendation.
+    account.additionalOutreach = [dana];
+    account.outreach = undefined;
+    assert.deepEqual([sample.outreach(), sample.outreaches().map((o) => o.person)], [null, ['dana']]);
+    account.additionalOutreach = undefined;
+    assert.deepEqual(sample.outreaches(), []);
+  } finally {
+    account.outreach = saved;
+    delete account.additionalOutreach;
+  }
+});

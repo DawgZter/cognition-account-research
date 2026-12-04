@@ -444,7 +444,7 @@ test('a mention or a direct message with no domain reaches the agent as a questi
     'await threadAccount(',
     'if (ctx.edit) return null;',
     'const domains = domainsIn(message.text);',
-    "if (!domains.length && modelChoice().mode !== 'scripted') return { auth, guidance: WITHOUT_DOMAIN, title: 'Question · ' + message.channelId };",
+    "if (!domains.length && modelChoice().mode !== 'scripted') return { auth: auth && heardAuth(auth, message.ts), guidance: WITHOUT_DOMAIN, title: 'Question · ' + message.channelId };",
     'if (domains.length !== 1) {',
     'await openAccount(',
   ].map((step) => hook.indexOf(step));
@@ -462,11 +462,14 @@ test('a mention or a direct message with no domain reaches the agent as a questi
   assert.match(authored, /Load the cognition-competition skill, and call competitive_reference/);
   assert.match(authored, /Reading it is not a search, so never say that you searched, checked or looked anything up/);
   assert.match(authored, /say nothing about which tools any company uses, since no account is open here/);
-  assert.match(authored, /ask for the domain in one sentence\. Never guess a domain\./);
-  // It opens no account and starts nothing: that still takes a domain, and the card's button.
-  assert.match(authored, /call no research tool, do not call open_account_card, delegate to nobody and do not search the web/);
+  // A company named without its domain is found and offered by the text a message without a mention
+  // carries too, and the tools are held to that one use (test/slack-account.test.mjs holds what it says).
+  // It still researches nothing: that takes the card's button.
+  assert.match(authored, /\n  FIND_COMPANY,\n/);
+  assert.match(authored, /\n  NO_ACCOUNT_LIMITS,\n/);
+  assert.doesNotMatch(authored, /ask for the domain|do not call open_account_card|do not search the web/);
   const guide = read('agent', 'instructions.md');
   assert.match(guide, /## A Slack mention or direct message with no domain/);
-  assert.match(guide, /Call no research tool, do not call `open_account_card`, delegate to nobody and do not call `public_search`\./);
+  assert.match(guide, /Call no research tool and delegate to nobody\. `public_search` is here only to find which company a rep means, and `open_account_card` only for the company the rep then picks\./);
   assert.match(guide, /You were addressed, so always answer: `no_reply` is not for this\./);
 });

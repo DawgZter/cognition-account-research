@@ -20,7 +20,7 @@ const research = await import('../lib/research.ts');
 const { requestFor, researchKey, startResearch } = await import('../lib/research-start.ts');
 const { ACTION, STALLED_MS, accountUrl, fingerprint, progress, proposal, report, shownDate, stalled } = await import('../lib/slack-report.ts');
 const { confirmResearch, dismissOffer, domainsIn, followFor, openAccount, readThread, syncAccount, threadAccount, threadKey } = await import('../lib/slack-account.ts');
-const { MESSAGE_TS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, openCardFromTurn, overheard } = await import('../lib/slack-ambient.ts');
+const { FIND_COMPANY, MESSAGE_TS, NO_ACCOUNT_LIMITS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, openCardFromTurn, overheard } = await import('../lib/slack-ambient.ts');
 const { modelChoice } = await import('../lib/model.ts');
 const { botCall, slackApiBase } = await import('../lib/slack-api.ts');
 
@@ -906,6 +906,106 @@ test('a message that asks for a company without a mention gets the card a mentio
   }
 });
 
+test('a company named without its domain is searched for, offered and opened only when the rep picks it, the same on every way in', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const read = (...path) => readFileSync(join(root, ...path), 'utf8');
+  const channel = read('agent', 'channels', 'slack.ts');
+  const guide = read('agent', 'instructions.md');
+  const cardTool = read('agent', 'tools', 'open_account_card.ts');
+  const searchTool = read('agent', 'tools', 'public_search.ts');
+
+  // One text says what to do, and each way in carries it whole: a mention and a direct message
+  // (WITHOUT_DOMAIN), and a message that mentions nobody (WITHOUT_ACCOUNT). The same holds for the text
+  // that says what the tools are for where no account is held. The ways in used to carry rules of
+  // their own, and those told the agent to ask for the domain and to search nothing.
+  const mentioned = /const WITHOUT_DOMAIN = \[\n([\s\S]*?)\n\]\.join\(' '\);/.exec(channel)?.[1] ?? '';
+  for (const shared of ['FIND_COMPANY', 'NO_ACCOUNT_LIMITS']) assert.match(mentioned, new RegExp(`\\n  ${shared},\\n`), shared);
+  for (const shared of [FIND_COMPANY, NO_ACCOUNT_LIMITS]) assert.ok(WITHOUT_ACCOUNT.includes(shared));
+
+  // The rep is not asked for a domain they do not know. The agent searches with the one search it has,
+  // and searches again when the rep corrects it.
+  assert.match(FIND_COMPANY, /gives a name with no website domain, find out which company it means\. Do not ask the rep for the domain first\./);
+  assert.match(FIND_COMPANY, /Call public_search once, with the name and anything the rep said that tells the company apart/);
+  assert.match(FIND_COMPANY, /When the rep answers with a correction or more detail, such as “no, the insurtech one”, call public_search again with it and offer again\./);
+  // A few companies, each with what tells it apart, and no domain that a result did not show.
+  assert.match(FIND_COMPANY, /three at most, numbered, each on a line of its own with its name, its website domain and one fact from the results that tells it apart from the others/);
+  assert.match(FIND_COMPANY, /Every domain you offer is one the results show: /);
+  assert.match(FIND_COMPANY, /Never give a domain from memory and never make one from the name\./);
+  // Finding a company opens nothing. The rep's plain answer does, in the same thread, and the card is
+  // still only the offer: research waits for its button.
+  assert.match(FIND_COMPANY, /Offering opens no card/);
+  assert.match(FIND_COMPANY, /When the rep picks a company you offered in this conversation, with “yes”, “the first one”, its name or its domain, call open_account_card with the domain you offered for it and nothing else\./);
+  assert.match(FIND_COMPANY, /The card is posted in this thread and is the whole answer: your turn ends when it is posted\. It researches nothing\. Research starts only when the rep presses the button on the card, so never say research has started\./);
+  // A “yes” with nothing before it, as a new direct message outside the thread arrives, is answered as that.
+  assert.match(FIND_COMPANY, /When a pick arrives and this conversation shows no companies you offered, say so in one sentence/);
+  // A search that did not run, or found nothing that fits, is said as that, and no domain is made up.
+  assert.match(FIND_COMPANY, /When public_search answers with searched false, say that you could not search just now and ask for the company’s website domain\./);
+  assert.match(FIND_COMPANY, /say that the search did not find the company, and ask for its domain or for something more that tells it apart\. Never guess a domain\.$/);
+  // The rep's short answer with no mention is heard as an answer to the agent.
+  assert.match(UNMENTIONED, /a short reply that only makes sense as an answer to you, such as “yes”, “the first one” or “no, the other one” after you asked which company they mean\./);
+
+  // The tools say the same. The search is for this too, and again after a correction. The card is for a
+  // domain the rep gave or a company the rep picked, and for nothing the agent remembered.
+  assert.match(NO_ACCOUNT_LIMITS, /public_search is here only to find which company a rep means, and open_account_card only for a company whose domain the rep gave or that the rep picked from the ones you offered\./);
+  assert.match(searchTool, /and finding which company a rep means when they name one without its website domain/);
+  assert.match(searchTool, /call it again only for a different question, or when the rep corrects or adds to which company they mean/);
+  assert.match(cardTool, /Or the rep has picked a company you offered in this conversation after public_search, and the domain is the one its results showed for that company\. Never call it with a domain from memory, and never for a company the rep has not picked\./);
+  assert.match(guide, /## A company named without its domain/);
+  assert.match(guide, /You do not ask them for the domain first\./);
+  assert.match(guide, /Never give a domain from memory and never make one from the name\./);
+  assert.match(guide, /call `open_account_card` with the domain you offered for it/);
+  assert.match(guide, /When `public_search` answers `searched: false`, say that you could not search just now and ask for the company’s domain\./);
+  // Nothing the agent reads still forbids what that text asks for.
+  const readByAgent = { channel, ambient: read('lib', 'slack-ambient.ts'), guide, cardTool, searchTool };
+  for (const [name, text] of Object.entries(readByAgent)) assert.doesNotMatch(text, /do not search the web|do not call `?open_account_card|delegate to nobody and do not call `?public_search|ask for the domain in one sentence|mentions you with the company’s domain|Call it only when a Slack message clearly asks/, name);
+
+  // The search's own answer holds the agent to what it returned, beside the results themselves.
+  const { publicSearch } = await import('../lib/public-search.ts');
+  const searched = (results) =>
+    publicSearch(
+      { objective: 'The official website of the company named Example' },
+      { env: { VERCEL: '1' }, log: () => undefined, step: async () => ({ calls: [{ id: 'call_1', toolName: 'parallel_search', input: {} }], results: results ? [{ id: 'call_1', toolName: 'parallel_search', output: { search_id: 'search_1', results } }] : [] }) },
+    );
+  const [found, nothing, failed] = [await searched([{ url: 'https://example.com/', title: 'Example', excerpts: ['Example makes software.'] }]), await searched([]), await searched(null)];
+  assert.deepEqual([found.searched, nothing.searched, failed.searched], [true, true, false]);
+  assert.match(found.note, /a website domain you give is one these results show, in a `url` or in the text, and never one from memory\./);
+  for (const short of [nothing, failed]) assert.match(short.note, /Offer no company and no website domain from memory\./);
+
+  // A mention or a direct message with no domain reaches the agent with its own ts beside the thread,
+  // as a message without a mention does. So the card a pick opens is on record under the message that
+  // picked, and that message delivered again is dropped and not read as a question about the account.
+  assert.ok(channel.includes("return { auth: auth && heardAuth(auth, message.ts), guidance: WITHOUT_DOMAIN, title: 'Question · ' + message.channelId };"));
+  assert.match(channel, /\n    if \(account\.mentionTs === message\.ts\) return null;\n/);
+
+  // The rep's pick, as each way in hands it to the tool: a later message in the thread under the one
+  // that named the company, in the channel and in a direct conversation. The card is the offer, in that
+  // same thread, and nothing is researched or followed until the rep presses its button.
+  const allowed = process.env.SLACK_ALLOWED_CHANNELS;
+  delete process.env.SLACK_ALLOWED_CHANNELS;
+  try {
+    const slack = slackRecorder();
+    const follows = [];
+    const follow = async (key, follower) => void follows.push([key, follower]);
+    const turn = (at, messageTs) => heardAuth({ authenticator: 'slack-webhook', principalId: 'slack:T0EXAMPLE:U0REP', principalType: 'user', attributes: { channel_id: at.channelId, thread_ts: at.threadTs, team_id: at.teamId, user_id: 'U0REP' } }, messageTs);
+    for (const [at, domain] of [[place(), 'picked.example'], [{ ...place(), channelId: 'D0REPDM003' }, 'picked-in-dm.example']]) {
+      const pick = '1765250900.' + at.threadTs.split('.')[1];
+      const opened = await openCardFromTurn(slack.call, turn(at, pick), domain, follow);
+      const offer = slack.last();
+      assert.deepEqual([opened.opened, offer.operation, offer.channel, offer.thread_ts, ids(offer)], [true, 'chat.postMessage', at.channelId, at.threadTs, [ACTION.research, ACTION.dismiss]], domain);
+      const thread = await threadAccount(at.channelId, at.threadTs);
+      assert.deepEqual([thread.domain, thread.mentionTs, thread.state, await store.readAccount(domain)], [domain, pick, 'open', null], domain);
+      // The same pick taken twice posts no second card.
+      const sent = slack.calls.length;
+      const again = await openCardFromTurn(slack.call, turn(at, pick), domain, follow);
+      assert.deepEqual([again.opened, slack.calls.length], [false, sent], domain);
+    }
+    assert.equal(follows.length, 0);
+  } finally {
+    if (allowed === undefined) delete process.env.SLACK_ALLOWED_CHANNELS;
+    else process.env.SLACK_ALLOWED_CHANNELS = allowed;
+  }
+});
+
 test('a question in a thread searches fast and saves nothing, and research searches as it did', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const read = (...path) => readFileSync(join(root, ...path), 'utf8');
@@ -951,7 +1051,7 @@ test('a question in a thread searches fast and saves nothing, and research searc
   assert.match(WITHOUT_ACCOUNT, /clearly asks you to research, look into or open one company and gives its website domain, call open_account_card with that domain and nothing else/);
   assert.match(WITHOUT_ACCOUNT, /It researches nothing\. Research starts only when the rep presses the button on the card, so never say research has started\./);
   assert.match(WITHOUT_ACCOUNT, /Never guess a domain\./);
-  assert.match(WITHOUT_ACCOUNT, /call no research tool, delegate to nobody and do not search the web/);
+  assert.match(WITHOUT_ACCOUNT, /You hold no account here, so call no research tool and delegate to nobody\./);
   // The guidance is authored text: nothing in it is built from a message.
   const authored = read('lib', 'slack-ambient.ts').split(' Opening a card from a turn\n');
   assert.equal(authored.length, 2);

@@ -4,18 +4,21 @@
 // The agent’s outreach specialist writes the draft (apps/agent/agent/subagents/outreach): one email and one
 // LinkedIn note to one published person, checked against the record and saved beside the account. Nothing
 // is written here. This side does two things for the popup on the overview:
-//   - it reads the saved drafts and says what the popup shows of them (draftView);
+//   - it reads the saved drafts and says what the popup shows of them (draftView). A version is shown only
+//     once Prose has rewritten it and the agent has checked the rewrite (standing), so the popup is never
+//     handed a draft that skipped either, nor a rewrite nobody reviewed;
 //   - it asks the agent for a draft to the person the page recommends, through the agent’s own route.
 // Nothing here sends a message or connects to a mailbox. The rep copies the text.
 //
 // What a request may do:
-//   - It names an account by its address. The person is the one the page recommends, read here from the
-//     record, and a request that names anyone else is refused.
+//   - It names an account by its address. The person is one the page recommends, read here from the
+//     record: the recommended one, or the second suggestion when the page shows one. A request that names
+//     anyone else is refused.
 //   - A draft is asked for only by a page of this app, and one at a time for a person: a request that
 //     arrives while a draft is being written joins it and starts nothing.
 //   - A read-only copy has no agent. It shows a draft saved with it and starts none.
 import { fromLive } from './live-model.ts';
-import { agentProblem, askAgent, hosted, readLive, readOutreachText } from './live.ts';
+import { agentProblem, askAgent, hosted, readLive, readOutreachText, type Outreach } from './live.ts';
 import { createModel, has } from './model.ts';
 
 // ---------------------------------------------------------------- The saved document
@@ -23,6 +26,7 @@ import { createModel, has } from './model.ts';
 export type SavedDraft = {
   id: string;
   person: string;
+  recommendationKey?: string;
   version: number;
   at: string;
   // Who it is to, from the account record: a work address at the account's own domain, or none.
@@ -31,11 +35,26 @@ export type SavedDraft = {
   linkedin?: string;
   // Ids of the published findings it rests on.
   findings?: string[];
-  // A reviewed rewrite of a part. Where one was accepted, it is the copy.
-  polish?: { email?: string; linkedin?: string };
+  // What Prose did with it and how the agent's review settled that. `email` and `linkedin` are a reviewed
+  // rewrite of that part, and where one was accepted it is the copy. `parts` is how Prose answered for
+  // each part, and `review` holds a decision for each part the agent compared. `status`, `detail` and
+  // `candidate` are read only of a record with no `parts`, saved before Prose processed every draft: the
+  // one word that summed it up, what was noted against a part, and a rewrite Prose returned. See `standing`.
+  polish?: {
+    at?: string;
+    status?: string;
+    detail?: string;
+    candidate?: Partial<Record<Part, string>>;
+    email?: string;
+    linkedin?: string;
+    parts?: Partial<Record<Part, { result?: string }>>;
+    review?: Partial<Record<Part, unknown>>;
+  };
 };
-// `status` is open, drafted, no_draft, failed or cancelled.
-export type SavedRequest = { id: string; at: string; person?: string; status: string; reply?: string; error?: string };
+type Part = 'email' | 'linkedin';
+// `status` is open, drafted, no_draft, failed or cancelled. `drafts` are the versions its turn saved or
+// brought through Prose.
+export type SavedRequest = { id: string; at: string; person?: string; recommendationKey?: string; proseRequired?: true; status: string; drafts?: string[]; reply?: string; error?: string };
 export type OutreachDoc = { drafts?: SavedDraft[]; requests?: SavedRequest[] };
 // Null when nothing is saved. Text that is not the document throws, like a store that cannot be read.
 export function parseOutreach(text: string | null): OutreachDoc | null {
@@ -46,9 +65,10 @@ export function parseOutreach(text: string | null): OutreachDoc | null {
 
 // ---------------------------------------------------------------- What the popup shows
 export type ShownDraft = { id: string; at: string; subject: string; body: string; linkedin: string; to: { email?: string; linkedin?: string; linkedinHref?: string }; findings: string[] };
-// `writing` is a request still being answered. `last` is the latest request when it ended with no new
-// version: declined is the agent's own reason for not drafting. `fresh` is an account nobody has asked a
-// draft of for this person, which is the only time the popup asks without being told to.
+// `writing` is a request still being answered, or a version whose rewrite the agent is still checking.
+// `last` is why there is no new copy: how the latest request ended when it saved no version, where
+// declined is the agent's own reason for not drafting, or that the latest version has not been through
+// Prose and its review. A fresh recommendation is eligible for one automatic draft request.
 export type DraftView = { draft?: ShownDraft; writing: boolean; fresh: boolean; last?: { status: 'declined' | 'failed' | 'stopped'; reason: string } };
 
 // The agent reads a request still open after this long as one whose turn never reported its end
@@ -62,26 +82,86 @@ const profile = (url: unknown) => {
   return /^https:\/\/([a-z0-9-]+\.)?linkedin\.com\//i.test(href) ? { linkedin: href.replace(/^https:\/\/(www\.)?/i, '').replace(/[?#].*$/, '').replace(/\/$/, ''), linkedinHref: href } : {};
 };
 
-// The latest version saved for the person is the copy, with a reviewed rewrite in place of a part it was
-// accepted for. It is shown only while every finding it cites is still on the page: a finding that a
-// refresh dropped, or one that has since been withheld, is not something a rep is handed a message about.
-// `onPage` says whether the page holds a finding.
-export function draftView(doc: OutreachDoc | null, person: string, onPage: (finding: string) => boolean, nowMs = Date.now()): DraftView {
-  const mine = (doc?.drafts ?? []).filter((draft) => draft?.person === person);
+// Where a saved version stands with Prose and the agent's review. The agent writes a draft, asks Prose to
+// reword it as it saves the version, and compares the rewrite with the draft and its evidence before a rep
+// is shown anything. This is the same reading the agent makes of the record (processingOf in
+// apps/agent/lib/outreach.ts), held here because the page reads the document itself.
+//   ready    it has come through: Prose answered for every part, and every rewrite was reviewed
+//   waiting  a rewrite has not been reviewed
+//   failed   Prose was asked about a part and did not answer
+//   skipped  Prose was not asked about a part
+// Only a version that is `ready` has copy. An answer this side does not know is read as not processed.
+//
+// A version with no `parts` was saved before Prose processed every draft. It is under the same rule, and
+// is not ready for having been shown then: one with no record of Prose at all, or with only a status, is
+// `skipped`, and a rewrite nobody reviewed is `waiting`. It is `ready` only where its own record shows
+// the review of every part (settledThen). The agent reads such a record the same way, and nothing is
+// migrated for it: the saved version is as it was.
+export type DraftStanding = 'ready' | 'waiting' | 'failed' | 'skipped';
+const PARTS = ['email', 'linkedin'] as const;
+type SavedPolish = NonNullable<SavedDraft['polish']>;
+// Whether a record with no `parts` shows for itself that one part came through Prose and the review. The
+// agent's decision on that part's rewrite is on the record. Or the same record holds a decision on the
+// other part, Prose returned no rewrite for this one, and nothing is noted against it: a `detail` names no
+// part, so a record with one settles nothing it holds no decision on. A status alone is never enough.
+const settledThen = (polish: SavedPolish, part: Part) =>
+  Boolean(polish.review?.[part]) || (!polish.candidate?.[part] && !polish.detail && (polish.status === 'accepted' || polish.status === 'declined') && PARTS.some((other) => Boolean(polish.review?.[other])));
+export function standing(draft: SavedDraft): DraftStanding {
+  const polish = draft.polish;
+  const parts = polish?.parts;
+  if (!parts || typeof parts !== 'object') {
+    if (!polish || typeof polish !== 'object') return 'skipped';
+    if (polish.status === 'candidate' && PARTS.some((part) => Boolean(polish.candidate?.[part]) && !polish.review?.[part])) return 'waiting';
+    return PARTS.every((part) => settledThen(polish, part)) ? 'ready' : 'skipped';
+  }
+  const results = PARTS.map((part) => parts[part]?.result);
+  if (PARTS.some((part) => parts[part]?.result === 'candidate' && !polish?.review?.[part])) return 'waiting';
+  if (results.some((result) => !['candidate', 'unchanged', 'refused', 'skipped'].includes(result ?? ''))) return 'failed';
+  return results.includes('skipped') ? 'skipped' : 'ready';
+}
+// What the popup says of a latest version that has no copy. The draft's own text is not part of it.
+const HELD: Record<Exclude<DraftStanding, 'ready'>, string> = {
+  waiting: 'The draft was written, but its check did not finish.',
+  failed: 'The draft was written, but Prose did not answer, so it is not ready to use.',
+  skipped: 'The draft was written, but it has not been through Prose, so it is not ready to use.',
+};
+// A rewrite is reviewed in the turn that saved it, within moments. For this long after Prose answered, a
+// version still waiting is read as one being checked now, as it is when the draft was asked for somewhere
+// that records no request, such as a Slack thread.
+export const CHECK_MS = 3 * 60_000;
+
+// Same wire format as Eve's admission and save paths. Republishing unchanged advice keeps the key.
+function recommendationKey(r: Outreach) {
+  return JSON.stringify([r.person, r.message, r.findings, r.whyNow ?? '', r.whyNowBasis?.until ?? '']);
+}
+
+type Selected = { key: string; findings: string[] };
+
+// Scope first so a late write for older advice cannot displace a valid version for this advice.
+// Calls without a recommendation retain the legacy person-only view of unscoped records.
+export function draftView(doc: OutreachDoc | null, person: string, onPage: (finding: string) => boolean, nowMs = Date.now(), selected?: Selected): DraftView {
+  const mine = (doc?.drafts ?? []).filter((draft) => draft?.person === person && draft.recommendationKey === selected?.key);
   const latest = [...mine].sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
-  const cited = (latest?.findings ?? []).filter((id) => typeof id === 'string');
-  const copy = latest ? { subject: said(latest.email?.subject), body: said(latest.polish?.email) || said(latest.email?.body), linkedin: said(latest.polish?.linkedin) || said(latest.linkedin) } : null;
-  const stands = Boolean(copy?.subject && copy.body && copy.linkedin && cited.length && cited.every(onPage));
+  const cited = Array.isArray(latest?.findings) ? latest.findings : [];
+  const held = latest ? standing(latest) : 'ready';
+  const copy = latest && held === 'ready' ? { subject: said(latest.email?.subject), body: said(latest.polish?.email) || said(latest.email?.body), linkedin: said(latest.polish?.linkedin) || said(latest.linkedin) } : null;
+  const matchesEvidence = !selected?.findings.length || selected.findings.includes(cited[0]);
+  const stands = Boolean(copy?.subject && copy.body && copy.linkedin && matchesEvidence && cited.length && cited.every((id) => typeof id === 'string' && onPage(id)));
   const draft: ShownDraft | undefined =
     latest && copy && stands ? { id: latest.id, at: latest.at, ...copy, to: { ...(said(latest.to?.email) ? { email: said(latest.to?.email) } : {}), ...profile(latest.to?.linkedinUrl) }, findings: cited } : undefined;
 
-  // A request bears on this person when it named them or named nobody.
-  const asked = (doc?.requests ?? []).filter((request) => request && (!request.person || request.person === person));
+  // Personless requests only applied to the legacy, unscoped workflow.
+  const asked = (doc?.requests ?? []).filter((request) => request && request.recommendationKey === selected?.key && (request.person === person || (!selected && !request.person)));
   const stale = (request: SavedRequest) => request.status === 'open' && nowMs - Date.parse(request.at) > OPEN_MS;
-  const writing = asked.some((request) => request.status === 'open' && !stale(request));
-  // Requests are kept in the order they were made. A version saved since the latest one stands in its place.
+  // A rewrite still waiting is being checked while the turn that saved it has not ended and Prose
+  // answered moments ago. Once a request that lists the version has ended, its turn is over.
+  const over = Boolean(latest && asked.some((request) => request.status !== 'open' && Array.isArray(request.drafts) && request.drafts.includes(latest.id)));
+  const checking = Boolean(latest && held === 'waiting' && !over && nowMs - Date.parse(latest.polish?.at ?? latest.at) < CHECK_MS);
+  const writing = asked.some((request) => request.status === 'open' && !stale(request)) || checking;
+  // Requests are kept in the order they were made. A version saved since the latest one stands in its
+  // place: as the copy, or as the reason there is none.
   const ended = asked.at(-1);
-  const superseded = Boolean(draft && ended && draft.at >= ended.at);
+  const superseded = Boolean(latest && ended && latest.at >= ended.at && (draft || held !== 'ready'));
   let last: DraftView['last'];
   if (ended && !superseded && !writing) {
     if (ended.status === 'no_draft') last = { status: 'declined', reason: plain(ended.reply, 1200) || 'No draft was written.' };
@@ -89,7 +169,18 @@ export function draftView(doc: OutreachDoc | null, person: string, onPage: (find
     else if (stale(ended)) last = { status: 'failed', reason: 'The draft did not finish.' };
     else if (ended.status === 'failed') last = { status: 'failed', reason: plain(ended.error, 400) || 'The draft could not be written.' };
   }
-  return { ...(draft ? { draft } : {}), writing, fresh: !mine.length && !asked.length, ...(last ? { last } : {}) };
+  // A latest version that has not come through is why there is no copy, unless a later request says more.
+  if (!last && !writing && held !== 'ready') last = { status: 'failed', reason: HELD[held] };
+  // A successful request can outlive its evidence. Give that copy one replacement attempt.
+  // An open, expired, failed or declined replacement is itself the outcome for this recommendation.
+  // Selected drafts predate the mandatory Prose gate. A completed request then could save
+  // unreviewed copy without any part results. The first request admitted under the gate
+  // consumes this automatic retry, even when it finishes without bringing the version through.
+  const needsProse = latest && held !== 'ready' && !latest.polish?.parts && !asked.some((request) => request.proseRequired);
+  const fresh = selected
+    ? (held === 'ready' || needsProse) && !draft && !writing && (!ended || (Boolean(latest) && ended.status === 'drafted'))
+    : !mine.length && !asked.length;
+  return { ...(draft ? { draft } : {}), writing, fresh, ...(last && !fresh ? { last } : {}) };
 }
 
 // ---------------------------------------------------------------- The route
@@ -115,8 +206,9 @@ function fromAnotherSite(request: Request) {
 
 export type DraftDeps = { ask?: typeof askAgent; nowMs?: number };
 // The account an address names and the person its page recommends, or the answer that says why not.
-// `person` is who the page that asked was showing. When the record has moved on to someone else, the page
-// is told so instead of being handed another person's draft.
+// `person` is who the page that asked was showing: the recommended one or the second suggestion, each
+// with a draft of their own. With nobody named it is the recommended one. When the record has moved on
+// and the page no longer shows that person, the page is told so instead of being handed another's draft.
 async function recommended(named: string, person: string | null, nowMs?: number) {
   let domain: string;
   try {
@@ -127,21 +219,27 @@ async function recommended(named: string, person: string | null, nowMs?: number)
   const account = await readLive(domain);
   if (!account) return { refused: reply({ error: 'not_found' }, 404) };
   const m = createModel(fromLive(account, nowMs));
-  const o = m.outreach();
-  if (!o) return { refused: reply({ error: 'No recommendation yet.' }, 409) };
-  if (person && person !== o.person) return { refused: reply({ error: CHANGED }, 409) };
-  return { domain, m, person: o.person, bundled: Boolean(account.bundled), readOnly: hosted() || Boolean(account.bundled) };
+  const shown = m.outreaches();
+  if (!shown.length) return { refused: reply({ error: 'No recommendation yet.' }, 409) };
+  const o = person ? shown.find((entry) => entry.person === person) : shown[0];
+  if (!o) return { refused: reply({ error: CHANGED }, 409) };
+  // Match the raw recommendation because the model can omit an expired why-now or filter findings.
+  // Eve selects the primary for its person, otherwise the first additional recommendation for theirs.
+  const saved = account.outreach?.person === o.person ? account.outreach : account.additionalOutreach?.find((r) => r?.person === o.person);
+  if (!saved || saved.message !== o.text) return { refused: reply({ error: CHANGED }, 409) };
+  const selected = { key: recommendationKey(saved), findings: saved.findings };
+  return { domain, m, person: o.person, selected, bundled: Boolean(account.bundled), readOnly: hosted() || Boolean(account.bundled) };
 }
 
-// GET <account>/outreach: the draft saved for the recommended person, whether one is being written, and
+// GET <account>/outreach: the draft saved for the person named, whether one is being written, and
 // how the last request ended. `basedOn` names the signals the draft cites, each with the address that
 // opens it on the overview.
 export async function readDraft(request: Request, named: string, deps: DraftDeps = {}): Promise<Response> {
   try {
     const found = await recommended(named, new URL(request.url).searchParams.get('person'), deps.nowMs);
     if ('refused' in found) return found.refused;
-    const { domain, m, person, bundled, readOnly } = found;
-    const view = draftView(parseOutreach(await readOutreachText(domain, bundled)), person, (id) => has(m.signals, id), deps.nowMs);
+    const { domain, m, person, selected, bundled, readOnly } = found;
+    const view = draftView(parseOutreach(await readOutreachText(domain, bundled)), person, (id) => has(m.signals, id), deps.nowMs, selected);
     const { findings = [], ...copy } = view.draft ?? ({} as Partial<ShownDraft>);
     return reply({
       person,
@@ -159,7 +257,7 @@ export async function readDraft(request: Request, named: string, deps: DraftDeps
   }
 }
 
-// POST <account>/outreach: asks the agent for a draft to the recommended person. The agent admits the
+// POST <account>/outreach: asks the agent for a draft to the person named. The agent admits the
 // request and answers at once. The draft is read back with GET once its turn has ended.
 export async function startDraft(request: Request, named: string, deps: DraftDeps = {}): Promise<Response> {
   if (fromAnotherSite(request)) return reply({ error: 'forbidden' }, 403);
@@ -168,11 +266,12 @@ export async function startDraft(request: Request, named: string, deps: DraftDep
   try {
     const found = await recommended(named, typeof body?.person === 'string' ? body.person : null, deps.nowMs);
     if ('refused' in found) return found.refused;
-    const { domain, m, person, readOnly } = found;
+    const { domain, m, person, selected, readOnly } = found;
     if (readOnly) return reply({ error: READ_ONLY }, 409);
-    const view = draftView(parseOutreach(await readOutreachText(domain)), person, (id) => has(m.signals, id), deps.nowMs);
+    const view = draftView(parseOutreach(await readOutreachText(domain)), person, (id) => has(m.signals, id), deps.nowMs, selected);
     if (view.writing) return reply({ ok: true, joined: true });
-    const answer = await (deps.ask ?? askAgent)('/eve/v1/outreach', { method: 'POST', body: { domain, person }, timeoutMs: 25_000 });
+    const answer = await (deps.ask ?? askAgent)('/eve/v1/outreach', { method: 'POST', body: { domain, person, recommendationKey: selected.key }, timeoutMs: 25_000 });
+    if (answer?.status === 409) return reply({ error: agentProblem(answer) }, 409);
     if (!answer || answer.status >= 300 || !answer.body?.ok) return reply({ error: agentProblem(answer) }, 502);
     return reply({ ok: true, request: answer.body.request }, 202);
   } catch {

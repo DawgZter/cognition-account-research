@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 for (const name of ['VERCEL', 'GMAIL_CONNECTOR', 'GMAIL_SEND_ENABLED', 'LINKEDIN_SEND_ENABLED', 'LINKEDIN_ACCOUNTS', 'UNIPILE_API_KEY', 'OUTREACH_SENDER_DOMAINS', 'OUTREACH_SANDBOX_EMAIL', 'OUTREACH_SANDBOX_LINKEDIN']) delete process.env[name];
 
 const { GMAIL_SCOPES, bodies, gmailClient, isAddress, mimeOf, plainOf, usableSignature } = await import('../lib/gmail.ts');
-const { isAccountId, linkedinSlug, profileUrl, sameName, unipileClient, unipileConfig } = await import('../lib/unipile.ts');
+const { isAccountId, linkedinPost, linkedinSlug, postUrl, profileUrl, sameName, unipileClient, unipileConfig } = await import('../lib/unipile.ts');
 const { gmailSignIn, linkedinSeat, mailboxOf, outreachSettings, subjectOf } = await import('../lib/outreach-accounts.ts');
 
 // A stand-in for fetch: `answer` is given each request and returns the JSON to answer with, a
@@ -144,6 +144,36 @@ test('a LinkedIn profile is named by its address, and nothing else on LinkedIn n
   assert.deepEqual(['acc_rep00001', 'acc_', 'rep00001', 'acc_rep/../x', undefined].map(isAccountId), [true, false, false, false, false]);
   assert.deepEqual([sameName('  Rep   Example ', 'rep example'), sameName('Rep Example', 'Rep Sample'), sameName('', '')], [true, false, true]);
   assert.deepEqual([unipileConfig({}), unipileConfig({ UNIPILE_API_KEY: '  ' }), unipileConfig({ UNIPILE_API_KEY: ' key ' })], [null, null, { key: 'key' }]);
+
+  // A link names a post only when it is the address of one LinkedIn post, or of one comment on that post.
+  const ACTIVITY = '7300000000000000001';
+  const FEED = `https://www.linkedin.com/feed/update/urn:li:activity:${ACTIVITY}/`;
+  const commentOf = (post, comment) => '?commentUrn=' + encodeURIComponent(`urn:li:comment:(activity:${post},${comment})`);
+  for (const [url, target] of [
+    [FEED, { activity: ACTIVITY }],
+    [`https://www.linkedin.com/posts/ada-lovelace_retiring-java-8-activity-${ACTIVITY}-AbCd`, { activity: ACTIVITY }],
+    [FEED + commentOf(ACTIVITY, '7300000000000000002'), { activity: ACTIVITY, comment: '7300000000000000002' }],
+  ])
+    assert.deepEqual(linkedinPost(url), target, url);
+  for (const url of [
+    // Another site, a look-alike host, an address with a sign-in in it, and what is not an address.
+    'https://evil.example/feed/update/urn:li:activity:' + ACTIVITY + '/',
+    'https://linkedin.com.evil.example/feed/update/urn:li:activity:' + ACTIVITY + '/',
+    'https://user:pass@www.linkedin.com/feed/update/urn:li:activity:' + ACTIVITY + '/',
+    'javascript:alert(1)',
+    '',
+    undefined,
+    // A page on LinkedIn that is not one post.
+    'https://www.linkedin.com/feed/',
+    'https://www.linkedin.com/in/ada-lovelace',
+    'https://www.linkedin.com/feed/update/urn:li:activity:12/',
+    // A comment of another post, a comment named some other way, and a reply inside a comment's replies.
+    FEED + commentOf('7300000000000000005', '7300000000000000002'),
+    FEED + '?dashCommentUrn=x',
+    FEED + commentOf(ACTIVITY, '7300000000000000002') + '&replyUrn=x',
+  ])
+    assert.equal(linkedinPost(url), null, String(url));
+  for (const target of [{ activity: ACTIVITY }, { activity: ACTIVITY, comment: '7300000000000000002' }]) assert.deepEqual(linkedinPost(postUrl(target)), target);
 });
 
 test('UniPile is asked as one account, a member is confirmed before any write, and a write is one request', async () => {
@@ -178,16 +208,45 @@ test('UniPile is asked as one account, a member is confirmed before any write, a
   await assert.rejects(client.account('acc_rep/../x'), /Not a UniPile account id/);
   await assert.rejects(client.account('acc_unknown0001'), (error) => error.status === 404);
 
-  // The member a profile names: the provider's own id for them, and only when UniPile's answer is that profile.
-  assert.deepEqual(await client.member(ACCOUNT, 'ada-lovelace'), { providerId: 'ACoAAA_ada-1', distance: 'SECOND_DEGREE' });
-  assert.deepEqual(await unipileClient({ key: 'k' }, recorder(() => profile({ network_distance: 'THIRD_DEGREE', relation_request_status: 'PENDING' })).http).member(ACCOUNT, 'ada-lovelace'), { providerId: 'ACoAAA_ada-1', distance: 'THIRD_DEGREE', request: 'PENDING' });
-  for (const wrong of [profile({}, { public_identifier: 'someone-else' }), profile({}, { public_identifier: undefined }), profile({}, { id: '' }), profile({}, { id: 'a/b' }), profile({}, { object: 'User' })]) await assert.rejects(unipileClient({ key: 'k' }, recorder(() => wrong).http).member(ACCOUNT, 'ada-lovelace'), /did not (identify|confirm)/);
+  // The member a profile names: the provider's own id for them, the name LinkedIn shows, and how the
+  // account stands to them. Only when UniPile's answer is that profile.
+  assert.deepEqual(await client.member(ACCOUNT, 'ada-lovelace'), { providerId: 'ACoAAA_ada-1', name: 'Ada Lovelace', relation: 'not_connected' });
+  // How they stand is read from LinkedIn's own two fields. A first-degree member is connected, an
+  // invitation they have not answered is pending whatever the distance, and a member LinkedIn gives no
+  // distance for is unknown: never read as connected.
+  const stands = async (specifics) => (await unipileClient({ key: 'k' }, recorder(() => profile(specifics)).http).member(ACCOUNT, 'ada-lovelace')).relation;
+  for (const [specifics, expected] of [
+    [{ network_distance: 'FIRST_DEGREE' }, 'connected'],
+    [{ network_distance: 'FIRST_DEGREE', relation_request_status: 'PENDING' }, 'connected'],
+    [{ network_distance: 'THIRD_DEGREE', relation_request_status: 'PENDING' }, 'pending'],
+    [{ network_distance: 'OUT_OF_NETWORK' }, 'not_connected'],
+    [{ network_distance: 'OUT_OF_NETWORK', relation_request_status: 'WITHDRAWN' }, 'not_connected'],
+    [{ network_distance: 'SELF' }, 'self'],
+    [{}, 'unknown'],
+    [{ network_distance: 'DISTANCE_9' }, 'unknown'],
+    [{ relation_request_status: 'IGNORED' }, 'unknown'],
+  ]) {
+    assert.equal(await stands(specifics), expected, JSON.stringify(specifics));
+  }
+  for (const wrong of [profile({}, { public_identifier: 'someone-else' }), profile({}, { public_identifier: undefined }), profile({}, { id: '' }), profile({}, { id: 7 }), profile({}, { id: 'x'.repeat(1200) }), profile({}, { object: 'User' })]) await assert.rejects(unipileClient({ key: 'k' }, recorder(() => wrong).http).member(ACCOUNT, 'ada-lovelace'), /did not (identify|confirm)/);
+  // UniPile's id for a member is taken as it reads, and is never part of an address: it is encoded into
+  // the one place in a path it names, and goes in a body as it is.
+  const odd = recorder((request) => (request.method === 'POST' ? { object: 'ChatStarted', chat_id: 'chat-new', message_id: 'message-9' } : request.url.endsWith('/users/ada-lovelace') ? profile({ network_distance: 'FIRST_DEGREE' }, { id: 'a/b?c=1#d' }) : { object: 'ChatLookup', data: [] }));
+  assert.deepEqual(await unipileClient({ key: 'k' }, odd.http).message(ACCOUNT, 'ada-lovelace', NOTE), { ok: true, id: 'message-9' });
+  assert.deepEqual(odd.requests.map((request) => [request.method, request.url.slice(API.length), request.body]), [['GET', ACCOUNT + '/users/ada-lovelace', undefined], ['GET', ACCOUNT + '/users/a%2Fb%3Fc%3D1%23d/chat', undefined], ['POST', ACCOUNT + '/chats/send', { text: NOTE, users_ids: 'a/b?c=1#d' }]]);
 
   // An invite: the member is looked up, then one request carries their id and the note.
   fresh();
   assert.deepEqual(await client.invite(ACCOUNT, 'ada-lovelace', NOTE), { ok: true, id: 'invite-1' });
   assert.deepEqual(unipile.requests.map((request) => [request.method, request.url.slice(API.length), request.body]), [['GET', ACCOUNT + '/users/ada-lovelace', undefined], ['POST', ACCOUNT + '/users/me/relation-requests', { user_id: 'ACoAAA_ada-1', message: NOTE }]]);
   assert.deepEqual([unipile.requests[1].headers['content-type'], unipile.requests[1].headers['x-api-key']], ['application/json', 'service-key-for-test']);
+  // An invite with no note: the request names the member and carries no message at all, not an empty one.
+  for (const none of [undefined, '', '   ']) {
+    fresh();
+    assert.deepEqual(await client.invite(ACCOUNT, 'ada-lovelace', none), { ok: true, id: 'invite-1' });
+    assert.deepEqual(unipile.writes().map((request) => [request.url.slice(API.length), request.body, Object.keys(request.body)]), [[ACCOUNT + '/users/me/relation-requests', { user_id: 'ACoAAA_ada-1' }, ['user_id']]]);
+    assert.equal(unipile.requests.at(-1).method, 'POST');
+  }
   // Already connected, an invite already pending, the account's own profile, or a member UniPile could
   // not confirm: nothing is written.
   for (const [member, said] of [[profile({ network_distance: 'FIRST_DEGREE' }), /already connected with them/], [profile({ network_distance: 'SECOND_DEGREE', relation_request_status: 'PENDING' }), /already pending/], [profile({ network_distance: 'SELF' }), /the account’s own/], [profile({}, { public_identifier: 'someone-else' }), /did not confirm/], [[404, { title: 'Not found' }], /UniPile 404/]]) {
@@ -240,6 +299,145 @@ test('UniPile is asked as one account, a member is confirmed before any write, a
   world.write = () => ({ object: 'ChatStarted', chat_id: 'chat-new', message_id: null });
   fresh();
   assert.deepEqual([(await client.message(ACCOUNT, 'ada-lovelace', NOTE)).outcome, unipile.writes().length], ['unknown', 1]);
+  // Someone the account has only invited is not written to.
+  world.member = profile({ network_distance: 'SECOND_DEGREE', relation_request_status: 'PENDING' });
+  fresh();
+  assert.deepEqual([(await client.message(ACCOUNT, 'ada-lovelace', NOTE)).outcome, unipile.requests.length], ['refused', 1]);
+});
+
+test('what a rep and a person have written to each other is read as the rep’s account, the latest last, and writes nothing', async () => {
+  const API = 'https://api.unipile.com/v2/';
+  const ACCOUNT = 'acc_rep00001';
+  const message = (id, text, timestamp, extra = {}) => ({ object: 'Message', id, text, sender_id: 'x', chat_id: 'chat-7', timestamp, is_sender: false, is_hidden: false, is_deleted: false, is_event: false, ...extra });
+  const world = {
+    chats: [{ chat_id: 'chat-7', has_history: true }],
+    messages: [
+      message('m3', 'Happy to talk next week.', '2026-12-04T09:00:00.000Z'),
+      message('m1', 'Thanks for connecting, Ada.', '2026-12-02T09:00:00.000Z', { is_sender: true }),
+      message('m2', '  Did you see the migration   post? ', '2026-12-03T09:00:00.000Z', { is_sender: true }),
+      message('e1', 'Ada reacted', '2026-12-04T10:00:00.000Z', { is_event: true }),
+      message('d1', 'deleted', '2026-12-04T11:00:00.000Z', { is_deleted: true }),
+      message('h1', 'hidden', '2026-12-04T12:00:00.000Z', { is_hidden: true }),
+      message('n1', undefined, '2026-12-04T13:00:00.000Z'),
+      { object: 'Other', text: 'not a message', timestamp: '2026-12-05T09:00:00.000Z' },
+    ],
+  };
+  const unipile = recorder((request) => {
+    const path = request.url.slice(API.length);
+    if (path === ACCOUNT + '/users/ada-lovelace') return { object: 'UserProfile', id: 'ACoAAA_ada-1', public_identifier: 'ada-lovelace', display_name: 'Ada Lovelace', specifics: { network_distance: 'FIRST_DEGREE' } };
+    if (path === ACCOUNT + '/users/ACoAAA_ada-1/chat') return { object: 'ChatLookup', data: world.chats };
+    if (path === ACCOUNT + '/chats/chat-7/messages?limit=20') return { data: world.messages };
+    return [404, { title: 'Not found' }];
+  });
+  const client = unipileClient({ key: 'service-key-for-test' }, unipile.http);
+
+  const read = await client.conversation(ACCOUNT, 'ada-lovelace');
+  assert.deepEqual(read.member, { providerId: 'ACoAAA_ada-1', name: 'Ada Lovelace', relation: 'connected' });
+  // The messages people wrote, in the order they were written. An event, a deleted or hidden message and
+  // one with no text are not among them.
+  assert.deepEqual([read.state, read.messages], ['found', [{ mine: true, at: '2026-12-02T09:00:00.000Z', text: 'Thanks for connecting, Ada.' }, { mine: true, at: '2026-12-03T09:00:00.000Z', text: 'Did you see the migration post?' }, { mine: false, at: '2026-12-04T09:00:00.000Z', text: 'Happy to talk next week.' }]]);
+  assert.deepEqual((await client.conversation(ACCOUNT, 'ada-lovelace', 1)).messages.map((entry) => entry.text), ['Happy to talk next week.']);
+  // Three reads and no write.
+  assert.deepEqual(unipile.requests.slice(0, 3).map((request) => [request.method, request.url.slice(API.length)]), [['GET', ACCOUNT + '/users/ada-lovelace'], ['GET', ACCOUNT + '/users/ACoAAA_ada-1/chat'], ['GET', ACCOUNT + '/chats/chat-7/messages?limit=20']]);
+  assert.equal(unipile.writes().length, 0);
+  // No conversation, and more than one with none that plainly holds the history: nothing is read further.
+  world.chats = [];
+  assert.deepEqual([(await client.conversation(ACCOUNT, 'ada-lovelace')).state, (await client.conversation(ACCOUNT, 'ada-lovelace')).messages], ['none', []]);
+  world.chats = [{ chat_id: 'chat-a' }, { chat_id: 'chat-b' }];
+  assert.equal((await client.conversation(ACCOUNT, 'ada-lovelace')).state, 'unclear');
+  assert.equal(unipile.writes().length, 0);
+});
+
+test('a comment goes under the post its address names, or under the one comment it names, and nowhere else', async () => {
+  const API = 'https://api.unipile.com/v2/';
+  const ACCOUNT = 'acc_rep00001';
+  const ACTIVITY = '7527812301882806272';
+  const COMMENT = '7529293995156561920';
+  const POST = 'https://www.linkedin.com/posts/ada-lovelace_retiring-java-8-activity-' + ACTIVITY + '-Yy7O';
+  const REPLY = POST + '?commentUrn=' + encodeURIComponent(`urn:li:comment:(activity:${ACTIVITY},${COMMENT})`);
+
+  // Which post an address is of. Tracking in the address changes nothing, and an address that does not
+  // say which post, or names a comment of another post or a reply within a reply, is of none.
+  assert.deepEqual(linkedinPost(POST), { activity: ACTIVITY });
+  assert.deepEqual(linkedinPost(POST + '?utm_source=share&rcm=abc'), { activity: ACTIVITY });
+  assert.deepEqual(linkedinPost(`https://www.linkedin.com/feed/update/urn:li:activity:${ACTIVITY}/`), { activity: ACTIVITY });
+  assert.deepEqual(linkedinPost(REPLY), { activity: ACTIVITY, comment: COMMENT });
+  assert.deepEqual(linkedinPost(postUrl({ activity: ACTIVITY, comment: COMMENT })), { activity: ACTIVITY, comment: COMMENT });
+  assert.equal(postUrl({ activity: ACTIVITY }), `https://www.linkedin.com/feed/update/urn:li:activity:${ACTIVITY}/`);
+  for (const bad of [REPLY.replace('activity-' + ACTIVITY, 'activity-' + COMMENT), POST + '?dashCommentUrn=x', REPLY + '&replyUrn=x', POST + '?commentUrn=nonsense', POST.replace('www.linkedin.com', 'example.org'), 'https://www.linkedin.com/in/ada-lovelace', 'https://www.linkedin.com/feed/', '', undefined]) assert.equal(linkedinPost(bad), null, String(bad));
+
+  const world = {
+    post: { object: 'Post', id: 'post/1', share_url: 'https://www.linkedin.com/posts/ada-lovelace_share', text: 'We are retiring   every Java 8 service by June 30.', permissions: { can_post_comments: true }, author: { object: 'User', id: 'ACoAAA_ada-1', public_identifier: 'ada-lovelace', display_name: 'Ada Lovelace' } },
+    comments: [{ object: 'Comment', id: 'other-comment', text: 'Nice' }, { object: 'Comment', id: COMMENT, text: 'How many are left?' }],
+    write: () => [201, { object: 'Comment', id: 'new-comment', author: { id: 'ACoAAA_rep' } }],
+  };
+  const unipile = recorder((request) => {
+    const path = request.url.slice(API.length);
+    if (request.method === 'POST') return world.write(path);
+    if (path === ACCOUNT + '/posts/' + encodeURIComponent('activity:' + ACTIVITY)) return world.post;
+    if (path.startsWith(ACCOUNT + '/posts/post%2F1/comments?')) return { data: new URL(request.url).searchParams.get('offset') === '0' ? world.comments : [] };
+    return [404, { title: 'Not found' }];
+  });
+  const client = unipileClient({ key: 'service-key-for-test' }, unipile.http);
+  const fresh = () => (unipile.requests.length = 0);
+  const TEXT = 'Good to see a date on it. How are the last libraries staffed?';
+
+  // The post is read by LinkedIn's own number for it, and what is shown of it is UniPile's answer.
+  assert.deepEqual(await client.post(ACCOUNT, { activity: ACTIVITY }), { id: 'post/1', url: 'https://www.linkedin.com/posts/ada-lovelace_share', excerpt: 'We are retiring every Java 8 service by June 30.', author: { name: 'Ada Lovelace', slug: 'ada-lovelace' }, canComment: true });
+
+  // A comment: the post is read again, then one request carries the words to the id that read returned.
+  fresh();
+  assert.deepEqual(await client.comment(ACCOUNT, { activity: ACTIVITY }, TEXT, 'Ada-Lovelace'), { ok: true, id: 'new-comment' });
+  assert.deepEqual(unipile.requests.map((request) => [request.method, request.url.slice(API.length), request.body]), [['GET', ACCOUNT + '/posts/' + encodeURIComponent('activity:' + ACTIVITY), undefined], ['POST', ACCOUNT + '/posts/post%2F1/comments', { text: TEXT }]]);
+  // A minimal post and confirmation also suffice. The provider id stays one encoded path segment.
+  const fullPost = world.post;
+  const confirmed = world.write;
+  world.post = { object: 'Post', id: 'post/1', text: 'We are retiring every Java 8 service.', author: { display_name: 'Ada Lovelace', public_identifier: 'ada-lovelace' } };
+  world.write = () => [201, { object: 'Comment', id: 'comment-9' }];
+  fresh();
+  assert.deepEqual(await client.comment(ACCOUNT, { activity: ACTIVITY }, TEXT, 'Ada-Lovelace'), { ok: true, id: 'comment-9' });
+  assert.deepEqual(unipile.requests.map((request) => [request.method, request.url.slice(API.length), request.body]), [['GET', ACCOUNT + '/posts/' + encodeURIComponent('activity:' + ACTIVITY), undefined], ['POST', ACCOUNT + '/posts/post%2F1/comments', { text: TEXT }]]);
+  world.post = fullPost;
+  world.write = confirmed;
+  // A reply: the comment the address names is found among the post's comments, and the words go under it.
+  fresh();
+  assert.deepEqual(await client.comment(ACCOUNT, { activity: ACTIVITY, comment: COMMENT }, TEXT, 'ada-lovelace'), { ok: true, id: 'new-comment' });
+  assert.deepEqual(unipile.requests.map((request) => [request.method, request.url.slice(API.length)]), [['GET', ACCOUNT + '/posts/' + encodeURIComponent('activity:' + ACTIVITY)], ['GET', ACCOUNT + '/posts/post%2F1/comments?offset=0&limit=50'], ['POST', ACCOUNT + '/posts/post%2F1/comments/' + COMMENT]]);
+  assert.deepEqual(unipile.requests.at(-1).body, { text: TEXT });
+  // UniPile may list a comment under an encoded form of LinkedIn's id for it. It is still that comment.
+  const encoded = Buffer.from(`urn:li:comment:(activity:${ACTIVITY},${COMMENT})`).toString('base64url');
+  world.comments = [{ object: 'Comment', id: encoded }];
+  fresh();
+  assert.equal((await client.comment(ACCOUNT, { activity: ACTIVITY, comment: COMMENT }, TEXT)).ok, true);
+  assert.equal(unipile.requests.at(-1).url.slice(API.length), ACCOUNT + '/posts/post%2F1/comments/' + encoded);
+
+  // Nothing is written when the comment to reply under is not there or takes no replies, when the post is
+  // someone else's, closed to comments or not found: a reply never falls back to the top of the post.
+  const refusedWith = async (target, author, said) => {
+    fresh();
+    const refused = await client.comment(ACCOUNT, target, TEXT, author);
+    assert.deepEqual([refused.ok, refused.outcome, said.test(refused.detail), unipile.writes().length], [false, 'refused', true, 0], String(said));
+  };
+  world.comments = [{ object: 'Comment', id: 'other-comment' }];
+  await refusedWith({ activity: ACTIVITY, comment: COMMENT }, 'ada-lovelace', /could not be found on that post/);
+  world.comments = [{ object: 'Comment', id: COMMENT, can_reply: false }];
+  await refusedWith({ activity: ACTIVITY, comment: COMMENT }, 'ada-lovelace', /takes no replies/);
+  await refusedWith({ activity: ACTIVITY }, 'grace-hopper', /not by the person this was written for/);
+  const open = world.post;
+  world.post = { ...open, can_comment: false };
+  await refusedWith({ activity: ACTIVITY }, 'ada-lovelace', /does not let this account comment/);
+  world.post = { ...open, permissions: { can_post_comments: false } };
+  await refusedWith({ activity: ACTIVITY }, 'ada-lovelace', /does not let this account comment/);
+  world.post = { ...open, object: 'Error' };
+  await refusedWith({ activity: ACTIVITY }, 'ada-lovelace', /did not find that LinkedIn post/);
+  world.post = open;
+  await refusedWith({ activity: '7000000000000000000' }, 'ada-lovelace', /UniPile 404/);
+  // What UniPile answers to the write, and what is known from it. One write each.
+  for (const [answer, outcome] of [[() => [403, { detail: 'Comments are limited on this post.' }], 'refused'], [() => [500, {}], 'unknown'], [() => [201, { ok: true }], 'unknown'], [() => [201, { object: 'Comment', id: 'x', is_sender: false }], 'unknown'], [() => Promise.reject(new Error('socket hang up')), 'unknown']]) {
+    fresh();
+    world.write = answer;
+    assert.deepEqual([(await client.comment(ACCOUNT, { activity: ACTIVITY }, TEXT, 'ada-lovelace')).outcome, unipile.writes().length], [outcome, 1]);
+  }
 });
 
 test('a rep’s mailbox and LinkedIn account are reached as that rep, and verified before they are used', async () => {
