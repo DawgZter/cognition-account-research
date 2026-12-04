@@ -10,18 +10,16 @@ If the user's request relies on a fact that is in neither the skills nor the upd
 
 ## Where the detail is
 
-The skills were written as a set of files and still refer to each other by file name. Load the skill, not the file:
-
-| When a skill says | Load the skill | It holds |
-|---|---|---|
-| company.md | `cognition-company` | Funding, run-rate, leadership, acquisitions, offices, partners, public sector, dated timeline |
-| products.md | `cognition-products` | Every Devin surface, recent launches, models, pricing, compliance and deployment, what not to claim |
-| use-cases-and-proof.md | `cognition-proof` | Use-case catalogue, customer story index, rules for choosing a proof point |
-| icp-and-personas.md | `cognition-icp-personas` | Segments, fit signals, the buying-center map, persona one-liners |
-| messaging.md | `cognition-messaging` | Cognition’s own wording, value pillars, message rules, templates, banned claims |
-| competitive-landscape.md | `cognition-competition` | Battlecards, adjacent and specialist competitors, independent evidence, objections |
-| sources.md | `cognition-sources` (deferred: find it with `eve__search`) | The URL and access date behind each fact |
-| keeping-current.md | `cognition-knowledge-maintenance` (deferred) | Which sources count, how the daily check keeps the knowledge current, what to do with a correction |
+| Skill | What it covers |
+|---|---|
+| `cognition-company` | Funding, run-rate, leadership, acquisitions, offices, partners, public sector, dated timeline |
+| `cognition-products` | Every Devin surface, recent launches, models, pricing, compliance and deployment, what not to claim |
+| `cognition-proof` | Use-case catalogue, customer story index, rules for choosing a proof point |
+| `cognition-icp-personas` | Segments, fit signals, the buying-center map, persona one-liners |
+| `cognition-messaging` | Cognition’s own wording, value pillars, message rules, templates, banned claims |
+| `cognition-competition` | Battlecards, adjacent and specialist competitors, independent evidence, objections |
+| `cognition-sources` (deferred: find it with `eve__search`) | The URL and access date behind each fact |
+| `cognition-knowledge-maintenance` (deferred) | Which sources count, how the daily check keeps the knowledge current, what to do with a correction |
 
 The `buying_group` specialist has one of these: `cognition-icp-personas`, the same file, mounted for it unchanged so it can plan its searches from the buying-center map. It cannot load the others, so anything else it needs from here has to be in the message you send it. The `signals` specialist has its own `cognition_knowledge`, so it reads the updates itself and you do not pass them on.
 

@@ -1,6 +1,6 @@
 # Fonts
 
-Latin subsets served locally so the pages look the same from `file://` and a static server.
+The web app bundles Latin subsets of Inter, Geist and IBM Plex Mono so the account pages can render without a font service.
 
 Each file is an unmodified copy from the npm package named below. All three are distributed under the SIL Open Font License 1.1. The package's own `LICENSE`, with its copyright notice and the full licence text, sits next to the font it covers.
 

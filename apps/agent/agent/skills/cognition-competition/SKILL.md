@@ -2,11 +2,9 @@
 description: "Use when an account uses or mentions a competing tool (GitHub Copilot, Grok Build/Cursor, Claude Code, Codex, Factory, Kiro/AWS, Google Antigravity/Jules, Augment, CodeRabbit, modernization specialists) or raises an objection."
 metadata:
   snapshot: "2026-12-08"
-  source-file: "competitive-landscape.md"
 ---
-<!-- Snapshot 2026-12-08. Source of truth: cognition-knowledge/competitive-landscape.md. See sources.md for every URL. -->
 
-# Competitive landscape (snapshot 8 Dec 2026)
+# Competitive landscape
 
 ## 0. How Eve should use competition
 - **Never trash a competitor in outreach.** Most target accounts already run Copilot, Claude Code, Grok Build/Cursor or Codex. Cognition's own position is "agent lab, model-agnostic, 'Switzerland of AI'". Devin Desktop even runs Claude Agent, Codex and OpenCode via ACP ([2026-06-02](https://devin.ai/blog/windsurf-is-now-devin-desktop)).
@@ -23,7 +21,7 @@ metadata:
   - GitHub dispatches competing agents (Agent HQ).
   - Cursor/Grok Build runs agents on customer infrastructure.
   - Factory offers persistent agent computers.
-  - Source: Exa competitive run; [GitHub 2026-02-04](https://blog.github.com/news-insights/company-news/pick-your-agent-use-claude-and-codex-on-agent-hq/), [Cursor 2026-09-02](https://cursor.com/blog/self-hosted-machines), [Factory 2026-04-22](https://factory.com/news/droid-computers).
+  - Sources: [GitHub 2026-02-04](https://blog.github.com/news-insights/company-news/pick-your-agent-use-claude-and-codex-on-agent-hq/), [Cursor 2026-09-02](https://cursor.com/blog/self-hosted-machines), [Factory 2026-04-22](https://factory.com/news/droid-computers).
 - **Gartner** (enterprise AI coding agents, 2026-05-20, as reported by Virtualization Review 2026-06-05) placed Anthropic, Cursor, GitHub and OpenAI in Leaders, and **Cognition/Windsurf in Challengers**. This is a weakness to know before a buyer raises it. Earlier, Gartner named Windsurf a Leader in the 2025 MQ for AI Code Assistants ([devin.ai/blog, 2025-09-17](https://devin.ai/blog/gartner-windsurf-cognition-magic-quadrant-ai-coding-assistants)). ([Virtualization Review](https://virtualizationreview.com/articles/2026/06/05/ai-firms-push-cloud-giants-from-leaders-quadrant-in-gartner-ai-coding-report.aspx))
 - **Scale comparison** (company-reported run-rates; each figure is a different measure):
 
@@ -93,7 +91,7 @@ metadata:
   - The Guarantee
 
 ### Google (Antigravity; Jules sunset)
-- **Jules:** no new work after 2026-11-11, read-only now, **shuts down 2026-12-31**. Jules users are a displacement opportunity.
+- **Jules:** no new work after 2026-11-11, followed by a read-only period, **shuts down 2026-12-31**. Jules users are a displacement opportunity.
 - **Gemini CLI:** the free/personal route ended 2026-06-18, with users pushed to Antigravity CLI.
 - **Antigravity** (agentic editor) is Google's ongoing alternative to Devin Desktop. Enterprise is sold via Google Cloud (2026-08-21).
 - Devin runs Gemini 4 models and is on the Google Cloud marketplace.
@@ -114,7 +112,7 @@ metadata:
 - **Magic.dev:** research-stage; no GA product verified.
 - **Tabnine:** acquired by Tricentis (2026-07-30); private and air-gapped deployment.
 - **JetBrains Junie:** GA June 2026; strong in JetBrains-centric shops.
-- **Ona (ex-Gitpod), OpenHands, Capy, Hone, OpenRouter-based internal platforms:** see the repo's docs/competitive-landscape.md for the account-evidence treatment.
+- **Ona (ex-Gitpod), OpenHands, Capy, Hone, OpenRouter-based internal platforms:** see [the account research guide](../../../../../docs/competitive-landscape.md) for the account-evidence treatment.
 - **Internal agent platforms:** big banks and tech companies building their own. Wedge: Devin API, Plugins/Skills governance, Outposts.
 
 ## 3. Adjacent competitors (different job)
@@ -156,7 +154,7 @@ metadata:
 | Factory same-model test | Droid 65.2% vs Devin 59.6% | Competitor-run | [factory.com](https://factory.com/news/frontier-harness) (2026-10-29) |
 | Cognition Security Swarm eval | Devin 72% recall vs Claude Security 68%, Codex 48%, Cursor 26% | Cognition-run | [cognition.ai](https://cognition.ai/blog/introducing-devin-security-swarm) (2026-07-01) |
 | SWE-bench Verified | OpenAI stopped evaluating on it (2026-02-23) due to contamination | Don't cite SWE-bench Verified numbers | [OpenAI](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/) |
-| Social anecdote (repo doc) | Moyai claims Devin spend $101,872 vs $21,700 for an alternative (X, 2026-10-07) | Single-customer anecdote; cost objection signal | see repo docs/competitive-landscape.md |
+| Social anecdote (repo doc) | Moyai claims Devin spend $101,872 vs $21,700 for an alternative (X, 2026-10-07) | Single-customer anecdote; cost objection signal | [Moyai announcement](https://x.com/ishaan_jaff/status/2107667620044636297) |
 
 ## 6. Objection → response map (fact-based)
 
