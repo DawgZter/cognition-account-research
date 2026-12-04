@@ -14,5 +14,5 @@ export default defineTool({
   label: { start: () => 'Searching verified X handles', complete: (_input, output) => xLabel(output) },
   // Each post's words are the ones X returned for it, so they are kept on the run as receipts: the post
   // can still be cited from them if X cannot be asked again when the finding is published.
-  execute: async ({ domain, query, handles }, ctx) => keepReceipts(domain, X_POST_SOURCE, await searchAccountPosts(domain, { query, handles }, signalDeps(ctx))),
+  execute: async ({ domain, query, scope, handles }, ctx) => keepReceipts(domain, X_POST_SOURCE, await searchAccountPosts(domain, { query, scope, handles }, signalDeps(ctx))),
 });

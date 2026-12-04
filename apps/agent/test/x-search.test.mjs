@@ -83,6 +83,10 @@ test('one request carries the handles, the window and the key in a header only',
   assert.ok(!init.body.includes(KEY));
   assert.equal(body.model, 'grok-4.7');
   assert.equal(body.store, false);
+  // The default model is asked for low reasoning effort and two rounds of searching at most. At its own
+  // default effort the same search ran past the time a request is given.
+  assert.deepEqual([body.reasoning, body.max_turns], [{ effort: 'low' }, 2]);
+  assert.deepEqual(Object.keys(body), ['model', 'reasoning', 'max_turns', 'store', 'input', 'tools', 'text']);
   // Handles go without @, once each. The first day is searched, and so is today: the end is tomorrow.
   assert.deepEqual(body.tools, [{ type: 'x_search', allowed_x_handles: ['Acme', 'jane_doe'], from_date: '2026-09-08', to_date: '2026-12-09' }]);
   assert.deepEqual(body.input.map((message) => message.role), ['system', 'user']);
@@ -99,6 +103,8 @@ test('one request carries the handles, the window and the key in a header only',
   const other = harness(reply([]));
   assert.equal((await other.run({}, { env: { XAI_API_KEY: KEY, X_SEARCH_MODEL: 'grok-4.6' } })).model, 'grok-4.6');
   assert.equal(other.calls[0].body.model, 'grok-4.6');
+  // A named model keeps the limit on rounds and is sent no effort, which not every model accepts.
+  assert.deepEqual([other.calls[0].body.reasoning, other.calls[0].body.max_turns], [undefined, 2]);
 });
 
 test('a post is a source only with a verified author, a cited link, a date in the window and a passage', async () => {
@@ -381,4 +387,16 @@ test('more than ten handles are searched ten at a time, and a request answers on
   const unknown = await harness(byGroup(reply([]), down)).run({ handles });
   assert.deepEqual([unknown.status, unknown.code], ['error', 'provider_error']);
   assert.match(unknown.detail, /^The search of @person_10, @person_11 did not complete, and the rest returned no post\. xAI’s X Search request returned 500/);
+});
+
+test('a caller can name the requests itself, so two kinds of account are never searched together', async () => {
+  // Each group is a request of its own. A handle is searched once, in the first group that names it,
+  // and a group larger than a request allows is split.
+  const grouped = harness(reply([]));
+  const result = await grouped.run({ handles: ['ignored'], groups: [['@Ada', 'grace', 'not a handle!'], ['ada', 'acme'], []], perRequest: 2 });
+  assert.deepEqual(grouped.calls.map((call) => call.body.tools[0].allowed_x_handles), [['Ada', 'grace'], ['acme']]);
+  assert.deepEqual([result.status, result.requests, result.handles, result.ignoredHandles], ['no_hits', 2, ['Ada', 'grace', 'acme'], ['not a handle!']]);
+  const split = harness(reply([]));
+  await split.run({ groups: [['a1', 'a2', 'a3'], ['b1']], perRequest: 2 });
+  assert.deepEqual(split.calls.map((call) => call.body.tools[0].allowed_x_handles), [['a1', 'a2'], ['a3'], ['b1']]);
 });

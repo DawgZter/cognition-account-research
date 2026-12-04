@@ -84,7 +84,9 @@ export type XSearchResult = Asked &
     | { status: 'unavailable' | 'error'; code: string; detail: string }
   );
 // `perRequest` is how many handles one request covers, ten at most. Fewer handles make a shorter search.
-export type XSearchInput = { handles: string[]; query: string; limit?: number; perRequest?: number };
+// `groups` names the requests outright, one per group, in place of `handles`: a caller that wants two
+// kinds of account kept apart, so one does not crowd out the other, puts them in separate groups.
+export type XSearchInput = { handles?: string[]; groups?: string[][]; query: string; limit?: number; perRequest?: number };
 type SearchOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: typeof fetch; sleep?: (ms: number) => Promise<unknown>; now?: Date };
 
 const DAY_MS = 86_400_000;
@@ -155,9 +157,19 @@ const LEADS_SCHEMA = {
 
 // xAI's Responses API takes the instructions as a system message. The answer is asked for as JSON in a
 // fixed shape, and the response is not kept on xAI's side.
+//
+// Two settings keep a search inside the time it is given. The default model reasons at high effort unless
+// told otherwise, and on the same handles and question that ran past the 120 seconds a request is allowed,
+// where low effort returned the same kind of posts in about half of it. So the default model is asked for
+// low effort. A model named with X_SEARCH_MODEL is sent no effort, since not every model takes one and
+// one that does not refuses the request. `max_turns` is how many rounds of searching the model may make
+// before it has to answer: two, which is a search and one follow-up. It applies to whichever model runs.
+// This is the search model's own setting. The agents' reasoning is set elsewhere and is not touched.
 const requestBody = (handles: string[], query: string, window: XSearchWindow, limit: number, model: string) =>
   JSON.stringify({
     model,
+    ...(model === xSearchSettings.model ? { reasoning: { effort: 'low' } } : {}),
+    max_turns: 2,
     store: false,
     input: [
       { role: 'system', content: INSTRUCTIONS },
@@ -338,7 +350,8 @@ export async function searchXPosts(input: XSearchInput, options: SearchOptions =
   const window = searchWindow(now);
   const spelled = new Map<string, string>();
   const ignoredHandles: string[] = [];
-  for (const given of Array.isArray(input.handles) ? input.handles : []) {
+  const named = Array.isArray(input.groups) && input.groups.length ? input.groups.map((group) => (Array.isArray(group) ? group : [])) : undefined;
+  for (const given of named ? named.flat() : Array.isArray(input.handles) ? input.handles : []) {
     const handle = xHandle(given);
     if (!handle) ignoredHandles.push(brief(given).slice(0, 60));
     else if (!spelled.has(handle.toLowerCase())) spelled.set(handle.toLowerCase(), handle);
@@ -355,7 +368,14 @@ export async function searchXPosts(input: XSearchInput, options: SearchOptions =
   const limit = Math.max(1, Math.min(25, Math.trunc(Number(input.limit)) || xSearchSettings.limit));
   const perRequest = Math.max(1, Math.min(xSearchSettings.handlesPerRequest, Math.trunc(Number(input.perRequest)) || xSearchSettings.handlesPerRequest));
   const groups: string[][] = [];
-  for (let start = 0; start < handles.length; start += perRequest) groups.push(handles.slice(start, start + perRequest));
+  // A handle is searched once, in the first group that names it, and a group never holds more than xAI takes.
+  const placed = new Set<string>();
+  for (const group of named ?? []) {
+    const own = [...new Set(group.flatMap((given) => spelled.get(xHandle(given)?.toLowerCase() ?? '') ?? []))].filter((handle) => !placed.has(handle));
+    for (const handle of own) placed.add(handle);
+    for (let start = 0; start < own.length; start += perRequest) groups.push(own.slice(start, start + perRequest));
+  }
+  if (!named) for (let start = 0; start < handles.length; start += perRequest) groups.push(handles.slice(start, start + perRequest));
   asked.requests = groups.length;
   const began = Date.now();
   // The requests run side by side and each stands alone: one that fails takes nothing from the others.
