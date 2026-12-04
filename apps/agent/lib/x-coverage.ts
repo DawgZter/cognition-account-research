@@ -8,7 +8,10 @@
 // Four things are told apart for each person, because having one says nothing about the others:
 //
 //   handle          whether a verified X handle is held for them: one that stands on a page this server
-//                   read for itself (lib/x-authorship.ts). A handle a provider's profile states is not one
+//                   read for itself, or on a profile lookup whose tie to them holds for the name and the
+//                   LinkedIn address the account holds for them now (lib/x-authorship.ts). A handle a
+//                   provider's profile states is not one, and neither is one a lookup tied once whose tie
+//                   no longer holds: both are candidates
 //   handleLookup    for a person with no handle: `candidate` when a provider's profile states one that
 //                   nothing independent has confirmed, and otherwise whether a provider's profile of them
 //                   was asked for a handle in this run (attachGroupProfiles in lib/x-signals.ts). A
@@ -38,7 +41,7 @@ import type { Account, Run } from './store.ts';
 import { candidateStep } from './x-candidates.ts';
 import { discoveryAllowance, discoveryStep, profileLookupStatus } from './x-discovery.ts';
 import { xSearchStatus } from './x-search.ts';
-import { candidatePeople, handleOwner, surveyedHandles, verifiedHandles, xState } from './x-signals.ts';
+import { candidatePeople, handleOwner, surveyedHandles, verifiedHandles, xState, type SurveyOwed } from './x-signals.ts';
 
 //   done            an outcome that stands
 //   not_made        never made, made too long ago to stand, or left unfinished by an earlier run
@@ -58,15 +61,39 @@ export type XReach = {
 };
 type Lookups = Run['lookups'] & { xProfileLookups?: number };
 
-export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env) {
-  const state = xState(account);
-  const runId = account.run.id;
-  // Only a handle that stands on independent evidence is somebody's. A candidate is counted apart.
+// The verified handles held for each person, by their key, in lower case. Only a handle that stands on
+// independent evidence is somebody's. A candidate is counted apart.
+function ownHandles(account: Account) {
   const own = new Map<string, string[]>();
   for (const record of verifiedHandles(account)) {
     const key = record.owner === 'person' ? handleOwner(account, record).key : undefined;
     if (key) own.set(key, [...(own.get(key) ?? []), record.handle.toLowerCase()]);
   }
+  return own;
+}
+
+// The published people a survey of this run is still owed, for whom the search keeps a request back
+// (searchOnce in lib/x-signals.ts): a question may not spend what is left for reading them. It is read
+// from the standing below and adds nothing to it. Two kinds of people are owed one:
+//   whoever holds a verified handle that no survey of this run has asked for
+//   whoever holds none, while something this server can still do in this run could give them one: the
+//   professional profile lookup, which can tie a handle to them, or the public check of a candidate
+// So a person whose handle is verified late in a run still has a request to be read with. Nobody is
+// owed one for a step that is closed: a lookup this server is not set up to make, one the run has no
+// room left for or will not try again, and a survey already answered, confirmed or not. On a server
+// that cannot search X nobody is owed anything.
+export function surveysOwed(account: Account, env: NodeJS.ProcessEnv = process.env): SurveyOwed[] {
+  if (!xSearchStatus(env).ready) return [];
+  const on = groupOnX(account, env);
+  const own = ownHandles(account);
+  const pending = new Set([...on.discoveryNotMade, ...on.discoveryRetryable.map((person) => person.name), ...on.candidatesUnchecked]);
+  return on.people.filter((person) => (person.handle ? !person.postsRead && !person.postsUnconfirmed : pending.has(person.name))).map((person) => ({ key: person.key, name: person.name, handles: own.get(person.key) ?? [] }));
+}
+
+export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env) {
+  const state = xState(account);
+  const runId = account.run.id;
+  const own = ownHandles(account);
   const candidates = new Set(candidatePeople(account).map((person) => person.key));
   const checked = new Map((state.checks ?? []).map((check) => [check.key, check]));
   // A request the provider did not answer is not a lookup that was made.

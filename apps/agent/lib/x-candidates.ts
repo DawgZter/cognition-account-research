@@ -5,6 +5,13 @@
 // reads public pages for itself, and a candidate it confirms becomes a verified handle that stands on
 // the page that confirmed it. The provider that first suggested the handle is kept beside it.
 //
+// A handle the professional profile lookup once tied to a person (lib/x-discovery.ts) comes here as well
+// when that tie no longer holds: the person's name or LinkedIn address changed, a later answer of the
+// lookup withdrew it, or it was saved with less than a tie is asked to carry now. It is a candidate like
+// any other, held with where it came from, and this check is what can confirm it. One whose tie holds is
+// a verified handle and never reaches this check. What the lookup suggests without tying it is checked
+// by the lookup's own round and is not kept, so it does not come here.
+//
 // The signals specialist asks for it through its check_x_candidates tool, for everybody at once.
 //
 // It asks no provider. Nothing is bought here: no address to look up by, no profile lookup, no second
@@ -84,7 +91,7 @@ async function checkOne(account: Account, { person, record }: Waiting, deps: Can
   if (!page.ok || !kind || !shown) return end('unconfirmed', 'The check named no public page that ties it to them.');
   const candidate: XHandleCandidate = { handle: record.handle, owner: 'person', person: person.name, evidence: { kind: 'anchor', url: page.url.href, anchor: kind, shown, person: person.key } };
   // A page that is itself a provider's profile is no page of its own.
-  if (!independent(candidate)) return end('unconfirmed', 'The check named no public page that ties it to them.');
+  if (!independent(candidate, account.people)) return end('unconfirmed', 'The check named no public page that ties it to them.');
   return { ...end('verified'), candidate };
 }
 

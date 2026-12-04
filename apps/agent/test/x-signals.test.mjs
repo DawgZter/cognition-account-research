@@ -15,7 +15,7 @@ Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 
 const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const { attachGroupProfiles, attachProfileHandle, findXHandles, keepHandles, PAGE_COPY, PROFILE_SEARCH, searchAccountPosts, verifyPageHandles, xLabel, xLimits, xSearchAllowance, xState } = await import('../lib/x-signals.ts');
-const { groupOnX } = await import('../lib/x-coverage.ts');
+const { groupOnX, surveysOwed } = await import('../lib/x-coverage.ts');
 const { discoverGroupProfiles, discoveryLimits, PROFILE_MCP } = await import('../lib/x-discovery.ts');
 const { xSearchSettings } = await import('../lib/x-search.ts');
 
@@ -700,6 +700,62 @@ test('an empty answer that shows no search behind it is unconfirmed: kept, not a
   assert.deepEqual([oldest.accounts[2].status, then.people[2].postsRead, then.postsUnconfirmed, xai.calls.length], ['no_hits', true, [], mark]);
 });
 
+// A new account with four search requests to its run. Ada has a verified handle, Grace has none yet and
+// this server can still make the profile lookup for her, and the company's own account is verified.
+test('a request is kept back for each published person still owed a survey, so one whose handle is tied late in a run is still read, within the same allowance', async () => {
+  const account = 'held.example.com';
+  assert.equal((await research.admitRun(account, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).admitted, true);
+  await research.resolveAccount(account);
+  await research.findPeople(account, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await research.publishPerson(account, { key, relevance: 'Returned by a role search for engineering.' });
+  await updateAccount(account, (record) => void keepHandles(record, [{ handle: 'heldhq', owner: 'account', evidence: { kind: 'page', url: `https://${account}/`, tie: 'site_link', shown: 'X → x.com/heldhq' } }]));
+  await verifyFor(account, 'ada-lovelace', 'Ada Lovelace', 'ada_builds');
+  const env = { XAI_API_KEY: KEY, RESEARCH_MAX_X_SEARCHES: '4', PROFILE_LOOKUP_MCP_URL: PROFILE_MCP.url, PROFILE_LOOKUP_MCP_TOKEN: ['token', 'for', 'this', 'test'].join('-') };
+  const profiles = async () => ({ profiles: [] });
+  const ask = (input) => searchAccountPosts(account, input, { read, http, profiles, env, now: NOW, sleep: async () => {}, surveysOwed });
+  const owed = async () => surveysOwed(await readAccount(account), env).map((person) => [person.key, person.handles]);
+  xai.answer = answering(said([]), []);
+
+  // Ada holds a handle nobody has read. Grace holds none, and her lookup is still to be made.
+  assert.deepEqual(await owed(), [['ada-lovelace', ['ada_builds']], ['grace-hopper', []]]);
+  // Two of the four requests are theirs. A question may spend the other two, and no more.
+  const question = (about) => ask({ query: `what the company account said about ${about}`, scope: 'company' });
+  assert.deepEqual([(await question('the build cache')).allowance.used, (await question('hiring engineers')).allowance.used], [1, 2]);
+  let mark = xai.calls.length;
+  const refused = await question('the old runner');
+  assert.deepEqual([refused.status, refused.code, refused.allowance, xai.calls.length], ['not_searched', 'allowance_reserved', { allowed: 4, used: 2 }, mark]);
+  assert.match(refused.detail, /^This run allows 4 X Search requests and has used 2\. Of the 2 left, 2 are kept for reading what these published people of the buying group posted: Ada Lovelace, Grace Hopper\./);
+  // So is a survey of an account outside the buying group: the company's own.
+  assert.deepEqual((await ask({ scope: 'company' })).accounts.map((one) => [one.handle, one.status]), [['heldhq', 'not_searched']]);
+
+  // The survey of the people is what the requests are kept for, and spends one on Ada.
+  const first = await ask({});
+  assert.deepEqual([first.accounts.map((one) => [one.handle, one.status]), first.allowance.used, xai.calls.slice(mark)], [[['ada_builds', 'no_hits']], 3, [['ada_builds']]]);
+  // The last one is still Grace's, whose lookup is open.
+  assert.deepEqual(await owed(), [['grace-hopper', []]]);
+  const still = await question('the old runner');
+  assert.deepEqual([still.code, still.allowance.used], ['allowance_reserved', 3]);
+  assert.match(still.detail, /Of the 1 left, 1 is kept for reading what these published people of the buying group posted: Grace Hopper\./);
+
+  // Late in the run the profile lookup ties a handle to her, saved as the lookup saves one. The request
+  // that was kept is there to read her with.
+  const grace = (await readAccount(account)).people['grace-hopper'];
+  await updateAccount(
+    account,
+    (record) =>
+      void keepHandles(record, [
+        { handle: 'grace_tied', owner: 'person', person: grace.name, evidence: { kind: 'lookup', person: grace.key, linkedinUrl: grace.linkedinUrl, name: grace.name, handle: 'grace_tied', match: { status: 'found', candidates: 1, anchor: 'linkedin_url', linkedin: 'match', name: 'full', flags: [] } } },
+      ]),
+  );
+  assert.deepEqual(await owed(), [['grace-hopper', ['grace_tied']]]);
+  mark = xai.calls.length;
+  const late = await ask({});
+  assert.deepEqual([late.accounts.map((one) => [one.handle, one.key, one.status, one.saved]), late.allowance, xai.calls.slice(mark)], [[['ada_builds', 'ada-lovelace', 'no_hits', true], ['grace_tied', 'grace-hopper', 'no_hits', undefined]], { allowed: 4, used: 4 }, [['grace_tied']]]);
+  // Nobody is owed anything now, and the allowance is what stops a further question: four were allowed
+  // and four were sent.
+  assert.deepEqual([await owed(), (await question('the old runner')).code, xai.calls.length], [[], 'allowance_used', mark + 1]);
+});
+
 test('the copy is one fixed provider action, asked the way that was verified to keep the links', () => {
   assert.deepEqual([PAGE_COPY.action, PAGE_COPY.timeoutSeconds, xLimits.pageCopies], ['contextdev_get_web_scrape_markdown', 60, 2]);
   const library = readFileSync(fileURLToPath(new URL('../lib/x-signals.ts', import.meta.url)), 'utf8');
@@ -713,7 +769,11 @@ test('the copy is one fixed provider action, asked the way that was verified to 
   // The specialist's tools reach these operations and nothing else: no tool takes a handle from a model.
   const tool = (name) => readFileSync(fileURLToPath(new URL(`../agent/subagents/signals/tools/${name}.ts`, import.meta.url)), 'utf8');
   assert.ok(tool('find_x_handles').includes('execute: ({ domain, url }, ctx) => findXHandles(domain, url, signalDeps(ctx)),'));
-  assert.ok(tool('search_x_posts').includes('await searchAccountPosts(domain, { query, scope, handles }, signalDeps(ctx))'));
+  // The search is handed who is still owed a survey, by the one place that works out where people stand.
+  assert.ok(tool('search_x_posts').includes('await searchAccountPosts(domain, { query, scope, handles }, { ...signalDeps(ctx), surveysOwed })'));
+  assert.ok(tool('search_x_posts').includes("import { surveysOwed } from '../../../../lib/x-coverage.ts';"));
+  // The lookup's tool reads nobody's posts: it has its own permissions and allowance, and the search has its own.
+  assert.doesNotMatch(tool('discover_x_profiles') + readFileSync(fileURLToPath(new URL('../lib/x-discovery.ts', import.meta.url)), 'utf8'), /searchAccountPosts|searchXPosts|xSearches/);
 });
 
 // What only the specialist can do is held by what it is told. No test can show that a model follows it:
