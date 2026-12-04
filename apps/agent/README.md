@@ -11,7 +11,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | Account agent | `agent/tools/` | Resolves the company, delegates to the specialists, reads the saved record back, and records one recommended contact. It can also ask for contact details, the reporting tree and org chart photos itself. |
 | `buying_group` | `agent/subagents/buying_group/` | Finds and publishes who to approach, with evidence, and chooses its own enrichment. |
 | `signals`, with `scout` | `agent/subagents/signals/` | Reads public sources and publishes only findings it can quote from a source it read. Scouts search in parallel and publish nothing. |
-| `outreach` | `agent/subagents/outreach/` | Drafts one email and one LinkedIn note, only when a rep asks. It saves them for review and has no tool that sends. |
+| `outreach` | `agent/subagents/outreach/` | Drafts one email and one LinkedIn note, only when a rep asks. Every version is rewritten by Prose as it is saved, and the specialist checks the rewrite against the draft and its evidence before a rep is shown anything. It has no tool that sends. A rep sends a saved draft themselves, from a private review in Slack, and only one that has come through that check. |
 | `knowledge` | `agent/subagents/knowledge/` | Checks Cognition's own pages for product, positioning and customer story changes, and publishes dated updates with the passage quoted. |
 
 `buying_group` and `signals` run at the same time. The research tools work only inside a run that `POST /eve/v1/research` opened. With no model configured the agent runs `scripted_account_pass` instead: a fixed sequence with no model call and no judgment. A deployed server refuses to research in that mode.
@@ -27,7 +27,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | `POST /eve/v1/outreach` | `{"domain", "person"?, "note"?, "feedback"?}` drafts for an account that is already researched. Needs a model. Starts no research run. |
 | `POST /eve/v1/slack` | Slack's events and button clicks, signed by Slack. See [Slack](#slack). |
 
-A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The pages call the research route only. They neither request nor show drafts. Slack reaches the agent on its own route, which takes only requests that carry Slack's signature. All of these ship as one production release: the pages, the research route and the Slack route are one deployment of one project.
+A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The account overview requests and displays reviewed drafts for the selected recommendation through the outreach route. Slack reaches the agent on its own route, which takes only requests that carry Slack's signature. All of these ship as one production release: the pages, the research route and the Slack route are one deployment of one project.
 
 With `npm run dev` running at the repository root:
 
@@ -48,6 +48,27 @@ The committed `cognition-*` skills in `agent/skills/` are the baseline. Updates 
 
 On the review deployment the schedule is registered with Vercel.
 
+## Competitive reference
+
+What Cognition knows about other vendors is in two layers, and neither is ever evidence about an account.
+
+| Layer | Where | How an agent reads it |
+| --- | --- | --- |
+| The condensed playbook | `agent/skills/cognition-competition/SKILL.md` | Loaded whole as a skill by the account agent, and mounted for `signals` as search terms (`lib/signal-guides.ts`). |
+| The research behind it | `knowledge/competition/`: `competitive-landscape.md`, `competitive-landscape-by-product.md`, `competitor-roster.md` | A part at a time through the `competitive_reference` tool (`lib/competition.ts`). The account agent and `signals` have it. Scouts, drafting, the buying group and the daily check do not. |
+
+The three documents are embedded at build time with `?raw` imports. A build fails when one is missing, empty or has lost its frontmatter `snapshot`. The tool never returns them whole. With no input it returns the contents. Then it takes one of:
+
+| Input | Returns |
+| --- | --- |
+| `section` | One section's own text with its sources, such as `by-product/9` or `landscape/2/factory-droids`. At most 16,000 characters to a call, with an `offset` for the rest. |
+| `query` | The roster rows and the lines that name one tool or vendor, matched as a name. |
+| `category`, `threat` | The roster's rows for a category or a threat level, 30 to a call. |
+
+Every answer carries the snapshot date and its age, and says the reference is stale once the snapshot is more than 30 days old. It lists any day the text treats as ahead that has since passed, such as a shutdown date, and the cautions the returned text is marked with: unverified, a vendor's own figure, or the authors' judgement. It reads text held on the server, so a call asks no page and is never a search.
+
+Nothing refreshes these documents: the daily check reads Cognition's own pages only. To move them forward, update each document’s frontmatter `snapshot` to its evidence date and match the skill’s `snapshot` to the product guide. The skill points into the reference by section id, and `test/competition.test.mjs` fails when an id it names no longer exists.
+
 ## Settings
 
 Names only. `GET /eve/v1/research` reports which are in effect.
@@ -60,12 +81,23 @@ Names only. `GET /eve/v1/research` reports which are in effect.
 | `ACCOUNT_STORE_DIR` | The local store. Default `work/accounts`. |
 | `BLOB_READ_WRITE_TOKEN`, `ACCOUNT_STORE_PREFIX` | The private Vercel Blob store a deployed agent writes and the pages read. |
 | `ORG_CHART_SOURCE`, `ZOOMINFO_ORG_CHART=off` | Where the people of a company are read from: `zoominfo` (local sign-in only), `deepline` or `off`. |
-| `THE_ORG_API_KEY`, `XAI_API_KEY`, `GITHUB_TOKEN`, `PROSE_API_KEY` | Optional: reporting lines, X search, a higher GitHub request limit, and a wording polish for drafts. Research runs without them. |
+| `THE_ORG_API_KEY`, `XAI_API_KEY`, `GITHUB_TOKEN` | Optional: reporting lines, X search and a higher GitHub request limit. Research runs without them. |
+| `PROSE_API_KEY` | Prose, which rewrites every draft before the outreach agent checks it and a rep is shown it. Research runs without it. Drafting does not: a draft saved without it has no copy to show. |
 | `RESEARCH_MAX_RUNS_PER_DAY` | Runs this server starts in 24 hours across all accounts. Default 25, and 0 turns research off. |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Lets the pages reach the agent on a deployment behind Deployment Protection. |
 | `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | The Slack app. The secret verifies what arrives on the Slack route, and is what the [Slack ingress](../slack-ingress/README.md) signs with as `SLACK_UPSTREAM_SIGNING_SECRET`. The token posts the account card and, outside a request, keeps it current. On the review project both are set for Production: the ingress forwards to the production release. |
 | `SLACK_ALLOWED_CHANNELS` | The Slack conversations the app answers in: conversation ids (`C…`, `G…`, `D…`), never channel names, separated by commas or spaces. `*` is every conversation. Unset, a local server answers everywhere and a deployed server answers nowhere, and says nothing in Slack about it. Set for Production on the review project. |
 | `ACCOUNT_PAGE_ORIGIN` | Where the account pages are served, for the link on every Slack card. Default `https://cognition-gtm-review.vercel.app`. |
+| `GMAIL_CONNECTOR` | The Vercel Connect connector each rep signs in to Google through, by its UID (`accounts.google.com/account-research-gmail`). It needs the scopes `gmail.readonly` and `gmail.compose`. Unset, the email review says Gmail is not set up. |
+| `GMAIL_SEND_ENABLED` | `true` lets a rep send an email or a reply from their review. Unset, a review can only save the draft to the rep's own Gmail. |
+| `UNIPILE_API_KEY` | This server's own UniPile service key, for `https://api.unipile.com/v2`. Unset, LinkedIn is not set up. |
+| `LINKEDIN_ACCOUNTS` | Which UniPile account is which rep's LinkedIn: `<Slack user id>=<UniPile account id>`, such as `U0123ABCD=acc_x1y2z3`, separated by commas. A pin may end in `=<public name or name on the profile>`, and then holds only while UniPile says the account is that member's. A rep with no pin has no LinkedIn here. |
+| `LINKEDIN_SEND_ENABLED` | `true` lets a rep send an invite or a message from their review. Unset, there is no LinkedIn review at all. |
+| `LINKEDIN_MCP_CONNECTOR` | The Vercel Connect connector each rep signs in to the linkedin-automation MCP server through, by its UID. The server is `https://unipile-hosted-auth-callback.vercel.app/api/linkedin-automation-mcp/mcp`, its issuer `https://unipile-hosted-auth-callback.vercel.app` and its scope `linkedin-automation`. Unset, LinkedIn lookups are not set up. |
+| `LINKEDIN_MCP_IDENTITY_TOOL` | The server's tool that says which LinkedIn account a sign-in opens: `linkedin_connection_status`. Its `account_id` has to be the rep's pin in `LINKEDIN_ACCOUNTS`. Unset, LinkedIn lookups are not set up. |
+| `LINKEDIN_MCP_READ_TOOLS` | The server's tools the agent may call for a rep in their direct message, separated by commas or spaces, such as `linkedin_search_people, linkedin_latest_messages`. A name is callable only while the server lists it and marks it read-only. Unset, none is. |
+| `OUTREACH_SENDER_DOMAINS` | Optional. The mailbox domains a rep may send from, separated by commas. Unset, any mailbox the rep signed in to. |
+| `OUTREACH_SANDBOX_EMAIL`, `OUTREACH_SANDBOX_LINKEDIN` | Optional, for trying the flow without writing to a prospect. Every email goes to that address, and every LinkedIn note to that profile, whoever the draft is for. The review says so. |
 
 ## Scripts
 
@@ -78,7 +110,7 @@ Run these in `apps/agent`.
 | `npm run plays` | Rewrites `lib/play-sources.ts` after a play in `plays/` changes. `npm test` fails when it is out of date. |
 | `npm run org-tree` | Adds a reporting tree to one saved account. See [reporting lines](../../docs/account-research.md#reporting-lines). |
 | `npm run seed:hosted` | Copies local accounts to the hosted store. It only reports what it would copy unless given `--write`. |
-| `npm run slack:socket` | The Socket Mode relay, and `--replay` for a missed mention. Slack now arrives through the [Slack ingress](../slack-ingress/README.md). See [the relay](#the-socket-mode-relay). |
+| `npm run slack:socket` | The Socket Mode relay, and `--replay` for a missed mention. Hosted events arrive through the [Slack ingress](../slack-ingress/README.md). See [the relay](#the-socket-mode-relay). |
 
 ## Slack
 
@@ -87,7 +119,23 @@ A rep mentions the app with a company domain. The thread under that message beco
 1. **Name the account.** `@app example.com` posts the card in the thread. For a domain nobody has researched it offers to research it. For a saved account it shows what the record holds to act on. No model runs and nothing is looked up.
 2. **Confirm.** Research, or Refresh on a saved account, starts the run the account page's own button starts: `startResearch` in `lib/research-start.ts` admits it for both, and the request goes to the account's own session through the research channel. A second click joins the run at work.
 3. **Watch one message.** The card is rewritten in place from the saved record. While the run is open it shows the run's parts as a progress block, and the first finding appears as soon as it is saved. It links to `/accounts/<domain>` throughout. A durable follower does this (`lib/slack-follow.ts`), so it outlives the request that started it, and it stops when the run has closed.
-4. **Ask in the thread.** A later message in the thread goes to the account agent with the account named, with a mention of the app or without one. It answers from the saved record (`review_account`) and can draft through `outreach`: the drafts are its reply in the thread, and nothing is sent to anyone outside it. For what the record does not hold it may make one fast public search, and says which part of its answer is which. It cannot start research: that is the card's button.
+4. **Ask in the thread.** A later message in the thread goes to the account agent with the account named, with a mention of the app or without one. It answers from the saved record (`review_account`) and can draft through `outreach`: the drafts are its reply in the thread, and nothing is sent to anyone outside it. For what the record does not hold it may make one fast public search, and says which part of its answer is which. It cannot start research: that is the card's button. A private review lets the rep save the email in Gmail or send from their own Gmail or LinkedIn account. See [Sending from a thread](#sending-from-a-thread).
+
+**A mention or a direct message with no domain.** In a thread that has no account, a message put to the app that names no domain goes to the account agent (`WITHOUT_DOMAIN` in `agent/channels/slack.ts`). It is how a rep asks about a competing tool or the tools market: the agent answers from the `cognition-competition` skill and `competitive_reference`, with the research's date, and says nothing about any company's tools. It is also how a rep asks for a company whose domain they do not know, which the next paragraph describes. It starts no research. The same check on `SLACK_ALLOWED_CHANNELS` comes first, so outside the allowed conversations nothing is answered, and a direct message is answered only when its own `D…` id is on the list. Each such message costs one model call. A server with no model replies, to the rep alone, with how an account is opened. A message that names more than one domain still gets “One account to a thread”. A vendor's own domain in a question, such as `capy.ai`, is read as an account to open: ask by the tool's name.
+
+**A company named without its domain.** `@app research acme`, the same in a direct message, or the same with no mention. The agent does not ask for the domain. One authored text says what it does on every way in (`FIND_COMPANY` in `lib/slack-ambient.ts`, carried by `WITHOUT_DOMAIN` and `WITHOUT_ACCOUNT` alike):
+
+| Step | What happens |
+| --- | --- |
+| Search | One `public_search` with the name and whatever the rep said that tells the company apart. |
+| Offer | Up to three companies, numbered, each with its name, its domain and one fact from the results that tells it apart. A domain is one the results show, never one from memory. Offering opens no card. |
+| Correction | “No, the insurtech one” is a new `public_search` with that detail, and a new offer. |
+| Pick | “Yes”, “the first one”, the name or the domain. The agent calls `open_account_card` with the domain it offered, and the card is posted in that same thread. It is the offer a domain opens: Research on the card still starts the run. |
+| The search fell short | `searched: false` is said as “could not search just now”, and a search that found nothing fitting as that. Either way the agent asks for the domain and guesses none. |
+
+The rep's pick is a later message in the thread. With a mention it arrives as one, and without one it is heard as a message that mentions nobody, so a plain “yes” needs no tag. Both carry the message's own `ts` to the tool, so the card is on record under the message that picked. A message that gives a domain is handled as before: a mention opens the card with no model, and a message without one gets it from `open_account_card`. Which domain the agent passes is its instruction and the tools' own text, not a check in code: a wrong one costs a card the rep can dismiss, and never a run.
+
+In a direct message the app answers in a thread under the rep's message, and that thread is the conversation. A “yes” written there is a pick. A “yes” written as a new message outside it starts a conversation with nothing to pick from, and the agent says so and asks for the name or the domain again.
 
 **Messages without a mention.** The app hears what people write in the channel without tagging it, in the channel itself and in any thread (`lib/slack-ambient.ts`). Who a message is for is the agent's own call:
 
@@ -98,11 +146,12 @@ A rep mentions the app with a company domain. The thread under that message beco
 | Not for the agent, or unclear | The agent calls `no_reply`. Nothing appears in the thread. |
 | Clearly for the agent, in an account's thread | Answered as a mention there is. |
 | Clearly asks for a company by its domain, in a thread with no account | The agent calls `open_account_card`. The card a mention opens is posted under the message, the thread is bound to the account, and the turn ends with the card as its whole answer. The tool researches nothing: Research on the card still starts the run. |
-| Clearly for the agent, with no domain | A sentence or two. It asks for the domain and never guesses one. |
+| Clearly asks for a company by name, or answers which company was meant | The search, the offer and the pick described above. It never guesses a domain. |
+| Clearly for the agent, about anything else | A sentence or two. |
 
 Every such message costs one model call, also the ones that end in `no_reply`, and each message in the channel itself gets a session of its own. A server with no model hears none of them. Each turn in a thread carries the thread's replies since the agent last answered (`threadContext: { since: 'last-agent-reply' }`), so the agent reads a message beside the talk between people that came before it, including messages that got no turn. That needs the conversation's history scope, which the pilot's app has. If Slack cannot be read, the history is empty or stale and the turn still runs on the saved record and its own session.
 
-**The search in a thread.** The account agent searches the web with one tool of its own, `public_search` (`lib/public-search.ts`), and Eve's hosted `web_search` is off for it (`agent/tools/web_search.ts`). The hosted tool runs inside the model call, so a use of it left no call to audit, a call that named no mode ran as Parallel's `basic`, and an answer could say it had checked with nothing behind it.
+**The search in a thread.** The account agent searches the web with one tool of its own, `public_search` (`lib/public-search.ts`), and Eve's hosted `web_search` is off for it (`agent/tools/web_search.ts`). It has two uses, both in a turn a Slack message started: a question in an account's thread that the saved record cannot answer, and finding which company a rep means when they name one without its domain.
 
 | | |
 | --- | --- |
@@ -112,7 +161,7 @@ Every such message costs one model call, also the ones that end in `no_reply`, a
 | The receipt | `public-search {"backend":"parallel","mode":"turbo","ok":true,"results":3}`: one log line for each use, and the same four fields in the tool's result. Never the question, a query, an address or an excerpt. `mode` is what the call asked for. |
 | What the agent may say | That it searched, only after `searched: true` in that turn, and then only links that are a result's `url`. This part is the agent's instruction and the tool's own note, not a check on what it writes: nothing reads the reply. A reply that claims a search can be held against the session's tool calls and the log. |
 
-A search saves nothing to the account. The signals specialist and its scouts keep Eve's `web_search` as before, and publish only what `read_source` has read. `ai`, which the tool imports, is a dependency of this app at the version Eve's peer dependency already locked.
+A search saves nothing to the account. The signals specialist and its scouts keep Eve's `web_search` and publish only what `read_source` has read. `ai`, which the tool imports, is a dependency of this app at the version Eve's peer dependency already locked.
 
 The card is drawn from the account record and from nothing else (`lib/slack-report.ts`), and it holds only what a rep acts on:
 
@@ -132,8 +181,8 @@ A run still marked open that has saved nothing for twenty minutes has stopped, a
 | --- | --- |
 | `agent/channels/slack.ts` | Which messages open a card, which go to the agent, and what a click does |
 | `lib/slack-account.ts` | The thread's record, and the three operations on a card: open, confirm, sync |
-| `lib/slack-ambient.ts` | Messages that mention nobody: which are heard, what the agent is told, and the card its tool opens |
-| `agent/tools/open_account_card.ts`, `agent/tools/no_reply.ts` | The two tools that path adds: the card for a request made without a mention, and the end of a turn with no reply |
+| `lib/slack-ambient.ts` | Messages that mention nobody: which are heard, what the agent is told, and the card its tool opens. Also the one text for a company named without its domain, on every way in |
+| `agent/tools/open_account_card.ts`, `agent/tools/no_reply.ts` | The card for a domain given without a mention or for a company the rep picked, and the end of a turn with no reply |
 | `lib/slack-report.ts` | The card's Block Kit, from an account record |
 | `lib/slack-follow.ts`, `lib/slack-follow-start.ts` | The durable follower and the one place it is started |
 | `lib/slack-api.ts` | Slack's Web API with the bot token, for the follower |
@@ -141,21 +190,88 @@ A run still marked open that has saved nothing for twenty minutes has stopped, a
 | `test/slack-account.test.mjs` | The card and its operations against a recorded Slack, with retries, refusals and a deleted card |
 | `test/slack.test.mjs` | Signed events and clicks through `eve dev` against a stand-in Slack API on loopback |
 
+### Sending from a thread
+
+A draft leaves only by the press of the rep it was shown to. The agent has no tool that sends.
+
+| Step | What happens |
+| --- | --- |
+| The rep asks | “send it”, “reply with that”, “put it in my drafts”, “send the LinkedIn note”, “connect with him, no note”, “comment on her post”, in the account's thread. The agent calls `review_outreach` with the account, `email` or `linkedin`, and who. It passes no text and no address. |
+| The review is made | From the saved records (`prepareOffer` in `lib/outreach-delivery.ts`): the latest saved copy for the person, the work address or LinkedIn profile the account record holds, and the sender read from the rep's own Gmail or pinned LinkedIn account. A draft must pass Prose and evidence review before it can be offered. A note-free invitation needs no draft. The review is saved as `outreach-offers/<id>`, naming the one Slack user who may act on it. Nothing is written to a provider. |
+| The rep sees it, alone | In a channel as a message only they can see. In their direct conversation with the app as an ordinary message. It shows who it goes to, which mailbox or LinkedIn account it goes from, the subject and the exact text. An email is a reply where the mailbox already has a conversation with the person, and the review names that conversation and offers “New email instead”. |
+| The rep presses | Send, Save as Gmail draft, Send invite, Send message or Post comment. Slack asks once more before a send. The click arrives signed at `onInteraction`, not at the agent, and `actOnOffer` holds it against the review's rep and conversation and against the records as they stand: a newer or unapproved draft, another address on file, another mailbox, or a conversation with a newer message closes the review instead of sending. |
+| It is written once | The review is taken in one step with the check that it may be, and remembers each click by Slack's id for it. Then the target is taken in a ledger, `outreach-targets/<hash>`: the same text to the same address, or one invite from one LinkedIn account to one profile. Only the press that holds both makes the one request. |
+| The review says how it ended | Sent or saved, when the provider confirmed it. Refused, with the provider's reason, when nothing was written: the rep can press again. Not confirmed, for a timeout, a server error or an answer that confirms nothing: the rep is told to check Gmail or LinkedIn, and it is never sent again from Slack. |
+
+**Whose account.** There is no shared sender. Gmail is each rep's own sign-in through Vercel Connect, kept under their Slack user (`slack:<team>:<user>`): a rep with none is shown a private sign-in link, and the mailbox is read from Gmail before every write. LinkedIn is the UniPile account pinned to the rep's Slack id in `LINKEDIN_ACCOUNTS`, read from UniPile before every use: it has to be that account, a LinkedIn one, working and not locked, and the name shown as the sender is the one UniPile reads for its owner. On LinkedIn the member at the profile address is read as the rep's account when the review is made, so the review offers only what can go, and again at the press. The write goes to the id that read returned, and only when the read names the same profile. An invite is not sent to someone already connected or already invited, and a message goes only to a first-degree connection: no InMail.
+
+**On LinkedIn a review is one of three things** (`kind` in `review_outreach`). Words, where there are any, are always the saved copy of the `outreach` writer: the agent passes none, and nothing in delivery writes any.
+
+| Kind | What it is | What it needs |
+| --- | --- | --- |
+| `connect` | An invitation to connect with no note. The review shows the person, their title and profile, and the rep's account, and no text. The request to UniPile carries the member's id and no `message` field. | A published person with a LinkedIn profile on file. No draft: “connect with him, no note” works on an account nothing was drafted for, and shows nothing of a note that was. |
+| `note` (the default) | The saved LinkedIn copy. To someone the rep is not connected with it is an invitation with that note. To a connection it is a message, in the conversation the two already have or as the first of a new one. The review offers the one that can go, and both where LinkedIn did not say. | The latest saved draft for the person. A follow-up is a draft whose direction told `outreach` that the LinkedIn text is a message to a connection. |
+| `comment` | The saved LinkedIn copy as a comment under a post, or as a reply under the one comment the link names. The review shows whose post it is, how it opens, and that it is public. | The latest saved draft, and the link to a post **by that person**. A link that does not say which post, or names a comment of another post, is refused. A reply never falls back to the top of the post. |
+
+**Who.** `person` is a key or a name the rep used (`outreachContact` in `lib/outreach.ts`). It has to name exactly one published person: “Ada” with two Adas on the record is answered with who it could be, and the agent asks. With nobody named it is the person the latest draft is to, then the first contact the record recommends, then the only published person. The agent is told to give the key of the person a rep means by “him” or “her”, and the review always shows the name, title and profile it resolved to.
+
+**How they stand.** `check_relationship` shows the rep, alone, what their own LinkedIn account holds about one person: connected, an invitation waiting or neither, and the last messages between them (`GET {account}/users/{user}/chat`, then `GET {account}/chats/{chat}/messages`). It writes nothing. The agent is told whether they are connected and nothing of the messages. The `outreach` writer is not shown them either, so a follow-up is written from the account record and the rep's direction, not from the earlier exchange.
+
+One invitation goes from one LinkedIn account to one profile, with a note or without: the ledger does not tell the two apart. A comment is the same words under the same post, or under the same comment, once.
+
+**Connecting.** `@app connect gmail`, `reconnect gmail` or `connect linkedin`, as a mention or a direct message, is answered with no model: the rep is shown how their own account stands, with a Gmail sign-in link where one is needed. In a thread the agent does the same through `connect_account`. LinkedIn is connected in UniPile and pinned by the operator, so for LinkedIn it only reports.
+
+| File | Responsibility |
+| --- | --- |
+| `lib/outreach-delivery.ts` | The review as a record, the one press, the ledger, and what is known of the outcome |
+| `lib/outreach-accounts.ts` | The settings, the rep's mailbox through Vercel Connect, the rep's pinned LinkedIn account |
+| `lib/gmail.ts`, `lib/unipile.ts` | The requests to Gmail and to UniPile v2, and how each answer is read |
+| `lib/slack-outreach.ts` | The review's Block Kit, showing it to one person, the click, and the two entry points from a turn |
+| `agent/tools/review_outreach.ts`, `agent/tools/check_relationship.ts`, `agent/tools/connect_account.ts` | The agent's three tools: show the review, show how the rep stands to a person on LinkedIn, show the rep's own connection |
+| `test/outreach-delivery.test.mjs`, `test/outreach-providers.test.mjs` | The flow and the provider requests, against stand-ins. Nothing in them reaches Slack, Google, UniPile or LinkedIn |
+
+Provider tests use stand-ins. To verify a connected account, use a controlled recipient in the sandbox settings and check the resulting Gmail draft or LinkedIn action. LinkedIn member lookup uses the public name in the profile URL. Post lookup uses `activity:<number>`. If UniPile cannot confirm the target, the review cannot send.
+
+The ledger has no account in its key, on purpose: one person can be on two accounts' records, and the same words still reach their address or profile once. A test that sends from several stand-in accounts gives each its own address and profile (`test/outreach-delivery.test.mjs`).
+
+### LinkedIn lookups, as the rep
+
+A rep can have the agent read LinkedIn as their own account, through their own sign-in to the linkedin-automation MCP server. It reads and never writes: every write stays with the press on a review, above.
+
+| Rule | How it is held |
+| --- | --- |
+| Whose sign-in | The token is asked of Vercel Connect as the Slack user whose message started the turn (`slack:<team>:<user>`), for the scope `linkedin-automation`. It goes to the server's one address and nowhere else, and no redirect is followed. |
+| Whose account | The rep needs a pin in `LINKEDIN_ACCOUNTS`. Before anything is offered the server's identity tool is called, and its answer has to be `{ ok: true, status: "connected", provider: "linkedin", account_id }` with the pinned account id. Another id is refused, and so is any other answer. |
+| Which tools | Named in `LINKEDIN_MCP_READ_TOOLS`, in the catalog the server lists at that moment, and marked `readOnlyHint` there. All three, each time. The input is held to the schema the server lists: its required fields, no field it does not name, and each field's type. |
+| Where | Only in the rep's direct message with the app. In a channel, a private channel or a group conversation `network_read` stops before Connect or the server is asked anything, so nothing the server returns is ever in a session other people write to. |
+| What stays with the rep | The sign-in link and how the connection stands are shown to the rep alone and are not returned to the model. What a lookup returns is not logged and not saved to an account. |
+
+**Connecting.** `connect LinkedIn lookups` or `reconnect LinkedIn lookups`, as a direct message or a mention, is answered with no model: the rep is shown how their sign-in stands, which read actions they have, and a sign-in link where one is needed. The agent does the same through `network_connect`. `connect LinkedIn` alone is still the account a note is sent from.
+
+| File | Responsibility |
+| --- | --- |
+| `lib/linkedin-mcp.ts` | The settings, the exchange with the server, the account and catalog checks, and the two entry points from a turn |
+| `agent/tools/network_connect.ts`, `agent/tools/network_read.ts` | The agent's two tools: show the connection, make one read |
+| `test/linkedin-mcp.test.mjs` | The exchange and the Slack side against stand-ins. Nothing in it reaches the server, Vercel, LinkedIn or Slack |
+
+In a direct message, `connect LinkedIn lookups` checks the server’s tool list against the configuration. The rep’s `D…` conversation must be in `SLACK_ALLOWED_CHANNELS`.
+
+### The Slack app
+
 The Slack app (Account Research Agent) needs the bot scopes `app_mentions:read` and `chat:write`, the `app_mention` event, and Interactivity switched on. Direct messages work the same way and need `message.im` and `im:history`. The app must be a member of the channel it is mentioned in.
 
-A message that mentions nobody reaches the app only when it is subscribed to the channel's messages: the bot event `message.channels` with the scope `channels:history` for a public channel, and `message.groups` with `groups:history` for a private one. The pilot's app has them, and the ingress logs `forwarded message C… <ts> → 200` for each such message. Without them Slack sends nothing, and no log anywhere shows it. A new scope takes effect once the app is reinstalled in the workspace.
+A message that mentions nobody reaches the app only when it is subscribed to the channel's messages: the bot event `message.channels` with the scope `channels:history` for a public channel, and `message.groups` with `groups:history` for a private one. The ingress logs `forwarded message C… <ts> → 200` for each such message. Without them Slack sends nothing, and no log anywhere shows it. A new scope takes effect once the app is reinstalled in the workspace.
 
-Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/README.md), a small Vercel project of its own. The review project is password-protected, so Slack cannot call this route itself. The app's Request URLs, for both Event Subscriptions and Interactivity, are the ingress. It verifies Slack's signature and forwards the same bytes here, signed with this project's `SLACK_SIGNING_SECRET`, with no machine of ours running. The Socket Mode relay below is the earlier way in. It works only while Socket Mode is switched on for the app, and is kept for replaying a missed mention.
+Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/README.md), a small Vercel project of its own. The review project is password-protected, so Slack cannot call this route itself. The app's Request URLs, for both Event Subscriptions and Interactivity, are the ingress. It verifies Slack's signature and forwards the same bytes here, signed with this project's `SLACK_SIGNING_SECRET`, with no machine of ours running. The Socket Mode relay is available locally. Use it for local development or to replay a missed mention while Socket Mode is enabled.
 
 For the deployment target, signing setup and behavior across releases, see the [ingress operating guide](../slack-ingress/README.md#the-target-is-production).
 
-`SLACK_ALLOWED_CHANNELS` decides where the app answers at all. A mention, a direct message, an edit and a click are all held to it, and outside the conversations it names the app does nothing and says nothing. Production is closed while it is unset: a click starts paid research, so a deployed server takes one only where it has been told to. A direct message is answered only when its own `D…` conversation id is on the list.
 
 The token and secret are the two settings above: the app is installed in one workspace, and an install through Vercel Connect would change how `lib/slack-api.ts` finds its token.
 
 The loopback test exercises a signed mention, confirmation and admission to the shared research session. A workspace that refuses the progress block gets the card once more with progress as text, which then stays that way for the thread.
 
-Not built yet: starting from a company name instead of a domain, and draft buttons on the card. Until a model is configured (`RESEARCH_MODEL`), a question in a thread is answered with a pointer to the account page.
+To revise a draft, ask the agent in the account thread. To connect a LinkedIn sender, pin the rep’s UniPile account in the server settings. A rep can connect read-only LinkedIn lookups separately in a direct message.
 
 ### The Socket Mode relay
 

@@ -1354,6 +1354,7 @@ export async function reviewAccount(domain: string) {
       title: person.title,
       role: person.buyingRole?.label,
       basis: person.buyingRole?.basis,
+      rationale: person.buyingRole?.rationale,
       firstContact: person.key === account.recommendation?.person || undefined,
       email: person.email.status,
       phone: person.phone.status,
@@ -1386,6 +1387,10 @@ export async function reviewAccount(domain: string) {
     // to write now is handed on only while it still rests on current evidence, and is said to be withheld
     // when it does not.
     outreach: account.outreach ? { ...standingOutreach(account)!, recordedInThisRun: account.outreach.runId === run.id } : undefined,
+    additionalOutreach: (account.additionalOutreach ?? [])
+      .filter((entry) => account.people[entry.person]?.publishedAt)
+      .map((entry) => standingOutreach(account, Date.now(), entry.person))
+      .filter((entry) => entry?.message),
     outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
     outstanding: open ? outstanding : [],
     ...(open ? {} : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),

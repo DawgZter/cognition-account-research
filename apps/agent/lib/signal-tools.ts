@@ -30,7 +30,7 @@ export const sourceInput = z.object({
   relation: z
     .enum(RELATIONS)
     .describe(
-      'How this source stands to the company. employee_statement: a named person at the company in their own words. company_engineering: the company’s engineering blog, docs, changelog or handbook. own_repository: a file in a repository of a GitHub organisation confirmed as the company’s. job_posting: the company’s own job description. vendor_claim: a tool vendor naming the company as a customer. press: a third party reporting on the company. product_integration: the company’s product works with, supports or resells the tool. marketing: the company’s marketing or sales page. The last two say what the company sells and never show what its engineers use.',
+      'How this source stands to the company. employee_statement: a named person at the company in their own words. company_engineering: the company’s engineering blog, docs, changelog or handbook. own_repository: a file or attributable engineering activity in a confirmed company repository. job_posting: the company’s own job description. vendor_claim: a vendor describing a specific internal workflow, including a testimonial on its site. press: a third party reporting on the company. product_integration: the company’s product works with, supports or resells the tool. marketing: marketing alone, including a logo or partner directory listing without workflow evidence. The last two say what the company sells and never show what its engineers use.',
     ),
   supports: z.string().min(12).max(300).describe('Who or what this passage supports, in one plain sentence: the person, team, project or tool, and what it shows about them.'),
 });
@@ -44,11 +44,12 @@ export const signalTools = {
   },
   read_github: {
     description:
-      'Read a GitHub organisation’s public repositories, or one repository’s agent set-up files. With only `org` it returns the organisation’s profile and its repositories by latest push, and says whether the organisation is confirmed as this company’s: its profile lists the account’s domain, or it carries the company’s name and a page on the company’s site links to it. A link alone confirms nothing. With `repo` it lists the files that set a repository up for a coding agent (AGENTS.md, CLAUDE.md, .cursorrules, Copilot instructions and others), with when each was last changed. A set-up file shows the repository is prepared for a tool. It does not show which team uses it or how much.',
+      'Read a GitHub organisation’s public repositories, or one repository’s agent set-up files. With only `org` it returns the organisation’s profile and its repositories by latest push, and says whether the organisation is confirmed as this company’s: its profile lists the account’s domain, or it carries the company’s name and a page on the company’s site links to it. A link alone confirms nothing. With `repo` it lists the files that set a repository up for a coding agent (AGENTS.md, CLAUDE.md, .cursorrules, Copilot instructions and others), with when each was last changed. A set-up file shows the repository is prepared for a tool. It does not show which team uses it or how much. With `pullRequestTerm` it searches recent public PR titles and bodies in the confirmed organisation or repository and returns up to five links to read.',
     inputSchema: z.object({
       domain: domainInput,
       org: z.string().min(1).max(40).describe('The organisation’s name as it appears in its GitHub address, such as vercel.'),
-      repo: z.string().max(100).optional().describe('A repository of that organisation, to read its agent set-up files.'),
+      repo: z.string().max(100).optional().describe('A repository of that organisation, to read its agent set-up files or narrow a PR search.'),
+      pullRequestTerm: z.string().trim().min(1).max(80).optional().describe('A literal product name, bot name or session marker to find in public pull requests.'),
     }),
   },
   publish_finding: {
@@ -90,7 +91,7 @@ export const signalTools = {
       domain: domainInput,
       name: z.string().min(2).max(60).describe('The tool’s name as the source gives it, such as “Claude Code” or “Cursor”.'),
       vendor: z.string().max(60).optional(),
-      category: z.enum(TOOL_CATEGORIES).describe('Cloud agent: works remotely on delegated tasks. Coding agent: works with an engineer in the editor or terminal. Code review: reviews changes. Workflow automation: agents wired into CI, triage or on-call.'),
+      category: z.enum(TOOL_CATEGORIES).describe('Cloud agent: works remotely on delegated tasks. Coding agent: works with an engineer in the editor or terminal. Code review: reviews changes. Workflow automation: agents running a workflow such as CI, triage or iterative optimization against a measured outcome.'),
       team: z.string().min(2).max(80).describe('The team the sources name, in the company’s own words. “Company-wide” only when a source says so. “Not stated” when no source names a team.'),
       adoption: z.enum(['in_use', 'pilot', 'evaluating', 'mentioned', 'reported', 'declined']).describe('in_use: a first-party source shows current use. pilot: a bounded trial. evaluating: the company says it is assessing it. mentioned: named by an employee or a job post with no statement of use. reported: only a vendor or the press says so. declined: tried and dropped, or ruled out.'),
       use: z.string().min(12).max(240).describe('What the team uses it for and how far, in one plain sentence, from the sources. No more than they say.'),
@@ -110,7 +111,7 @@ export const signalTools = {
   },
   recommend_outreach: {
     description:
-      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, put together from the verified buying group and the published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today and works out the day it stops carrying it. No reason lasts a fixed time: each stands for the days it was judged useful for, or until the event it names has passed. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason, with `until`, the moment the page stops showing it. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation.',
+      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, using the verified buying group, saved tool evidence and published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today and works out the day it stops carrying it. No reason lasts a fixed time: each stands for the days it was judged useful for, or until the event it names has passed. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason, with `until`, the moment the page stops showing it. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation.',
     inputSchema: z.object({
       domain: domainInput,
       person: z.string().describe('Key of a published person, from review_account’s buying group.'),

@@ -26,6 +26,7 @@ import { modelChoice } from '../../lib/model.ts';
 import { claimDraftRequest, closeRequests, openRequest, outreachReadback } from '../../lib/outreach.ts';
 import { outreachRequest } from '../../lib/outreach-tools.ts';
 import { proseStatus } from '../../lib/prose.ts';
+import { recommendationKey, savedOutreach, standingOutreach } from '../../lib/signals.ts';
 import { readAccount } from '../../lib/store.ts';
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -65,13 +66,15 @@ export default defineChannel<SessionState, { state: SessionState }>({
       if (caller instanceof Response) return caller;
       const result = normalizeDomain(new URL(request.url).searchParams.get('domain'));
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
-      // Whether the optional polish is set up. A name of a setting only, never a credential.
+      // Whether Prose is set up, which every draft goes through before it has copy to show: the name of
+      // a setting only, never a credential. Each draft says for itself where it stands, in `processing`,
+      // and holds `copy` only when a rep may be shown it.
       return json({ ok: true, polish: proseStatus().via, ...(await outreachReadback(result.domain)) });
     }),
     POST('/eve/v1/outreach', async (request, { from }) => {
       const caller = await authenticate(request);
       if (caller instanceof Response) return caller;
-      const body = (await request.json().catch(() => null)) as { domain?: unknown; person?: unknown; note?: unknown; feedback?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { domain?: unknown; person?: unknown; recommendationKey?: unknown; note?: unknown; feedback?: unknown } | null;
       const result = normalizeDomain(body?.domain);
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
       const domain = result.domain;
@@ -89,11 +92,16 @@ export default defineChannel<SessionState, { state: SessionState }>({
       // at once. It is claimed in one write of the record: the caller who finds one already being
       // answered is handed that request to wait on, and no second turn is started for it. A note or
       // feedback is the caller's own words and always opens a request of its own.
-      const claim = person && !note && !feedback ? await claimDraftRequest(domain, person) : undefined;
+      const rec = person ? savedOutreach(account, person) : undefined;
+      const key = rec && (body?.recommendationKey !== undefined || (!note && !feedback)) ? recommendationKey(rec) : undefined;
+      const version = key ? standingOutreach(account, Date.now(), person)?.version : undefined;
+      if ((body?.recommendationKey !== undefined && body.recommendationKey !== key) || (key && !version))
+        return json({ ok: false, domain, error: 'The recommendation changed or was withdrawn. Reload the account.' }, 409);
+      const claim = person && !note && !feedback ? await claimDraftRequest(domain, person, Date.now(), key) : undefined;
       if (claim?.joined) return json({ ok: true, domain, kind, request: claim.request.id, joined: true, read: '/eve/v1/outreach?domain=' + domain }, 202);
-      const message = outreachRequest(domain, { person: person || undefined, note: note || undefined, feedback: feedback || undefined });
+      const message = outreachRequest(domain, { recommendationVersion: version, person: person || undefined, note: note || undefined, feedback: feedback || undefined });
       // Recorded before the turn can start, so the first tool call of that turn already finds it.
-      const asked = claim?.request ?? (await openRequest(domain, { kind, person: person || undefined, words: feedback || note || undefined }));
+      const asked = claim?.request ?? (await openRequest(domain, { kind, recommendationKey: key, person: person || undefined, words: feedback || note || undefined }));
       try {
         // One drafting session an account on this release, so feedback reaches the session that drafted.
         const delivery = await from(sessionAddress(domain)).send(message, { auth: null, state: { requests: [asked.id] } });

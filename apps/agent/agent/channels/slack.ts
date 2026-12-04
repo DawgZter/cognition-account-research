@@ -18,12 +18,27 @@
 // else. Nothing here looks anything up, and nothing here is a sample: a domain with no record shows that
 // it has none.
 //
+// A mention or a direct message that names no domain, in a thread with no account, is put to the agent
+// with guidance of its own (WITHOUT_DOMAIN below). A question about a competing tool or the tools market
+// is answered from Cognition's competitive reference. A company asked for by name is searched for with
+// the agent's one public search, offered back with its domain, and opened in that same thread once the
+// rep picks it (FIND_COMPANY in lib/slack-ambient.ts). Nothing is researched: the card it opens is the
+// offer a domain opens. On a server with no model the rep is told how an account is opened instead.
+//
 // A message that mentions nobody is heard too, in the channel itself and in any thread, and who it is
 // for is the agent's own call (lib/slack-ambient.ts). It reaches the agent as a quiet turn, with no
 // status in the thread. A message that is clearly put to the agent is answered as a mention would be,
-// and one that clearly asks for a company gets that account's card from the agent's own tool. Talk
-// between people, and anything unclear, ends with no_reply and leaves nothing in the thread. Research
-// still starts only from the card's button.
+// and one that clearly asks for a company gets that account's card from the agent's own tool: at once
+// when it gives the domain, and after the same search and the rep's pick when it gives a name. A rep's
+// “yes” or “the first one” is such a message. Talk between people, and anything unclear, ends with
+// no_reply and leaves nothing in the thread. Research still starts only from the card's button.
+//
+// A draft the agent gave in a thread can go out from there, and only one way (lib/slack-outreach.ts). The
+// agent can have the rep who asked shown a private review of the saved copy. That rep's own press on the
+// review is a signed click, which arrives here and not at the agent, and it is what saves the draft to
+// their Gmail, sends the email or the reply from their mailbox, or sends the invite or the message from
+// their LinkedIn. No message, mentioned or not, sends anything. A message that only asks to connect Gmail
+// or LinkedIn is answered here too, with no model: the rep is shown how their own account stands.
 //
 // All of it happens only in the conversations SLACK_ALLOWED_CHANNELS names (lib/slack-account.ts). A
 // mention, a direct message, a reply and a click each pass the same check before anything else is read,
@@ -32,12 +47,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RouteHandlerArgs } from 'eve/channels';
 import { defaultSlackAuth, slackChannel, type SlackChannelState, type SlackHandle, type SlackInboundMessageContext, type SlackMentionResult, type SlackMessage, type SlackThread } from 'eve/channels/slack';
 import { normalizeDomain } from '../../lib/domain.ts';
+import { lookupAsk, showLookups } from '../../lib/linkedin-mcp.ts';
 import { modelChoice } from '../../lib/model.ts';
 import { researchKey } from '../../lib/research-start.ts';
 import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, threadAccount, type SlackCall } from '../../lib/slack-account.ts';
-import { UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard } from '../../lib/slack-ambient.ts';
+import { FIND_COMPANY, NO_ACCOUNT_LIMITS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard } from '../../lib/slack-ambient.ts';
 import { mockPort, slackApiBase } from '../../lib/slack-api.ts';
 import { startFollower } from '../../lib/slack-follow-start.ts';
+import { connectAsk, isOutreachAction, outreachClick, showConnection, turnActor } from '../../lib/slack-outreach.ts';
 import { ACTION, accountUrl } from '../../lib/slack-report.ts';
 import research from './research.ts';
 
@@ -75,11 +92,34 @@ const inThread = (domain: string) =>
     `Call review_account for ${domain} before you say anything about the account, and answer from what it returns whenever it holds the answer.`,
     'When the rep asks for something the record does not hold and a public page could answer it, call public_search once. It is the only way you can look anything up on the web, and its answer says whether a search ran. Only when it answers with searched true may you say that you searched, checked or looked something up, and every public link you give must be a url from its results, copied as it reads there. When it answers with searched false, or when you did not call it, say nothing of a search and give no public link that is not in the saved record: a link or a fact from memory is not a lookup.',
     'Say which part of your answer is the saved record and which is a quick search, and never state a search result as a finding. If neither holds the answer, say that.',
+    'When the rep asks about a competing tool, the agentic-tools market or how Devin differs, answer as your instructions describe under “Competing tools and the landscape”: which tools this account uses comes only from the saved record, and what a vendor offers comes from the cognition-competition skill and competitive_reference, which are Cognition’s dated research. Reading them is not a search and shows nothing about this account. Give the research’s date. A link that competitive_reference returned in this turn may be given, copied as it reads there, as the research’s own source and never as something you looked up.',
     'This message opens no research run, so the research and enrichment tools will refuse, and a search saves nothing to the account. If the rep asks for research or a refresh, tell them to press “Refresh” on the card.',
-    `If the rep asks for an email, a LinkedIn note or drafts, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe, and give the drafts in your reply in this thread. Nothing is sent to anyone outside it: the rep reviews and sends.`,
-    'Another company needs its own thread: the rep mentions you with that domain in the channel.',
+    `If the rep asks you to write an email, a reply, a follow-up, a LinkedIn note, message or comment, or drafts, wants one changed, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe, preserving the person and version of a selected recommendation from review_account, and give the drafts in your reply in this thread. Nothing is sent to anyone outside it: the rep reviews and sends.`,
+    'Write and reword no outreach text yourself, however small the change: every version comes from outreach, which has it rewritten by Prose and checks that the rewrite kept the facts before it returns it. When outreach says a draft is saved and is not ready, say that and why, and show no draft text.',
+    `If the rep asks for something to go out from their own account, call review_outreach for ${domain}. It sends nothing: it shows that rep alone the exact saved copy, or for a connection with no note the person and no text, with the controls to send it, and only their own press there sends. That is a saved email or LinkedIn note to send, to send as a reply or to save to their Gmail drafts. It is also connecting with someone on LinkedIn with no note, which is kind “connect”: it carries no words, so it needs no saved copy and nothing of it goes to outreach. Call it at once, and never answer with steps for the rep to do by hand or say it cannot be done. And it is the saved LinkedIn copy as a comment under that person’s post, which is kind “comment” with the link the rep gave. Wherever words go out, they are the latest version outreach saved, and only once that version has been through Prose and outreach’s check: when review_outreach answers that the draft is not ready, say that and why, show no draft text, and put no older version and no words of your own in its place. Say who by the key of the person the rep means, also when they wrote “him”, “her” or “them” of someone this thread has been discussing.`,
+    'If the rep asks whether they are connected with someone on LinkedIn, whether an invitation or a message was answered, or what was last said there, call check_relationship. If they ask to connect or check their own Gmail or LinkedIn account, call connect_account. Never say that anything was sent, and never write an address or a sign-in link yourself. The words of a message are not yours to write either: they come from outreach.',
+    'If the rep asks you to look something up on their own LinkedIn, call network_read. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there, and never answer from memory. If they ask to connect or check LinkedIn lookups, call network_connect.',
+    'Another company needs its own thread: the rep mentions you with its name or its domain in the channel.',
     'Answer in a few short sentences of plain text, with no headings and no tables.',
   ].join(' ');
+
+// What the agent is told about a mention or a direct message that names no company domain, in a thread
+// with no account. A rep who asks about a competing tool or the tools market has no domain to give, so
+// the question goes to the agent, which answers it from Cognition's competitive reference. A rep who
+// names a company and does not know its domain is not asked for it: the agent finds which company they
+// mean and opens its card once they pick, by the text a message without a mention carries too
+// (FIND_COMPANY and NO_ACCOUNT_LIMITS in lib/slack-ambient.ts), so the two ways in cannot disagree. The
+// pick itself is a later message in the thread and comes back through here or through `reply` below.
+// The text is authored and holds nothing a person wrote.
+const WITHOUT_DOMAIN = [
+  'This Slack message is put to you, as a mention or a direct message, in a thread that has no account, and it names no company domain.',
+  'If it asks about a competing tool, a rival, the agentic-tools market, how Devin differs from a tool, or what to say to an objection, answer it as your instructions describe under “Competing tools and the landscape”. Load the cognition-competition skill, and call competitive_reference for the detail, the source or the date behind a line, or for a tool the skill does not name. That is Cognition’s dated research. Reading it is not a search, so never say that you searched, checked or looked anything up. Give the research’s date, and say nothing about which tools any company uses, since no account is open here. A link that competitive_reference returned in this turn may be given, copied as it reads there, as the research’s own source.',
+  'If it asks you to look something up on the rep’s own LinkedIn, such as a search for people or their latest messages, call network_read as its description says. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there. If it asks to connect, reconnect or check LinkedIn lookups, call network_connect.',
+  FIND_COMPANY,
+  'For anything else, say in one sentence that you open a company’s account when you are given its name or its domain, and that you answer questions about competing tools.',
+  NO_ACCOUNT_LIMITS,
+  'Answer in a few short sentences of plain text, with no headings and no tables. The numbered companies you offer are the one list you give.',
+].join(' ');
 
 // Starts the durable follower for a card. If it cannot start, the card stays as it is, and the person
 // who asked is told where the account can be watched instead.
@@ -92,12 +132,31 @@ async function follow(ctx: Speaker, key: string, follower: string, domain: strin
   }
 }
 
-// A mention or a direct message. Either it names an account for a thread that has none, or it is a
-// question in a thread that has one.
+// A mention or a direct message. It names an account for a thread that has none, or it is a question in
+// a thread that has one, or it names no domain and is a question put to the agent with no account.
 async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<SlackMentionResult> {
   if (!answersIn(message.channelId, ctx.edit ? 'message edit' : 'message')) return null;
   const auth = defaultSlackAuth(message, ctx);
   const userId = message.author?.userId;
+  // A message that asks for a connection and for nothing else. The rep is shown how their own Gmail or
+  // LinkedIn stands, with a sign-in link where one is needed, and nobody else sees it. No model runs.
+  const wanted = ctx.edit ? null : connectAsk(message.text);
+  const actor = wanted ? turnActor(auth) : null;
+  if (wanted && actor) {
+    const threadTs = message.threadTs && message.threadTs !== message.ts ? message.threadTs : undefined;
+    await showConnection(client(ctx), { channelId: message.channelId, threadTs, userId: actor.userId }, actor, wanted.service, wanted.again).catch((error) => console.error('The connection could not be shown: ' + said(error)));
+    return null;
+  }
+  // The same for LinkedIn lookups: “connect LinkedIn lookups”, and nothing else in the message. The rep
+  // is shown how their own sign-in to the lookup server stands, or a link to sign in, and nobody else sees
+  // it (lib/linkedin-mcp.ts). No model runs.
+  const lookups = ctx.edit ? null : lookupAsk(message.text);
+  const reader = lookups ? turnActor(auth) : null;
+  if (lookups && reader) {
+    const threadTs = message.threadTs && message.threadTs !== message.ts ? message.threadTs : undefined;
+    await showLookups(client(ctx), { channelId: message.channelId, threadTs, userId: reader.userId }, reader, lookups.again).catch((error) => console.error('The LinkedIn lookups could not be shown: ' + said(error)));
+    return null;
+  }
   const account = await threadAccount(message.channelId, message.threadTs);
   if (account) {
     // The message that opened the card, delivered again or edited, is not a question about the account.
@@ -112,6 +171,13 @@ async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): 
   // An edit reaches a thread that already has a session. It never posts a second card.
   if (ctx.edit) return null;
   const domains = domainsIn(message.text);
+  // No domain at all: a question put to the agent, a company named without its domain, or the rep's
+  // answer to which company they meant. It reaches the agent with the guidance above, in the
+  // conversations this server answers in and nowhere else (the check at the top of this hook). The turn
+  // carries the message's own ts, as a message without a mention does, so a card the agent opens for it
+  // is on record under this message and its second delivery is dropped above. The scripted pass has no
+  // model to answer with, so there the rep is told how an account is opened, as before.
+  if (!domains.length && modelChoice().mode !== 'scripted') return { auth: auth && heardAuth(auth, message.ts), guidance: WITHOUT_DOMAIN, title: 'Question · ' + message.channelId };
   if (domains.length !== 1) {
     await tell(ctx, userId, domains.length ? `One account to a thread. Mention me with one of: ${domains.slice(0, 5).map((domain) => '`' + domain + '`').join(', ')}.` : 'Mention me with a company domain to open its account, such as `vercel.com`.');
     return null;
@@ -169,6 +235,13 @@ const slack = slackChannel({
   // Every other message a person writes. Eve never hands this hook a message that mentions the app.
   onMessage: reply,
   async onInteraction(action, ctx) {
+    // A press on a rep's private outreach review. It is the only thing that sends, and it is held to the
+    // same conversations, then to the rep the review was made for (lib/slack-outreach.ts).
+    if (isOutreachAction(action.actionId)) {
+      if (!answersIn(ctx.slack.channelId, 'click')) return;
+      const click = { actionId: action.actionId, value: action.value, userId: action.user.id, teamId: ctx.slack.teamId, channelId: ctx.slack.channelId, threadTs: ctx.slack.threadTs || undefined, messageTs: action.messageTs, triggerId: action.triggerId, responseUrl: action.responseUrl };
+      return void (await outreachClick(client(ctx), click).catch((error) => console.error('An outreach press failed: ' + said(error))));
+    }
     // "Open account" is a link. Slack still reports the click, and there is nothing to do with it.
     if (action.actionId !== ACTION.research && action.actionId !== ACTION.dismiss) return;
     if (!answersIn(ctx.slack.channelId, 'click')) return;

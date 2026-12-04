@@ -593,6 +593,70 @@ test('the recommended outreach names one published person, with the signals it r
   assert.deepEqual([s.account.rep, Object.keys(s.people).some((k) => s.hasDraft(k))], [undefined, false]);
 });
 
+test('a second suggestion is for somebody else, and is read on its own by every rule the recommended one is', () => {
+  const first = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: undefined, signals: ['java-8'] };
+  // Kept beside the recommended one, in the same shape (`additionalOutreach` in lib/live.ts).
+  const saved = { person: 'annie', message: 'Annie runs tool evaluations for the group whose review queue tripled. Ask what a trial would have to show.', whyNow: 'The queue tripled this year.', findings: ['queue', 'gone'], at: '2026-12-07T10:04:56.000Z', runId: 'run-2' };
+  const also = { person: 'annie', text: saved.message, whyNow: undefined, signals: ['queue'] };
+  const beside = (...changes: ((account: any) => void)[]) => (account: any) => {
+    account.additionalOutreach = [structuredClone(saved)];
+    for (const change of changes) change(account);
+  };
+  // A record that keeps none has the one recommendation, as every record did before.
+  const legacy = researched();
+  assert.deepEqual([legacy.outreaches(), 'additionalOutreach' in legacy.account], [[first], false]);
+  assert.deepEqual([m.outreaches(), researched((account) => void (account.additionalOutreach = [])).outreaches()], [[], [first]]);
+
+  // With one kept, the block has both: the recommended one first and unchanged, then the second with its
+  // own person, its own note and only the signals the account holds. Each opens its own person's record
+  // and its own signals, where the sources are.
+  const s = researched(beside());
+  assert.deepEqual([s.outreaches(), s.outreach()], [[first, also], first]);
+  assert.deepEqual(
+    s.outreaches().map((o) => [s.sheetHref({ person: o.person }), o.signals.map((key) => s.sheetHref({ signal: key }))]),
+    [[base + '?person=mae', [base + '?signal=java-8']], [base + '?person=annie', [base + '?signal=queue']]],
+  );
+
+  // A reason to write now is each one's own, shown while its own basis stands. Here the recommended one's
+  // was judged good for 90 days and the second's for 14, on sources of the same day.
+  const [june30, queued] = ['The retirement date is June 30.', 'The queue tripled this year.'];
+  const timed = beside((account) => {
+    account.outreach.whyNowBasis = { finding: 'java-8', url: xPost.url, passage: xPost.passage, date: '2026-06-05', days: 90, until: '2026-09-04T00:00:00.000Z' };
+    account.additionalOutreach[0].whyNowBasis = { finding: 'queue', url: talk.url, passage: talk.passage, date: '2026-06-05', days: 14, until: '2026-06-20T00:00:00.000Z' };
+  });
+  const reasons = (change: (account: any) => void, at: number) => researched(change, at).outreaches().map((o) => o.whyNow);
+  assert.deepEqual(
+    [reasons(timed, Date.UTC(2026, 5, 19)), reasons(timed, Date.UTC(2026, 5, 25)), reasons(timed, Date.UTC(2026, 8, 4))],
+    [[june30, queued], [june30, undefined], [undefined, undefined]],
+  );
+  // The finding the second rests on is recorded as resolved: its reason is left out and the other's is not.
+  const resolved = beside(timed, (account) => void (account.signals.findings[0].state = 'resolved'));
+  assert.deepEqual(reasons(resolved, Date.UTC(2026, 5, 19)), [june30, undefined]);
+
+  // Authorship is judged for each. Mae's post is held on a provider's profile alone, so the finding that
+  // cites it is withheld and so is whichever suggestion rests on it. The other is drawn as it was: here
+  // the second alone, and then, with the findings changed over, the recommended one alone.
+  const candidate = (account: any) => void (account.x = { handles: [{ handle: 'maej', owner: 'person', person: 'Mae Jemison', evidence: { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'mae' }, verifiedAt: '2026-12-01T09:00:00.000Z', runId: 'run-1' }], searches: [] });
+  const withheld = researched(beside(candidate));
+  assert.deepEqual([withheld.outreach(), withheld.outreaches()], [null, [also]]);
+  const swapped = researched(beside(candidate, (account) => {
+    account.outreach.findings = ['queue'];
+    account.additionalOutreach[0].findings = ['java-8'];
+  }));
+  assert.deepEqual(swapped.outreaches(), [{ ...first, signals: ['queue'] }]);
+
+  // The second is somebody the research published, and never the recommended person again. The first
+  // entry that is such a person is the one shown, and an entry that is not a suggestion is passed over.
+  const listOf = (...entries: any[]) => researched((account) => void (account.additionalOutreach = entries)).outreaches().map((o) => o.person);
+  assert.deepEqual(
+    [listOf({ ...saved, person: 'dorothy' }), listOf({ ...saved, person: 'mae' }), listOf(null, { ...saved, person: 'dorothy' }, { ...saved, person: 'mae' }, saved)],
+    [['mae'], ['mae'], ['mae', 'annie']],
+  );
+  // An entry saved with no findings is shown with no signals under it, and breaks nothing.
+  const bare = researched((account) => void (account.additionalOutreach = [{ person: 'annie', message: 'Ask Annie.', at: saved.at, runId: 'run-2' }]));
+  assert.deepEqual(bare.outreaches()[1], { person: 'annie', text: 'Ask Annie.', whyNow: undefined, signals: [] });
+});
+
 test('a signal or a tool that rests on a post attributed on a provider’s profile alone is not drawn, and is drawn again once a public page confirms the handle', () => {
   // The agent's record of whose an X handle is, as it saves one (apps/agent/lib/x-signals.ts). Mae's post
   // is on @maej, which the record ties to her.

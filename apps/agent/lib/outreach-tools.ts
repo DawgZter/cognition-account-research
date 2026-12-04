@@ -6,6 +6,8 @@ import { splitSkill, type MountedSkill } from './persona-guide.ts';
 import { domainInput } from './tool-input.ts';
 
 const personKey = z.string().min(2).max(80);
+const draftId = z.string().optional().describe('ID of the exact version returned by save_draft.');
+const recommendationVersion = z.string().regex(/^[a-f0-9]{64}$/).optional().describe('The selected recommendation version supplied by the parent or returned by read_brief.');
 // One decision on one part of a candidate rewrite.
 const partReview = (part: string) =>
   z
@@ -14,22 +16,24 @@ const partReview = (part: string) =>
       text: z.string().min(20).max(1500).optional().describe(`With “refine” only: the corrected ${part}, whole.`),
       reason: z.string().min(12).max(300).describe('What you compared and found the same, or what the rewrite changed: which statement, and what moved, was added or was lost.'),
     })
-    .describe(`The decision on the ${part}. Give it only when polish_draft returned a candidate for it.`);
+    .describe(`The decision on the ${part}. Give it only when a candidate came back for it.`);
 
 export const outreachTools = {
   read_brief: {
     description:
-      'Read what a draft is written from, out of the saved records: the company, the contact with their title and the email address or LinkedIn profile on file, the account agent’s note on what to raise, every published finding with its sources and their exact passages and with `timing`, which is how the finding stands on the day you read it, the agentic tools the account holds, the rep’s feedback that applies here, the last draft for this contact, `asked` when the rep’s request came through the outreach route, which is their words as posted and whether they are a direction for this one draft or feedback to keep, and `knowledge`: what Cognition’s own pages have changed since the skills were written, and how recently they were checked. An update replaces what the skill says on the same point, and a retired one is no longer claimed. It asks no provider, spends nothing and needs no research run. `ready: false` says what is missing. `noEvidence` means there is nothing to open a message with: do not draft. A brief can be read long after the research, so `timingGuide` says how to read each finding’s `timing`, and `nothingCurrent` means no finding is current today: tell the rep the research needs a refresh, and write of nothing as work going on now.',
+      'Read what a draft is written from, out of the saved records: the company, the contact with their title and the email address or LinkedIn profile on file, the account agent’s note on what to raise, every published finding with its sources and their exact passages and with `timing`, which is how the finding stands on the day you read it, the agentic tools the account holds, the rep’s feedback that applies here, the last draft for this contact with `shown`, the copy the rep was given of it, or `notShown` when the rep has seen none of it because it has not been through Prose and your review, `asked` when the rep’s request came through the outreach route, which is their words as posted and whether they are a direction for this one draft or feedback to keep, and `knowledge`: what Cognition’s own pages have changed since the skills were written, and how recently they were checked. An update replaces what the skill says on the same point, and a retired one is no longer claimed. It asks no provider, spends nothing and needs no research run. `ready: false` says what is missing. `noEvidence` means there is nothing to open a message with: do not draft. `noProse` means Prose is not set up on this server, so a draft saved now would be shown to nobody: do not draft, and tell the rep. A brief can be read long after the research, so `timingGuide` says how to read each finding’s `timing`, and `nothingCurrent` means no finding is current today: tell the rep the research needs a refresh, and write of nothing as work going on now. A dated selected finding can still ground a historical discovery question.',
     inputSchema: z.object({
       domain: domainInput,
+      recommendationVersion,
       person: personKey.optional().describe('Key of the published person to write to. Leave out to write to the person the account recommends.'),
     }),
   },
   save_draft: {
-    description: `Save one email and one LinkedIn connection note to one published person, as the next version for the rep to review. It sends nothing. The server checks the draft and refuses it with the reason when: the person is not published; no published finding is cited; a figure in the copy is not in a cited finding, the company’s facts or the proof quoted; the proof is not in Cognition’s knowledge word for word, or an update in the brief has changed or retired it; a placeholder is left in; or a length is over (subject ${LIMITS.subjectWords} words, email body ${LIMITS.emailWords} words, LinkedIn note ${LIMITS.linkedinChars} characters). Returns the draft as saved, addressed from the record, with the source to open for each finding. A \`timingNote\` in the answer means no finding the draft cites is current today: it is saved all the same, and you tell the rep.`,
+    description: `Save one email and one LinkedIn connection note to one published person, as the next version. Every text a rep could send goes through here: a first draft, a reply, a follow-up, a LinkedIn message, and every revision of one. It sends nothing to the contact. The server checks the draft and refuses it with the reason when: the person is not published; no published finding is cited; a figure in the copy is not in a cited finding, the company’s facts or the proof quoted; the proof is not in Cognition’s knowledge word for word, or an update in the brief has changed or retired it; a placeholder is left in; or a length is over (subject ${LIMITS.subjectWords} words, email body ${LIMITS.emailWords} words, LinkedIn note ${LIMITS.linkedinChars} characters). A draft that passes is then sent to Prose by the server, the email body and the note and nothing else, on every save: you do not ask for it and cannot skip it. Returns the draft as saved, addressed from the record, with the source to open for each finding, and \`processing\`, which says where the version stands. \`waiting\`: Prose rewrote it, and \`candidate\` is to compare with \`evidence\` and settle with review_polish. \`kept\`: Prose answered and no rewrite stood. \`failed\`: Prose did not answer. \`skipped\`: Prose was not asked, and \`detail\` says why. \`copy\` is the text to show the rep and is in the answer only when the version has come through: with no \`copy\` there is nothing to show, neither a candidate nor the draft as you wrote it. A \`timingNote\` in the answer means no finding the draft cites is current today: it is saved all the same, and you tell the rep.`,
     inputSchema: z.object({
       domain: domainInput,
       person: personKey.describe('Key of the published person, from read_brief.'),
+      recommendationVersion,
       email: z.object({
         subject: z.string().min(3).max(120).describe(`At most ${LIMITS.subjectWords} words. No “Subject:” prefix.`),
         body: z.string().min(40).max(1500).describe(`The body as plain text, at most ${LIMITS.emailWords} words, opening on what is verified about this account. No signature block.`),
@@ -45,7 +49,7 @@ export const outreachTools = {
   },
   record_feedback: {
     description:
-      'Keep the rep’s feedback on a draft, in their words, so later drafts follow it: wording, length, tone, the angle, a proof to prefer or avoid, something to leave out. Only for words the rep gave as feedback: their response to a draft they have read, or a preference to hold for later drafts. What the rep asks of the draft being requested, such as who it is for, what to open on, how long or whether to polish, is a direction for that one draft and is never kept here, however it is worded and whether or not an earlier draft exists. A note steers every later draft, so this is refused while the rep’s request is for a draft and carries no feedback. When the rep posted feedback, only that is kept, in the words read_brief gives in `asked` and for the person it was posted about: a direction posted beside it, or your own reading of what the rep wants, is refused. `account` holds for this account. `everywhere` holds for every account, and is for a preference the rep stated in general. A note shapes the copy and never supplies a fact: a claim still has to rest on a finding or on Cognition’s knowledge, whatever a note says. Returns the note’s id, to cite in save_draft.',
+      'Keep the rep’s feedback on a draft, in their words, so later drafts follow it: wording, length, tone, the angle, a proof to prefer or avoid, something to leave out. Only for words the rep gave as feedback: their response to a draft they have read, or a preference to hold for later drafts. What the rep asks of the draft being requested, such as who it is for, what to open on or how long, is a direction for that one draft and is never kept here, however it is worded and whether or not an earlier draft exists. A note steers every later draft, so this is refused while the rep’s request is for a draft and carries no feedback. When the rep posted feedback, only that is kept, in the words read_brief gives in `asked` and for the person it was posted about: a direction posted beside it, or your own reading of what the rep wants, is refused. `account` holds for this account. `everywhere` holds for every account, and is for a preference the rep stated in general. A note shapes the copy and never supplies a fact: a claim still has to rest on a finding or on Cognition’s knowledge, whatever a note says. Returns the note’s id, to cite in save_draft.',
     inputSchema: z.object({
       domain: domainInput,
       text: z.string().min(8).max(400).describe('The feedback as the rep gave it, in one or two plain sentences. When read_brief gives it in `asked`, exactly those words.'),
@@ -55,14 +59,15 @@ export const outreachTools = {
   },
   polish_draft: {
     description:
-      'Optional, and only after save_draft: ask Prose to reword the latest saved draft for a person so it reads more naturally. Prose is sent the saved email body and the saved note, and nothing else. What comes back is a candidate and never the copy. A rewrite that drops or adds a name, a figure or a link, or runs over length, is refused here. One that passes is returned beside the draft as written, with the evidence the draft cites, for you to compare and settle with review_polish. Passing here does not mean it says the same thing: the same names and figures can be rearranged into a different claim. Whenever Prose is not set up or does not answer, and until you review, the draft stands as you wrote it.',
-    inputSchema: z.object({ domain: domainInput, person: personKey.describe('Key of the person whose latest draft to polish.') }),
+      'Ask Prose again about the latest saved draft for a person. save_draft already asks Prose on every save, so call this only when a version has not come through: its `processing` is `failed` or `skipped`, in save_draft’s answer or in the brief’s `lastDraft`, or it is `waiting` and you do not have its candidate in front of you. It asks only about the parts Prose has not processed, and hands back a rewrite that still waits for your review without asking again. Prose is sent the saved email body and the saved note, and nothing else. What comes back is a candidate and never the copy. A rewrite that drops or adds a name, a figure or a link, or runs over length, is refused here. One that passes is returned beside the draft as written, with the evidence the draft cites, for you to compare and settle with review_polish. Passing here does not mean it says the same thing: the same names and figures can be rearranged into a different claim. The answer reads as save_draft’s does: `copy` is in it only when the version has come through. It refuses a version that already has, since your review stands: to change the copy, save a new version. Call it once for a version in a turn.',
+    inputSchema: z.object({ domain: domainInput, draftId, person: personKey.describe('Key of the person whose latest draft to ask Prose about again.') }),
   },
   review_polish: {
     description:
-      'Settle the candidate polish_draft returned, after you have compared it with the draft as written and the cited evidence. For each part that has a candidate, give one decision. `accept` keeps the rewrite as it is: only when every statement, and every qualifier on it, says what the draft says. `refine` keeps your corrected version of it: use it when the wording is better and one thing drifted that you can put back. It is checked against the draft like any rewrite. `decline` keeps the draft as written. Give what you compared, or what changed, in one sentence. Returns the copy to show the rep.',
+      'Settle the candidate save_draft or polish_draft returned, after you have compared it with the draft as written and the cited evidence. For each part that has a candidate, give one decision. `accept` keeps the rewrite as it is: only when every statement, and every qualifier on it, says what the draft says. `refine` keeps your corrected version of it: use it when the wording is better and one thing drifted that you can put back. It is checked against the draft like any rewrite. `decline` keeps the draft as written. Give what you compared, or what changed, in one sentence. Returns `copy`, the text to show the rep, once every part of the version has been through Prose. When a part has not, there is no `copy` yet and the answer says to ask Prose again.',
     inputSchema: z.object({
       domain: domainInput,
+      draftId,
       person: personKey.describe('Key of the person whose candidate to settle.'),
       email: partReview('email body').optional(),
       linkedin: partReview('LinkedIn note').optional(),
@@ -78,13 +83,14 @@ export const outreachTools = {
 // “The rep adds: …”, with nothing to say what it was, and beside an earlier draft a note that itself
 // asked for a draft was read as a comment on that draft and kept as feedback. The note is now named for
 // what it is. The same is held in code, whatever is read into the words (recordFeedback in lib/outreach.ts).
-export function outreachRequest(domain: string, ask: { person?: string; note?: string; feedback?: string } = {}) {
+export function outreachRequest(domain: string, ask: { person?: string; recommendationVersion?: string; note?: string; feedback?: string } = {}) {
   const who = ask.person ? `, to the person with key ${ask.person}` : '';
-  if (ask.feedback) return `The rep gives feedback on the outreach drafts for the account ${domain}${who}: “${ask.feedback}” Have it kept and the drafts revised. Do not research.`;
+  const selection = ask.recommendationVersion ? ` Pass recommendationVersion ${ask.recommendationVersion} and the selected person to outreach. Draft the saved recommendation’s specific angle.` : '';
+  if (ask.feedback) return `The rep gives feedback on the outreach drafts for the account ${domain}${who}: “${ask.feedback}” Have it kept and the drafts revised.${selection} Do not research.`;
   const direction = ask.note
     ? `The rep’s direction for this draft: “${ask.note}” It says what this one draft should do. It is not feedback on a draft, so have nothing kept as feedback.`
     : 'The rep gave no feedback, so have nothing kept as feedback.';
-  return `The rep asks for outreach drafts for the account ${domain}${who}: one email and one LinkedIn note. Do not research. Draft from what the account already holds. ${direction}`;
+  return `The rep asks for outreach drafts for the account ${domain}${who}: one email and one LinkedIn note. Do not research. Draft from what the account already holds.${selection} ${direction}`;
 }
 // Added to a research request only when the caller asked for research and drafts together
 // (agent/channels/research.ts). Without it a research request says nothing about drafting.

@@ -14,7 +14,7 @@ import { splitSkill, type MountedSkill } from './persona-guide.ts';
 const RULE = `**This is Cognition’s knowledge, not a finding about the account.** Read it for ideas about what to search for and which words to search with. Nothing in it is evidence, and nothing from it is published, quoted or cited on the account page:
 
 - A use case, a fit signal or a competitor’s name tells you what would be worth finding at this company. Whether it is true there is decided by a source you read, and by nothing else.
-- A customer story, a metric or a claim about another company is Cognition’s own dated material. It is never a source for this account, even when it names this account.
+- A customer story, a metric or a claim about another company is Cognition’s own dated material. When it names this account, follow the lead to the original public page. Only the passage read there can support a vendor-reported workflow.
 - Do not publish a finding because the guide makes it likely. Do not word a finding or a tool in the guide’s terms. Say what the source says.
 - When a search suggested by the guide finds nothing, that is the answer. Do not stretch a weaker source to fit the idea.`;
 
@@ -28,7 +28,7 @@ export const SIGNAL_GUIDES = {
       'Use when you plan your searches and when a lane comes back thin: Cognition’s use-case catalogue and customer stories, as ideas for the kinds of engineering work to look for at this company. Search ideas only, never evidence about the account and never a source.',
     reading: `**What you use.** The use-case catalogue in section A is a list of the kinds of work Devin is bought for. Turn each one that could plausibly exist at this company into something to look for in its own words: the migration, the upgrade, the backlog, the test gap, the security queue, the on-call load. The customer stories in section B show what such work looked like, in public, at companies of a similar industry and size, which tells you the vocabulary a team like this one uses for it. Pick the three or four ideas that fit what the company does and how big it is, and leave the rest.
 
-**What you leave.** Every metric, quotation and customer name. The proof-selection rules in section C are for outreach, which is not your job.`,
+**What you leave.** Every metric and quotation from the guide itself. The proof-selection rules in section C are for outreach, which is not your job.`,
   },
   'cognition-icp-personas': {
     name: 'ICP fit signals',
@@ -43,10 +43,12 @@ export const SIGNAL_GUIDES = {
     name: 'Competing tools',
     source: 'agent/skills/cognition-competition/SKILL.md',
     description:
-      'Use when you search for the agentic tools this company’s engineers use: the names of the coding agents, cloud agents and AI reviewers in the market, as search terms. Search terms only, never evidence that the account uses any of them.',
-    reading: `**What you use.** The product and vendor names, as terms to search this company’s repositories, engineering writing, job posts and public posts for. A tool you would not have thought to look for is the point of reading this.
+      'Use when you search for the agentic tools this company’s engineers use: the names of the coding agents, cloud agents, AI reviewers, on-call and security agents in the market, and where each leaves a trace in a company’s own sources. Search terms and places to look only, never evidence that the account uses any of them.',
+    reading: `**What you use.** The product and vendor names in sections 3 to 5, as terms to search this company’s repositories, engineering writing, job posts and public posts for. A tool you would not have thought to look for is the point of reading this: a reviewer, an on-call or security agent, or an agent platform built in-house, as well as a coding agent. Section 6 says where a tool leaves a trace in a company’s own sources: a bot account on its pull requests, a set-up file in a repository, a role that names it. Those are places to look. What you find there shows what the source you read shows, and no more. A scout has none of this, so when you hand a lane to one, put the names and the traces to look for in your message.
 
-**What you leave.** Every comparison, benchmark, price and positioning line. Whether a tool is better or worse than Devin is not yours to say and never goes on the account page. A tool is recorded only as far as this company’s own sources show its engineers use it.`,
+**What you leave.** Every comparison, benchmark, price, wedge, ranking, threat level and objection. Whether a tool is better or worse than Devin is not yours to say and never goes on the account page. A tool is recorded only as far as this company’s own sources show its engineers use it. That a tool is being shut down is Cognition’s dated note about its vendor. It is a reason to look for that tool here. It is not a finding about this company, and it is no deadline of theirs unless their own source says so.
+
+**When the guide is not enough.** The guide is condensed. \`competitive_reference\` reads the research behind it: ask it for a category when a lane needs more names than the guide gives, or for one tool by name when a source here names something you do not recognise. Read what it returns exactly as you read this guide. It is never a search and never evidence.`,
   },
 } as const satisfies Record<string, Guide>;
 export type SignalGuide = keyof typeof SIGNAL_GUIDES;

@@ -130,6 +130,10 @@ export type LiveAccount = {
   // existed, and every scripted pass. The pages then say they are not collected.
   signals?: Signals;
   outreach?: Outreach;
+  // Suggestions beside the recommended one, each for somebody else, in the same shape and read by the
+  // same rules. `outreach` stays the primary. The overview shows the first of these that stands, as a
+  // second suggestion. Absent on every record saved before a second one was kept.
+  additionalOutreach?: Outreach[];
   // The X handles the agent holds for the account, each with the evidence it was saved on. Only what the
   // authorship rule reads is described here (lib/x-authorship.ts): the page shows none of them, and reads
   // them to tell which saved findings rest on a handle that only a provider's profile ties to a person.

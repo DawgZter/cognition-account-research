@@ -47,7 +47,7 @@ Four things hold whatever the specialist writes:
 Say so when it matters:
 
 - Company facts: funding, run-rate, headcount, leadership, offices, partners. These change only when a person edits `cognition-company`.
-- Competitors. `cognition-competition` is a snapshot. Re-verify a competitor fact before you use it in a draft.
+- Competitors. `cognition-competition` is a snapshot, and so is the research behind it that `competitive_reference` reads (the battlecards, the landscape by product and the roster, under `knowledge/competition`). The check reads none of another vendor's pages, so nothing refreshes them. `competitive_reference` says how old its snapshot is, marks it stale after 30 days, and names any day the text treats as ahead that has passed. Re-verify a competitor fact before you use it in a draft. When updating these references, set each document’s frontmatter `snapshot` to its evidence date and match the skill’s `snapshot` to the product guide.
 - The ICP and persona guide.
 - Anything said only on X, in the press, on a customer’s own site or on an earnings call. See section 4.
 
@@ -83,7 +83,7 @@ The daily check reads the web pages of Tier 1 and nothing below it. Tiers 2 to 4
 | Customer stories / metrics | 6–12 months | the daily check, for a new story; a person, for a story that was withdrawn |
 | Run-rate, valuation, headcount, customer count | ~1 quarter | a person, on each funding or milestone post |
 | Leadership / org | months | a person |
-| Competitor facts | weeks | a person; always re-verify before using in a draft |
+| Competitor facts | weeks | a person, who replaces the documents under `knowledge/competition` and the skill; always re-verify before using in a draft |
 
 ## 5. When you are asked how fresh the knowledge is
 
