@@ -5,11 +5,13 @@
 //
 // Three rules hold in code, whatever a model writes:
 //
-//   A handle is traced to its evidence.  A handle is searched only once something other than a model
-//     tied it to the account: a page on the company's own site that this server read (lib/x-handles.ts
-//     says what the page shows), or a provider's profile of a published person, matched to them by the
-//     company, their exact name and their own LinkedIn address (attachGroupProfiles). The evidence is
-//     saved with the handle.
+//   A handle is traced to its evidence.  A handle is searched only once this server has itself read
+//     something independent that ties it to the account: a page on the company's own site (lib/x-handles.ts
+//     says what the page shows), or a public page that ties it to one person (lib/x-identity.ts). The
+//     evidence is saved with the handle. What a provider's profile of a published person states
+//     (attachGroupProfiles) is kept too, as a candidate and no more: it is an index's record, a second
+//     index that agrees can be a copy of the same one, and nobody's posts are searched or read as theirs
+//     on its word. Which is which is one rule, lib/x-authorship.ts, and every reader goes by it.
 //
 //   A post is handed on only when X returned it.  The search is a model's (lib/x-search.ts). Each post it
 //     names is then asked of X itself, and kept only when X returns it under the verified handle. The
@@ -45,7 +47,8 @@ import { deeplineStatus, runPlay } from './deepline.ts';
 import { sameSite } from './domain.ts';
 import { canonicalUrl, holdsPassage, publicUrl, readSource, wordsOf, type SignalDeps } from './signals.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type Run } from './store.ts';
-import { companyLike, memberRefusal, readPageHandles, sameName, type PageTie } from './x-handles.ts';
+import { independent } from './x-authorship.ts';
+import { companyLike, memberRefusal, readPageGithub, readPageHandles, sameName, type PageMember, type PageTie } from './x-handles.ts';
 import { postTime, REJECTED_FOR, searchXPosts, xHandle, xSearchStatus, X_SEARCH_SOURCE, type RejectReason, type XPostSource, type XSearchInput, type XSearchWindow } from './x-search.ts';
 
 // ---------------------------------------------------------------- The record
@@ -54,12 +57,14 @@ export type XHandleEvidence =
   // `via` names the provider whose copy of that page the link was read from, when this server's own
   // reader returned the page without its links (see pageCopy).
   | { kind: 'page'; url: string; tie: 'name' | 'site_link' | PageTie; shown: string; section?: string; via?: string }
-  // A provider's enriched profile of one person on the account, by their key.
+  // A provider's enriched profile of one person on the account, by their key. This is a candidate, never
+  // a verified handle: it is kept so that it can be checked against public pages, and is used for nothing
+  // until it has been (lib/x-authorship.ts).
   | { kind: 'profile'; provider: string; person: string; profileUrl?: string }
   // An independent public page that ties the handle to one person on the account, by their key. The
-  // handle was first suggested by a private profile lookup (lib/x-discovery.ts), which verifies nothing
-  // by itself: `url` is the page that does, `anchor` says what kind of page it is, and `shown` the words
-  // on it that make the tie.
+  // handle was first suggested by a provider's profile or a private profile lookup (lib/x-discovery.ts),
+  // neither of which verifies anything by itself: `url` is the page that does, `anchor` says what kind of
+  // page it is, and `shown` the words on it that make the tie.
   | { kind: 'anchor'; url: string; anchor: string; shown: string; person: string };
 export type XHandleRecord = {
   // As the evidence gives it, without @.
@@ -68,9 +73,23 @@ export type XHandleRecord = {
   // The person's name as the evidence gives it. Who that is on the account is worked out when it is read.
   person?: string;
   evidence: XHandleEvidence;
+  // When the evidence was saved, and in which run. For a candidate that is when it was suggested.
   verifiedAt: string;
   runId: string;
+  // Who first suggested the handle, when it was held as a candidate before an independent page confirmed
+  // it: the provider, and when its profile was read. Kept so that where a handle came from is never lost.
+  suggested?: { by: string; at: string; runId: string };
 };
+// A GitHub account a page of the company's own site puts under one person's name. It is no X handle and
+// is searched for nothing. It is what the public check of a candidate can start from (lib/x-identity.ts):
+// the company's own word for which GitHub profile is that person's.
+export type XGithubLink = { login: string; person: string; url: string; tie: PageTie; shown: string; section?: string; via?: string; verifiedAt: string; runId: string };
+// How the public check of one person's candidate ended, the last time it was made (lib/x-candidates.ts).
+// It names no handle: the candidate itself is among `handles`, with its evidence.
+//   verified     an independent public page confirmed it, and the handle now stands on that page
+//   unconfirmed  the check was made and nothing independent ties the handle to them
+//   unfinished   the check could not be made, which says nothing about the handle
+export type XCandidateCheck = { key: string; runId: string; at: string; outcome: 'verified' | 'unconfirmed' | 'unfinished'; detail: string; attempts: number };
 // One post that can be cited. `url`, `date`, `passage`, `author` and `relation` are the fields a source is
 // cited with (SourceInput in lib/signals.ts). `supports` is the caller's to write.
 export type XSource = {
@@ -192,6 +211,11 @@ export type XDiscovery = {
 // round of attachGroupProfiles holds. `by` names the round that took it, and `at` is when it was taken or,
 // for `discovering`, last renewed. Only the round named may write its results or give the place up. A
 // place saved before rounds were named has no `by`: it is nobody's, and goes when it is old enough.
+//
+// `handles` is every handle the account holds, each with its evidence. Not all of them are verified: one
+// held on a provider's profile alone is a candidate (verifiedHandles and candidateHandles, below).
+// `github` are the GitHub accounts the company's own pages put under a person's name, and `checks` how
+// the public check of each candidate last ended.
 export type XState = {
   handles: XHandleRecord[];
   searches: XSearchRecord[];
@@ -199,11 +223,18 @@ export type XState = {
   discovery?: XDiscovery[];
   discovering?: { runId: string; at: string; by?: string };
   profiling?: { by: string; at: string };
+  github?: XGithubLink[];
+  checks?: XCandidateCheck[];
 };
 type Held = Account & { x?: XState };
 type Lookups = Run['lookups'] & { xSearches?: number; xPageCopies?: number };
 export const xState = (account: Account): XState => (account as Held).x ?? { handles: [], searches: [] };
 const ensure = (account: Account): XState => ((account as Held).x ??= { handles: [], searches: [] });
+// The handles that stand as verified: the ones this server tied to the account by reading an independent
+// source itself. Only these are searched, and only on these is a post somebody's own words.
+export const verifiedHandles = (account: Account): XHandleRecord[] => xState(account).handles.filter((record) => independent(record));
+// The handles held as candidates: stated by a provider's profile of a person, and by nothing independent.
+export const candidateHandles = (account: Account): XHandleRecord[] => xState(account).handles.filter((record) => !independent(record));
 const usedBy = (account: Account) => (account.run.lookups as Lookups).xSearches ?? 0;
 
 // ---------------------------------------------------------------- Bounds
@@ -227,7 +258,7 @@ export const X_POST_SOURCE = 'X';
 // back without a list, where two answered. `retrievedKept` is how many posts are taken from an answer
 // whose own list could not be read. `surveyPosts` is how many posts one account's survey asks for, and
 // `profileAttempts` how many times in a run a provider that did not answer is asked for a person's profile.
-export const xLimits = { searchHandles: 12, handlesPerRequest: 3, accountHandles: 60, postsChecked: 24, retrievedKept: 8, postTimeoutMs: 10_000, claimMs: 6 * 60_000, pageCopies: 2, surveyPosts: 8, profileAttempts: 2 };
+export const xLimits = { searchHandles: 12, handlesPerRequest: 3, accountHandles: 60, accountLinks: 120, postsChecked: 24, retrievedKept: 8, postTimeoutMs: 10_000, claimMs: 6 * 60_000, pageCopies: 2, surveyPosts: 8, profileAttempts: 2 };
 
 const clean = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
 const failure = (error: unknown) => String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 240);
@@ -255,7 +286,11 @@ function ownerOf(account: Account, record: XHandleRecord): { company?: string; p
 function proofOf(record: XHandleRecord): string {
   const evidence = record.evidence;
   if (evidence.kind === 'profile') return `A provider’s profile of ${record.person ?? 'this person'} states this handle: ${evidence.provider}${evidence.profileUrl ? `, for ${evidence.profileUrl}` : ''}.`;
-  if (evidence.kind === 'anchor') return `An independent public page ties this handle to ${record.person ?? 'this person'}: ${evidence.url} (${evidence.anchor}). A private profile lookup suggested the handle, which by itself would not have been enough.`;
+  if (evidence.kind === 'anchor')
+    return (
+      `An independent public page ties this handle to ${record.person ?? 'this person'}: ${evidence.url} (${evidence.anchor}). ` +
+      (record.suggested ? `A provider’s profile (${record.suggested.by}) suggested the handle, which by itself would not have been enough.` : 'A private profile lookup suggested the handle, which by itself would not have been enough.')
+    );
   const copied = evidence.via ? ` The link is from a second copy of that page (${evidence.via})${record.owner === 'person' ? ', and the name is on the page as this server read it' : ''}.` : '';
   if (evidence.tie === 'name') return `${evidence.url} links to it, and the handle carries the company’s name.${copied}`;
   if (evidence.tie === 'site_link') return `${evidence.url} links to it as the site’s own X account.`;
@@ -279,10 +314,27 @@ const knownNames = (account: Account) => [
   ...(account.orgChart?.rows ?? []).filter((row) => !row.employment || row.employment.status === 'current').map((row) => row.name),
   ...(account.orgTree?.nodes ?? []).flatMap((node) => node.name ?? []),
 ];
-const readback = (account: Account, env: NodeJS.ProcessEnv = process.env) => ({
-  verified: xState(account).handles.map((record) => describe(account, record)),
-  search: { ...xSearchStatus(env), allowance: { allowed: xSearchAllowance(env), used: usedBy(account) } },
-});
+// What is said of a person whose handle a provider's profile states and nothing independent confirms.
+export const CANDIDATE_ONLY =
+  'A provider’s profile of them states an X handle, and nothing independent confirms it yet. It is a candidate and no more: it is not searched, and no post is read as theirs on its word. check_x_candidates checks it against public pages, at no provider’s cost.';
+// The published people who have a candidate and no verified handle, by their key. The candidate handle
+// itself is not among what a caller is handed: it is nobody's until it is confirmed.
+export function candidatePeople(account: Account): { key: string; name: string }[] {
+  const verified = new Set(verifiedHandles(account).flatMap((record) => (record.owner === 'person' ? (ownerOf(account, record).key ?? []) : [])));
+  const waiting = new Set(candidateHandles(account).flatMap((record) => (record.owner === 'person' ? (ownerOf(account, record).key ?? []) : [])));
+  return Object.values(account.people)
+    .filter((person) => person.publishedAt && waiting.has(person.key) && !verified.has(person.key))
+    .map((person) => ({ key: person.key, name: person.name }));
+}
+const readback = (account: Account, env: NodeJS.ProcessEnv = process.env) => {
+  const candidates = candidatePeople(account);
+  return {
+    verified: verifiedHandles(account).map((record) => describe(account, record)),
+    // Named without their handle. Nothing here can be searched or cited.
+    ...(candidates.length ? { candidates: candidates.map((person) => ({ ...person, note: CANDIDATE_ONLY })) } : {}),
+    search: { ...xSearchStatus(env), allowance: { allowed: xSearchAllowance(env), used: usedBy(account) } },
+  };
+};
 // The handles verified for an account and what the run has left to search with. It reads the record,
 // asks nothing and spends nothing.
 export async function listXHandles(domain: string) {
@@ -297,8 +349,16 @@ const listNote = (verified: number) =>
     : 'No X handle is verified for this account yet. Give find_x_handles a team, about or company page on the account’s own site.';
 
 // Saves handles with their evidence. A handle already held for someone else is left as it is: two pieces
-// of evidence that disagree settle nothing. Evidence from a provider's profile is not replaced by a page.
-type Candidate = Omit<XHandleRecord, 'verifiedAt' | 'runId'>;
+// of evidence that disagree settle nothing. One thing outranks another, and only one: evidence this
+// server read for itself outranks a provider's profile (lib/x-authorship.ts).
+//   a candidate, then an independent page for the same person   the page becomes the evidence, and the
+//                                                               provider that first suggested the handle
+//                                                               is kept beside it as `suggested`
+//   a candidate, then an independent page for somebody else     the page stands: a provider's profile is
+//                                                               no evidence to set against it
+//   an independent page, then a provider's profile              the page stays. An index adds nothing
+// Evidence of the same standing replaces what was held, as it always did.
+type Candidate = Omit<XHandleRecord, 'verifiedAt' | 'runId' | 'suggested'>;
 type Refused = { handle: string; reason: string };
 // What lib/x-discovery.ts builds on: the same record, the same rule for whose a handle is, and the same
 // way of saving a handle with its evidence.
@@ -310,19 +370,39 @@ function keep(account: Account, candidates: Candidate[]): { saved: XHandleRecord
   const refused: Refused[] = [];
   for (const candidate of candidates) {
     const known = state.handles.find((record) => record.handle.toLowerCase() === candidate.handle.toLowerCase());
-    if (known && (known.owner !== candidate.owner || (candidate.owner === 'person' && !sameName(known.person ?? '', candidate.person ?? '')))) {
-      refused.push({ handle: candidate.handle, reason: `Already verified as ${known.owner === 'account' ? 'the company’s own account' : `“${known.person}”’s`}: ${proofOf(known)} This evidence says otherwise, so the handle stays as it was.` });
+    const [stands, firmer] = [independent(known), independent(candidate)];
+    const another = Boolean(known) && (known!.owner !== candidate.owner || (candidate.owner === 'person' && !sameName(known!.person ?? '', candidate.person ?? '')));
+    if (known && another && (stands || !firmer)) {
+      const whose = known.owner === 'account' ? 'the company’s own account' : `“${known.person}”’s`;
+      refused.push({ handle: candidate.handle, reason: `${stands ? 'Already verified as' : 'Already held, unconfirmed, as'} ${whose}: ${proofOf(known)} This evidence says otherwise, so the handle stays as it was.` });
       continue;
     }
     if (!known && state.handles.length >= xLimits.accountHandles) {
-      refused.push({ handle: candidate.handle, reason: `The account already holds ${xLimits.accountHandles} verified handles, which is as many as it keeps.` });
+      refused.push({ handle: candidate.handle, reason: `The account already holds ${xLimits.accountHandles} handles, which is as many as it keeps.` });
       continue;
     }
-    const record: XHandleRecord = known?.evidence.kind === 'profile' && candidate.evidence.kind === 'page' ? known : { ...candidate, verifiedAt: now(), runId: account.run.id };
+    // Where the handle first came from stays with it, when it was held for this same person as a candidate.
+    const first = known && !another ? (known.suggested ?? (known.evidence.kind === 'profile' ? { by: known.evidence.provider, at: known.verifiedAt, runId: known.runId } : undefined)) : undefined;
+    const record: XHandleRecord = known && stands && !firmer ? known : { ...candidate, verifiedAt: now(), runId: account.run.id, ...(first && firmer ? { suggested: first } : {}) };
     state.handles = known ? state.handles.map((entry) => (entry === known ? record : entry)) : [...state.handles, record];
     saved.push(record);
   }
   return { saved, refused };
+}
+// Saves the GitHub accounts a page of the company's own site puts under a person's name. One the account
+// already holds under another name is left as it is, and so is the one it holds: two pages that disagree
+// settle nothing. Returns how many were added.
+type GithubLink = Omit<XGithubLink, 'verifiedAt' | 'runId'>;
+function keepLinks(account: Account, links: GithubLink[]): number {
+  const state = ensure(account);
+  let added = 0;
+  for (const link of links) {
+    const held = state.github ?? [];
+    if (held.some((entry) => entry.login.toLowerCase() === link.login.toLowerCase()) || held.length >= xLimits.accountLinks) continue;
+    state.github = [...held, { ...link, verifiedAt: now(), runId: account.run.id }];
+    added++;
+  }
+  return added;
 }
 
 // ---------------------------------------------------------------- A second copy of a team page
@@ -413,6 +493,10 @@ export async function verifyPageHandles(domain: string, address: string, deps: H
   try {
     const identity = { domain, name: account.identity.name };
     let found = readPageHandles(page.text, identity);
+    // The GitHub accounts the same page puts under a person's name, read by the same rules. They are
+    // searched for nothing. A public check of a candidate handle can start from them (lib/x-identity.ts).
+    const orgs = (account.signals?.orgs ?? []).map((org) => org.name.toLowerCase());
+    let hub: (PageMember & { via?: string })[] = readPageGithub(page.text, identity, orgs).members;
     // Handles whose link was read from the provider's copy of the page, and what is said about that read.
     const copied = new Set<string>();
     let secondRead: string | undefined;
@@ -439,6 +523,10 @@ export async function verifyPageHandles(domain: string, address: string, deps: H
           ],
         };
         for (const entry of [...second.account, ...second.members]) if (!held.has(entry.handle.toLowerCase())) copied.add(entry.handle);
+        // The copy supplies a GitHub link under a name the same way, and no more: the name has to be on
+        // the page as this server read it.
+        const seen = new Set(hub.map((member) => member.handle.toLowerCase()));
+        hub = [...hub, ...readPageGithub(copy.text, identity, orgs).members.filter((member) => onPage(member.name) && !seen.has(member.handle.toLowerCase())).map((member) => ({ ...member, via: PAGE_COPY.source }))];
         secondRead = `This server’s reader returned the page with no link under any name, so the links were read from a second copy of the same page (${PAGE_COPY.source}). A name counts only when it is also on the page as this server read it.`;
       } else if (copy.skipped) secondRead = 'This server’s reader returned the page with no link under any name, and no second copy of the page was used. ' + copy.skipped;
     }
@@ -452,15 +540,21 @@ export async function verifyPageHandles(domain: string, address: string, deps: H
       if (refusal) notSaved.push({ handle: member.handle, near: member.name, reason: refusal, shown: member.shown });
       else candidates.push({ handle: member.handle, owner: 'person', person: member.name, evidence: { kind: 'page', url: url.href, tie: member.tie, shown: member.shown, ...(member.section ? { section: member.section } : {}), ...via(member.handle) } });
     }
+    // A GitHub account is kept for a name by the same two pieces of evidence a handle needs.
+    const links: GithubLink[] = hub
+      .filter((member) => !memberRefusal(member, names.some((name) => sameName(name, member.name))))
+      .map((member) => ({ login: member.handle, person: member.name, url: url.href, tie: member.tie, shown: member.shown, ...(member.section ? { section: member.section } : {}), ...(member.via ? { via: member.via } : {}) }));
     // Set afresh each time the change is applied, as any change that reports to its caller must be.
     const out: { saved: XHandleRecord[]; refused: Refused[] } = { saved: [], refused: [] };
-    const after = candidates.length
-      ? await updateAccount(domain, (a) => {
-          if (!open(a) || a.run.id !== account.run.id) throw noRun(domain);
-          Object.assign(out, keep(a, candidates));
-          if (!out.saved.length) return false;
-        })
-      : ((await readAccount(domain)) ?? account);
+    const after =
+      candidates.length || links.length
+        ? await updateAccount(domain, (a) => {
+            if (!open(a) || a.run.id !== account.run.id) throw noRun(domain);
+            Object.assign(out, keep(a, candidates));
+            const added = keepLinks(a, links);
+            if (!out.saved.length && !added) return false;
+          })
+        : ((await readAccount(domain)) ?? account);
     const shownFor = new Map(candidates.map((candidate) => [candidate.handle, candidate.evidence.kind === 'page' ? candidate.evidence.shown : '']));
     for (const refused of out.refused) notSaved.push({ ...refused, shown: shownFor.get(refused.handle) ?? '' });
     const company = out.saved.filter((record) => record.owner === 'account').map((record) => describe(after, record));
@@ -493,7 +587,8 @@ export type ProfileHandle = { person: string; handle: string; provider: string; 
 // Records the X handle a provider's enriched profile states for a person already on the account. This is
 // for enrichment code that has the provider's own record in hand, and no tool hands it to a model: a
 // handle a model writes down is not evidence. The handle is kept with the provider and the person it was
-// stated for, and is refused when it is already verified as someone else's.
+// stated for, as a candidate: it is searched and attributed to nobody until an independent page confirms
+// it (lib/x-candidates.ts). It is refused when the handle is already held as someone else's.
 export async function attachProfileHandle(domain: string, input: ProfileHandle) {
   const handle = xHandle(input.handle);
   const provider = clean(input.provider).slice(0, 80);
@@ -517,12 +612,19 @@ export async function attachProfileHandle(domain: string, input: ProfileHandle) 
   return out.saved ? { attached: true as const, handle: out.saved.handle, person: input.person } : { attached: false as const, reason: out.reason ?? 'The handle was not kept.' };
 }
 
-// ---------------------------------------------------------------- Handles from the buying group's profiles
+// ---------------------------------------------------------------- Candidates from the buying group's profiles
 // A published person whose handle no page of the company's site shows may still have one on the profile
 // a provider holds for them. Crustdata's people index states it, when it has one, as
 // `social_handles.twitter_identifier.slug`, and it is asked through Deepline for the people of one
 // company by exact name. Nothing else on a profile is read as a handle: not the LinkedIn address, not a
 // code host's user name, not anything that merely looks like one.
+//
+// What the profile states is a candidate and never a verified handle. The index is somebody's record of
+// the person, it can be out of date or a namesake's, and the handle on it may since have passed to
+// somebody else. So the handle is saved with the provider it came from, is searched for nothing, and
+// makes no post anybody's words, until the public check ties it to the person by pages this server reads
+// for itself (lib/x-candidates.ts). That check asks no provider, so a candidate saved in any run can be
+// checked in a later one at no provider's cost. The handle is not handed to a caller before it is confirmed.
 //
 // A profile is the person's only when it is theirs and not a namesake's:
 //   - it is listed at the account's own domain, under their exact name
@@ -580,20 +682,24 @@ function profileOf(person: { name: string; linkedinUrl?: string }, stated: State
   if (mine && named.every((profile) => profile.linkedin)) return 'The provider’s profile by that name is a different LinkedIn profile from the one the account holds.';
   return named.length === 1 ? named[0] : 'More than one profile at the company carries that name, and nothing tells them apart.';
 }
-// What one round of lookups found: for each person asked about, the handle or why there is none.
-// `unfinished` marks a person whose request the provider did not answer.
-export type ProfileRound = { looked: { key: string; name: string; handle?: string; outcome: string; unfinished?: true }[]; skipped?: string };
+// What one round of lookups found: for each person asked about, whether their profile states a handle or
+// why there is none. `candidate` marks a person whose profile states one: it is saved as a candidate and
+// is not in this answer. `unfinished` marks a person whose request the provider did not answer.
+export type ProfileRound = { looked: { key: string; name: string; outcome: string; candidate?: true; unfinished?: true }[]; skipped?: string };
 type ProfileDeps = { signal?: AbortSignal; env?: NodeJS.ProcessEnv; profiles?: ProfileSearcher };
-// Asks the provider for the profiles of the published people who have no verified handle and have not
-// been asked about in this run, and keeps each handle a profile states for the person it is the profile
-// of. It is called by find_x_handles and by a search that names no handles, so a buying group published
-// in an earlier run gains its handles on the next refresh without anybody asking for them by name.
+const PROFILE_STATES = 'The provider’s profile of them states an X handle. That is a candidate and no more: it is not searched, and no post is read as theirs on its word, until something independent confirms it. check_x_candidates makes that check.';
+// Asks the provider for the profiles of the published people the account holds no handle for, verified or
+// candidate, and who have not been asked about in this run, and keeps each handle a profile states as a
+// candidate for the person it is the profile of. It is called by find_x_handles and by a search that
+// names no handles, so a buying group published in an earlier run gains its candidates on the next
+// refresh without anybody asking for them by name. A person who already has a candidate is not asked
+// about again: the provider would say what it said, and the candidate waits for the public check.
 export async function attachGroupProfiles(domain: string, deps: ProfileDeps = {}): Promise<ProfileRound> {
   const account = await openRun(domain);
   const runId = account.run.id;
-  // Who is still to be asked about, on the record as it is handed in: published, with no verified handle,
-  // and not answered for in this run. A person whose request failed stays to be asked about, until it
-  // has failed as often as it is tried.
+  // Who is still to be asked about, on the record as it is handed in: published, with no handle held for
+  // them, and not answered for in this run. A person whose request failed stays to be asked about, until
+  // it has failed as often as it is tried.
   const due = (record: Account) => {
     const state = xState(record);
     const held = new Set(state.handles.flatMap((entry) => (entry.owner === 'person' ? (ownerOf(record, entry).key ?? []) : [])));
@@ -642,7 +748,8 @@ export async function attachGroupProfiles(domain: string, deps: ProfileDeps = {}
   });
   try {
     const company = { domain, name: account.identity.name };
-    const looked: ProfileRound['looked'] = [];
+    // `handle` is what a profile states. It is saved with the candidate and is not handed to the caller.
+    const looked: (ProfileRound['looked'][number] & { handle?: string })[] = [];
     const candidates: Candidate[] = [];
     for (let start = 0; start < wanted.length; start += PROFILE_SEARCH.namesPerRequest) {
       const group = wanted.slice(start, start + PROFILE_SEARCH.namesPerRequest);
@@ -673,7 +780,7 @@ export async function attachGroupProfiles(domain: string, deps: ProfileDeps = {}
           continue;
         }
         candidates.push({ handle, owner: 'person', person: person.name, evidence: { kind: 'profile', provider: CRUST_SOURCE, person: person.key, ...(profile.profileUrl ? { profileUrl: profile.profileUrl.slice(0, 300) } : {}) } });
-        looked.push({ key: person.key, name: person.name, handle, outcome: 'The provider’s profile of them states this handle.' });
+        looked.push({ key: person.key, name: person.name, handle, outcome: PROFILE_STATES });
       }
     }
     // Set afresh each time the change is applied, as any change that reports to its caller must be.
@@ -709,14 +816,15 @@ export async function attachGroupProfiles(domain: string, deps: ProfileDeps = {}
       await done('skipped', superseded);
       return { looked: [], skipped: superseded };
     }
-    // A handle already verified as somebody else's stays theirs, and the person is told so.
+    // A handle already held as somebody else's stays theirs, and the person is told so.
     for (const refused of out.refused) {
       const entry = looked.find((one) => one.handle === refused.handle);
       if (entry) Object.assign(entry, { outcome: refused.reason, handle: undefined });
     }
     const withHandle = looked.filter((entry) => entry.handle).length;
     await done('done', `${plural(withHandle, 'profile')} with a handle, ${looked.length - withHandle} without`);
-    return { looked };
+    // The caller is told who has a candidate, and not what it is.
+    return { looked: looked.map((entry) => ({ key: entry.key, name: entry.name, outcome: entry.outcome, ...(entry.handle ? { candidate: true as const } : {}), ...(entry.unfinished ? { unfinished: true as const } : {}) })) };
   } catch (error) {
     // Stopped before it saved. The place is given up now, so the next call asks without waiting for it.
     await release().catch(() => {});
@@ -859,11 +967,18 @@ function asRead(result: XRunSearch): XRunSearch {
 // asked nothing answers. Read once from the record, for one search.
 function standing(account: Account, env: NodeJS.ProcessEnv) {
   const allowed = xSearchAllowance(env);
-  const verified = xState(account).handles;
+  // Only a handle that stands on independent evidence is searched. A candidate is not among these, so it
+  // cannot be named for a search either.
+  const verified = verifiedHandles(account);
   const byHandle = new Map(verified.map((record) => [record.handle.toLowerCase(), record]));
-  // Why a published person has no handle: what the wider profile lookup ended with when it was made,
-  // and otherwise what the provider's profile of them said.
-  const profileSaid = new Map([...(xState(account).profiles ?? []).map((lookup) => [lookup.key, lookup.outcome] as const), ...(xState(account).discovery ?? []).map((lookup) => [lookup.key, lookup.detail] as const)]);
+  // Why a published person has no handle: that what is held for them is a candidate, said in words of
+  // this server's own. Otherwise what the wider profile lookup ended with when it was made, and
+  // otherwise what the provider's profile of them said.
+  const profileSaid = new Map([
+    ...(xState(account).profiles ?? []).map((lookup) => [lookup.key, lookup.outcome] as const),
+    ...(xState(account).discovery ?? []).map((lookup) => [lookup.key, lookup.detail] as const),
+    ...candidatePeople(account).map((person) => [person.key, CANDIDATE_ONLY] as const),
+  ]);
   // Whose a handle is, and whether that person is published in the buying group.
   const whose = (record: XHandleRecord) => {
     const owner = ownerOf(account, record);

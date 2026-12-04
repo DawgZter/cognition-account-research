@@ -16,6 +16,10 @@
 //      with none, the candidate becomes a verified handle only when an independent public page ties it to
 //      them: a check made by the corroboration module handed in as `corroborate`. With no such check, or
 //      one that does not confirm, the candidate is used for nothing.
+//      A verified handle is one that stands on a page this server read for itself (lib/x-authorship.ts).
+//      A handle a provider's profile states for the person is not one: it is another index's record, and
+//      the two can carry the same upstream record, so the lookup suggesting that same handle confirms
+//      nothing. That person is treated as having no handle, and what the lookup suggests goes to the check.
 //
 // What is private stays in this file's memory and nowhere else. The address is never written to the
 // account record, a step, an error, a log or a tool's answer, and neither is a candidate handle that was
@@ -57,7 +61,7 @@ import { publicUrl, type SignalDeps } from './signals.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type Person, type Run } from './store.ts';
 import { companyLike, profileHandle } from './x-handles.ts';
 import { xHandle } from './x-search.ts';
-import { ensureXState, handleOwner, keepHandles, xState, type XDiscovery, type XHandleCandidate } from './x-signals.ts';
+import { ensureXState, handleOwner, keepHandles, verifiedHandles, xState, type XDiscovery, type XHandleCandidate } from './x-signals.ts';
 
 // ---------------------------------------------------------------- Settings
 export const PROFILE_MCP = { url: 'https://niamonx-profile-mcp.vercel.app/api/mcp', tool: 'find_professional_x_profile', protocol: '2025-06-18', timeoutMs: 45_000, attempts: 2 };
@@ -437,6 +441,9 @@ const SENTENCES: Record<XDiscovery['outcome'], string> = {
   lookup_error: 'The profile lookup did not finish.',
 };
 const UNFINISHED = ' The search for an address to look up by did not finish, so this is tried again.';
+// What is said in place of an outcome that rested on a provider's profile being a verified handle.
+const HELD_ON_A_PROFILE =
+  'The X handle held for them rests on a provider’s profile alone, and nothing independent and public ties it to them, so it is not used. A lookup that suggests the same handle is a second index and not a confirmation.';
 // What the lookup added about the record it used, in words of this server's own.
 const NO_MATCH: Record<NoMatchReason, string> = {
   no_index_record: ' The index it asks holds no record for them.',
@@ -540,10 +547,12 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
   const used = (record: Account) => (record.run.lookups as Lookups).xProfileLookups ?? 0;
   const retry = new Set((Array.isArray(input.retry) ? input.retry : []).map((key) => String(key).trim()));
   const everyone = (record: Account) => Object.values(record.people).filter((person) => person.publishedAt);
-  // The handles already verified as each person's own.
+  // The handles already verified as each person's own: the ones that stand on a page this server read.
+  // A handle held only as a provider's candidate is not among them, so it is no check on what the lookup
+  // suggests, and the lookup suggesting the same one does not confirm it.
   const holdings = (record: Account) => {
     const own = new Map<string, string[]>();
-    for (const entry of xState(record).handles) {
+    for (const entry of verifiedHandles(record)) {
       const key = entry.owner === 'person' ? handleOwner(record, entry).key : undefined;
       if (key) own.set(key, [...(own.get(key) ?? []), entry.handle]);
     }
@@ -562,12 +571,16 @@ export async function discoverGroupProfiles(domain: string, input: DiscoveryQuer
     const handle = own[0] ? { handle: own[0] } : {};
     if (!prior) return { key: person.key, name: person.name, outcome: 'not_looked_up', email: 'not_asked', detail: own.length ? 'They have a verified X handle. The separate lookup has not been made for them yet.' : 'No profile lookup has been made for them.', ...handle, next: 'lookup' };
     const step = discoveryStep(prior, record.run.id);
+    // An outcome saved when a provider's profile still counted as a verified handle says they had one.
+    // They do not: what they hold is a candidate. The outcome is read as that, and nothing is bought again
+    // for it, since the lookup was made. The public check is what can confirm the candidate.
+    const lapsed = !own.length && (prior.outcome === 'confirmed_existing' || prior.outcome === 'kept_existing');
     return {
       key: person.key,
       name: person.name,
-      outcome: prior.outcome,
+      outcome: lapsed ? 'candidate_unconfirmed' : prior.outcome,
       email: prior.email,
-      detail: prior.detail + (step === 'tried_out' ? ' It has been tried as often as it will be in this run.' : ''),
+      detail: (lapsed ? HELD_ON_A_PROFILE : prior.detail) + (step === 'tried_out' ? ' It has been tried as often as it will be in this run.' : ''),
       ...handle,
       next: step === 'settled' || step === 'tried_out' ? 'none' : step,
     };

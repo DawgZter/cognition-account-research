@@ -11,9 +11,16 @@
 // Nothing here is written for the occasion. A finding's title and summary, a person's name and title, the
 // recommendation and its reason are the record's own words, as the account page shows them. A part the
 // record does not hold is left out. Contact details are never drawn: they stay on the account page.
+//
+// The record is read as a rep may read it, by the rule the account page reads it by (standingSignals and
+// standingOutreach in lib/signals.ts). A finding that cites a post on X as somebody's own words, on a
+// handle only a provider's profile ties to them, is withheld: the card does not show it, lead with it or
+// count it. A recommendation that rests on such a finding is withheld whole, so the card shows none of it,
+// and not who it named either, as the page shows none. What stands on confirmed evidence is shown as ever,
+// and what was withheld is shown again, as it was saved, once the handle is confirmed.
 import { createHash } from 'node:crypto';
 import { contactOrder } from './roles.ts';
-import { leadFinding, standingOutreach } from './signals.ts';
+import { leadFinding, standingOutreach, standingSignals } from './signals.ts';
 import type { Account, Finding, Person, Run, SignalSource } from './store.ts';
 
 // The permanent page for an account. Every message for the account links to it.
@@ -91,14 +98,25 @@ const isOpen = (run: Run) => run.status === 'running' || run.status === 'queued'
 export const STALLED_MS = 20 * 60_000;
 export const stalled = (run: Run, nowMs = Date.now()) => isOpen(run) && nowMs - Date.parse(run.updatedAt) >= STALLED_MS;
 const published = (account: Account) => Object.values(account.people).filter((person) => person.publishedAt);
-// The person the record says to start with: the account agent's recommended outreach, or the first
-// contact a buying-group pass recorded. Only someone still published counts.
-function firstContact(account: Account, nowMs: number) {
+// The account agent's recommended outreach as a rep may see it, or none. One that rests on a withheld
+// finding comes back from standingOutreach with no message, only who it named and that it is withheld.
+// That is for the research to know. A rep is shown none of it: its sentences were written from a post
+// only a provider's profile attributes, and naming the person here would be the same recommendation
+// without its words. A saved reason to write now is handed on only while its source still carries it.
+function shownOutreach(account: Account, nowMs = Date.now()): { person: string; message: string; whyNow?: string } | undefined {
   const outreach = standingOutreach(account, nowMs);
+  if (!outreach || !('message' in outreach) || typeof outreach.message !== 'string') return undefined;
+  const whyNow = (outreach as Record<string, unknown>).whyNow;
+  return { person: outreach.person, message: outreach.message, ...(typeof whyNow === 'string' ? { whyNow } : {}) };
+}
+// The person the record says to start with: the account agent's recommended outreach, or the first
+// contact a buying-group pass recorded. Only someone still published counts. The buying-group pass names
+// its first contact from the people and their roles and cites no finding, so it stands when the
+// recommended outreach is withheld, as it does on the account page.
+function firstContact(account: Account, nowMs: number) {
+  const outreach = shownOutreach(account, nowMs);
   const fromOutreach = outreach && account.people[outreach.person]?.publishedAt ? account.people[outreach.person] : undefined;
-  // A saved reason to write now is handed on only while its source still carries it (standingOutreach).
-  const whyNow = (outreach as Record<string, unknown> | undefined)?.whyNow;
-  if (outreach && fromOutreach) return { person: fromOutreach, why: outreach.message, whyNow: typeof whyNow === 'string' ? whyNow : undefined };
+  if (outreach && fromOutreach) return { person: fromOutreach, why: outreach.message, whyNow: outreach.whyNow };
   const recommended = account.recommendation;
   const fromPass = recommended && account.people[recommended.person]?.publishedAt ? account.people[recommended.person] : undefined;
   return recommended && fromPass ? { person: fromPass, why: recommended.rationale, whyNow: undefined } : undefined;
@@ -123,9 +141,13 @@ export function progress(account: Account): Part[] {
   const identity = account.identity;
   const resolved = identity.status === 'resolved';
   const people = published(account).length;
-  const signals = account.signals?.runId === run.id ? account.signals : undefined;
+  // The findings a rep may read: a withheld one is not counted, since the card and the page show one fewer.
+  const standing = standingSignals(account);
+  const signals = standing?.runId === run.id ? standing : undefined;
   const findings = signals?.findings.length ?? 0;
-  const lead = account.outreach?.runId === run.id ? account.people[account.outreach.person] : inRun(account.recommendation?.at) ? account.people[account.recommendation!.person] : undefined;
+  // A recommendation that is withheld names nobody here either.
+  const outreach = shownOutreach(account) ? account.outreach : undefined;
+  const lead = outreach?.runId === run.id ? account.people[outreach.person] : inRun(account.recommendation?.at) ? account.people[account.recommendation!.person] : undefined;
   const parts: Part[] = [
     {
       id: 'company',
@@ -226,7 +248,9 @@ export function report(account: Account, options: ReportOptions = {}): SlackMess
   const name = resolved && identity.name ? identity.name : domain;
   // The finding that leads today, by the rule the account page reads it by (leadFinding). One that has
   // run out of days or is resolved stays on the page as a record and is not shown here as the signal.
-  const finding = leadFinding(account.signals, nowMs);
+  // It is chosen among the findings a rep may read, so a withheld one never leads: when the research
+  // named one that is now withheld, the best of what stands on confirmed evidence leads in its place.
+  const finding = leadFinding(standingSignals(account), nowMs);
   const first = firstContact(account, nowMs);
   const body = [...findingBlocks(finding), ...(first ? contactBlocks(first) : groupBlocks(account))];
   // A request that was admitted and then failed is refused with the failed run's own error. The outcome

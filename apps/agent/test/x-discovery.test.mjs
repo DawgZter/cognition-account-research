@@ -19,7 +19,7 @@ Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 
 const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const { ProviderError } = await import('../lib/deepline.ts');
-const { attachProfileHandle, xState } = await import('../lib/x-signals.ts');
+const { attachProfileHandle, keepHandles, xState } = await import('../lib/x-signals.ts');
 const { xTools } = await import('../lib/x-tools.ts');
 const { aboutSomeoneElse, discoverGroupProfiles, discoveryLabel, EMAIL_STAGES, personalEmailsFor, personalEmailsIn, PROFILE_MCP, profileLookupStatus, readLookup } = await import('../lib/x-discovery.ts');
 
@@ -272,7 +272,11 @@ test('the lookup is one fixed address and one tool, and a server set up any othe
     account.people['katherine-johnson'] = { ...structuredClone(account.people['grace-hopper']), key: 'katherine-johnson', name: 'Katherine Johnson', firstName: 'Katherine', lastName: 'Johnson', title: 'Staff Software Engineer', linkedinUrl: linkedin('katherine-johnson') };
   });
   for (const key of EVERYBODY) await publish(domain, key);
-  for (const [person, handle] of [['ada-lovelace', 'ada_builds'], ['grace-hopper', 'gracehopper']]) assert.equal((await attachProfileHandle(domain, { person, handle, provider: 'Crustdata, through Deepline' })).attached, true);
+  // Each stands on an independent public page, saved as the check that confirms a profile saves one. A
+  // handle a provider's profile states would be a candidate, and no check on what the lookup suggests
+  // (the test near the end of this file holds that).
+  for (const [person, name, handle] of [['ada-lovelace', 'Ada Lovelace', 'ada_builds'], ['grace-hopper', 'Grace Hopper', 'gracehopper']])
+    await updateAccount(domain, (account) => void keepHandles(account, [{ handle, owner: 'person', person: name, evidence: { kind: 'anchor', url: 'https://github.com/' + person, anchor: 'GitHub profile', shown: `${name} gives x.com/${handle} as their X account.`, person } }]));
 
   // No lookup address, or one that is not the trusted address: nobody is looked up, nothing is bought,
   // and everybody is listed as still to be looked up, the two with a handle among them.
@@ -333,7 +337,7 @@ test('all five published people are looked up once, the two with a handle includ
     'A profile lookup found no professional X profile for them. Their record states no X account. The search for an address to look up by did not finish, so this is tried again.',
   ]);
   const account = await readAccount(domain);
-  assert.deepEqual(xState(account).handles.map((entry) => [entry.handle, entry.evidence.kind]), [['ada_builds', 'profile'], ['gracehopper', 'profile']]);
+  assert.deepEqual(xState(account).handles.map((entry) => [entry.handle, entry.evidence.kind]), [['ada_builds', 'anchor'], ['gracehopper', 'anchor']]);
   assert.deepEqual(xState(account).discovery.map((entry) => [entry.key, entry.outcome, entry.email, entry.tried, entry.settled, entry.attempts, entry.handle]), [
     ['ada-lovelace', 'confirmed_existing', 'candidate', ['contactout: candidate'], true, 1, 'ada_builds'],
     ['grace-hopper', 'kept_existing', 'candidate', ['contactout: none', 'wiza: candidate'], true, 1, undefined],
@@ -552,4 +556,44 @@ test('the specialist has one tool for this, which takes no name, address or hand
   // The specialist is told to call it once the group is published, and once more at the end for whoever is new.
   assert.match(guide, /as soon as `review_account` lists published people/);
   assert.match(guide, /Call it once more at the end of the pass, before `finish_signals`/);
+});
+
+test('a handle only a provider’s profile states is no check on the lookup: the same suggestion confirms nothing, and a saved outcome that said otherwise is read as unconfirmed', async () => {
+  const site = 'candidate.example.com';
+  assert.equal(await admit(site), 'first');
+  await research.findPeople(site, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
+  for (const key of ['ada-lovelace', 'grace-hopper']) await publish(site, key);
+  // A provider's profile states a handle for each of them. Ada's is the very one the lookup will suggest,
+  // and Grace's is not. Neither is a verified handle: the account holds them as candidates.
+  for (const [person, handle] of [['ada-lovelace', 'ada_builds'], ['grace-hopper', 'gracehopper']]) assert.equal((await attachProfileHandle(site, { person, handle, provider: 'Crustdata, through Deepline' })).attached, true);
+  const seen = [];
+  const judge = async (candidate) => {
+    seen.push(candidate.person.key + ' ' + candidate.handle);
+    return { verified: false, reason: 'No public page ties this profile to them.' };
+  };
+
+  // Two indexes that agree are still one suggestion. Ada is treated as having no handle, so what the
+  // lookup suggests goes to the check like anybody's, and with nothing independent it is used for nothing.
+  // Grace's two indexes disagree, which settles nothing either.
+  const first = await discoverGroupProfiles(site, {}, { ...deps, corroborate: judge });
+  assert.deepEqual([first.status, first.asked, [...seen].sort()], ['done', ['ada-lovelace', 'grace-hopper'], ['ada-lovelace Ada_Builds', 'grace-hopper grace_other']]);
+  assert.deepEqual(first.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [['ada-lovelace', 'candidate_unconfirmed', 'none', undefined], ['grace-hopper', 'candidate_unconfirmed', 'none', undefined]]);
+  assert.equal(first.people[0].detail, 'A profile lookup suggested an X profile, and nothing independent and public ties it to them, so it is not used.');
+  // What each holds is still a candidate, with the provider it came from. Nothing became a handle, and
+  // no candidate is in the answer.
+  assert.deepEqual(xState(await readAccount(site)).handles.map((entry) => [entry.handle, entry.evidence.kind, entry.evidence.provider]), [['ada_builds', 'profile', 'Crustdata, through Deepline'], ['gracehopper', 'profile', 'Crustdata, through Deepline']]);
+  for (const hidden of ['ada_builds', 'Ada_Builds', 'gracehopper', 'grace_other']) assert.ok(!JSON.stringify(first).includes(hidden), hidden);
+
+  // An outcome as it was saved while a provider's profile still counted as a verified handle: it says
+  // they had one. Read today, they hold a candidate and no more. Nothing is bought or asked again for
+  // it: the lookup was made, and the public check of candidates is what can still confirm one.
+  await updateAccount(site, (account) => {
+    account.x.discovery = account.x.discovery.map((entry) => (entry.key === 'ada-lovelace' ? { ...entry, outcome: 'confirmed_existing', handle: 'ada_builds', detail: 'They already had a verified X handle, and a separate profile lookup suggested the same one.' } : { ...entry, outcome: 'kept_existing', detail: 'They already had a verified X handle, which stands.' }));
+  });
+  const [paid, calls] = [bought.length, lookups.length];
+  const again = await discoverGroupProfiles(site, {}, { ...deps, corroborate: judge });
+  assert.deepEqual([again.status, bought.length, lookups.length, seen.length], ['nothing_to_do', paid, calls, 2]);
+  assert.deepEqual(again.people.map((person) => [person.key, person.outcome, person.next, person.handle]), [['ada-lovelace', 'candidate_unconfirmed', 'none', undefined], ['grace-hopper', 'candidate_unconfirmed', 'none', undefined]]);
+  for (const person of again.people) assert.equal(person.detail, 'The X handle held for them rests on a provider’s profile alone, and nothing independent and public ties it to them, so it is not used. A lookup that suggests the same handle is a second index and not a confirmation.');
+  assert.ok(!JSON.stringify(again).includes('verified X handle'));
 });

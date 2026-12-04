@@ -16,7 +16,7 @@ Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 
 
 const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
-const { attachProfileHandle, findXHandles, xState } = await import('../lib/x-signals.ts');
+const { attachProfileHandle, findXHandles, keepHandles, xState } = await import('../lib/x-signals.ts');
 const { discoverGroupProfiles, PROFILE_MCP } = await import('../lib/x-discovery.ts');
 const { corroborateXCandidate, corroborationStanding, identityLimits } = await import('../lib/x-identity.ts');
 
@@ -94,7 +94,15 @@ test('a suggested handle is confirmed only by what the person’s employer-ancho
   assert.match(waiting.note, /^No GitHub organisation is confirmed as the company’s, so there is no member list to look in\. Until one is, only a page on the company’s own site can confirm/);
   assert.match(waiting.note, /Confirm the organisation first: read_github does when its profile lists the account’s domain/);
 
+  // A page of the company’s site that links an account does not by that make it the company’s: a page
+  // links a contributor’s profile and a dependency the same way. A record saved on a link alone is read as
+  // unconfirmed unless the account carries the company’s name, and nothing is asked of it. GitHub’s own
+  // profile of the organisation, listing the company’s domain, confirms it (lib/github-orgs.ts).
   await setOrgs(domain, [{ name: 'example-eng', confirmed: 'site' }]);
+  assert.deepEqual([(await corroborationStanding(domain)).githubOrganisations, await check('ada-lovelace', 'ada_codes'), calls], [[], { verified: false, transient: true, reason: 'No GitHub organisation is confirmed as the company’s, so there is no member list to look in.' }, []]);
+  await setOrgs(domain, [{ name: 'example-eng', confirmed: 'site' }, { name: 'example-systems', confirmed: 'site' }]);
+  assert.deepEqual((await corroborationStanding(domain)).githubOrganisations, ['example-systems']);
+  await setOrgs(domain, [{ name: 'example-eng', confirmed: 'profile' }]);
   assert.deepEqual((await corroborationStanding(domain)).githubOrganisations, ['example-eng']);
   // Two candidates checked at once wait for one member list. Only a member whose login looks made from
   // the person’s name is opened, a bot never is, and nobody outside the list is asked about at all.
@@ -151,12 +159,21 @@ test('what the account already holds and what the company’s own pages show com
   const team = `https://${domain}/team`;
   web.set(team, '# Team\n\n### Barbara Liskov\n\nStaff Software Engineer\n\n[X](https://x.com/qq__zz)\n\n### Edsger Dijkstra\n\n[X](https://x.com/edsgerwd)\n\n## Offices\n\nLondon\n');
 
-  // A handle already verified for this person is theirs, on the evidence the account holds. Verified
-  // for somebody else, it is refused. Neither asks anything.
+  // A handle a provider’s profile states for this person is a candidate, and it settles nothing. That a
+  // lookup suggests the same one is two indexes agreeing, which is not a page: the check goes on to what
+  // this server can read for itself, as for any candidate, and here that confirms nothing. A provider’s
+  // profile that gives the handle to somebody else leaves it nobody’s.
   assert.equal((await attachProfileHandle(domain, { person: 'grace-hopper', handle: 'shared_one', provider: 'Crustdata, through Deepline', profileUrl: 'https://www.linkedin.com/in/grace-hopper' })).attached, true);
-  assert.deepEqual(await check('grace-hopper', 'Shared_One'), { verified: true, anchor: { kind: 'provider profile', url: 'https://www.linkedin.com/in/grace-hopper', shown: 'Crustdata, through Deepline states this handle on its profile of Grace Hopper.' } });
-  assert.deepEqual(await check('ada-lovelace', 'shared_one'), { verified: false, reason: 'The handle is already verified on this account as somebody else’s.' });
-  assert.deepEqual([calls, reads], [[], []]);
+  assert.deepEqual(await check('grace-hopper', 'Shared_One'), { verified: false, reason: 'No public member of github.com/example-eng shows that name on their GitHub profile.' });
+  assert.deepEqual(await check('ada-lovelace', 'shared_one'), { verified: false, reason: 'A provider’s profile gives this handle to somebody else on this account, and nothing independent says whose it is.' });
+  assert.deepEqual([calls, reads], [['/orgs/example-eng/public_members'], []]);
+  // A handle already verified for this person, on a page this server read, is theirs on that evidence.
+  // Verified for somebody else, it is refused. Neither asks anything.
+  const held = { kind: 'GitHub profile', url: 'https://github.com/edsger', shown: 'Edsger Dijkstra gives x.com/held_one as their X account.' };
+  await updateAccount(domain, (a) => void keepHandles(a, [{ handle: 'held_one', owner: 'person', person: 'Edsger Dijkstra', evidence: { kind: 'anchor', url: held.url, anchor: held.kind, shown: held.shown, person: 'edsger-dijkstra' } }]));
+  assert.deepEqual(await check('edsger-dijkstra', 'Held_One'), { verified: true, anchor: held });
+  assert.deepEqual(await check('ada-lovelace', 'held_one'), { verified: false, reason: 'The handle is already verified on this account as somebody else’s.' });
+  assert.deepEqual([calls, reads], [['/orgs/example-eng/public_members'], []]);
 
   // The lookup pointed to two pages. The one on the company’s own site is read by this server and held
   // to the rules a team page is held to: the link sits under her name, so the handle is hers. The page
@@ -164,7 +181,7 @@ test('what the account already holds and what the company’s own pages show com
   assert.deepEqual(await check('barbara-liskov', 'qq__zz', ['https://elsewhere.example.org/barbara', team]), { verified: true, anchor: { kind: 'company page', url: team, shown: 'Barbara Liskov … X → x.com/qq__zz' } });
   // The same page puts another handle under Edsger’s name, so it is not Ada’s. The page is not read twice.
   assert.deepEqual(await check('ada-lovelace', 'edsgerwd', [team]), { verified: false, reason: 'A page on the company’s own site puts this handle under another name.' });
-  assert.deepEqual([calls, reads], [[], [team]]);
+  assert.deepEqual([calls, reads], [['/orgs/example-eng/public_members'], [team]]);
 
   // The profile by Ada’s name links another LinkedIn profile than the one the account holds, so it is a
   // namesake’s, whatever X account it states.
@@ -197,7 +214,7 @@ test('a check that could not be made says nothing about the handle, and is made 
   const check = () => corroborateXCandidate(candidate(domain, 'ada-lovelace', 'ada_codes'), deps);
   calls.length = 0;
   await start(domain, ['ada-lovelace']);
-  await setOrgs(domain, [{ name: 'example-eng', confirmed: 'site' }]);
+  await setOrgs(domain, [{ name: 'example-eng', confirmed: 'profile' }]);
   github.members = { 'example-eng': ['ada-l'] };
   github.users = { 'ada-l': { name: 'Ada Lovelace', twitter_username: 'ada_codes', blog: '' } };
   github.status = 500;
@@ -261,14 +278,16 @@ test('wired into the lookup, every published person is covered, and a suggested 
   };
 
   // What comes before the lookup, through find_x_handles: the company’s team page ties Ada’s handle to
-  // her, the provider’s profile of Grace states hers, and its profiles of the other three state none.
+  // her, the provider’s profile of Grace states one, and its profiles of the other three state none.
+  // Only the page verifies. What the provider’s profile states is Grace’s candidate, and is not shown.
   const team = `https://${domain}/team`;
   web.set(team, '# Team\n\n### Ada Lovelace\n\nChief Technology Officer\n\n[X](https://x.com/ada_builds)\n\n## Offices\n\nLondon\n');
   const profile = (name, key, slug) => ({ basic_profile: { name }, social_handles: { professional_network_identifier: { profile_url: 'https://www.linkedin.com/in/' + key }, twitter_identifier: { slug } } });
   const profiles = async () => ({ profiles: [profile('Grace Hopper', 'grace-hopper', 'gracehopper'), profile('Barbara Liskov', 'barbara-liskov', ''), profile('Edsger Dijkstra', 'edsger-dijkstra', ''), profile('Alan Turing', 'alan-turing', '')] });
   const known = await findXHandles(domain, team, { read, http, profiles });
-  assert.deepEqual(known.verified.map((entry) => [entry.handle, entry.key]), [['ada_builds', 'ada-lovelace'], ['gracehopper', 'grace-hopper']]);
-  assert.deepEqual(known.profiles.looked.map((entry) => [entry.key, entry.handle]), [['grace-hopper', 'gracehopper'], ['barbara-liskov', undefined], ['edsger-dijkstra', undefined], ['alan-turing', undefined]]);
+  assert.deepEqual([known.verified.map((entry) => [entry.handle, entry.key]), known.candidates.map((entry) => entry.key)], [[['ada_builds', 'ada-lovelace']], ['grace-hopper']]);
+  assert.deepEqual(known.profiles.looked.map((entry) => [entry.key, entry.candidate]), [['grace-hopper', true], ['barbara-liskov', undefined], ['edsger-dijkstra', undefined], ['alan-turing', undefined]]);
+  assert.equal(JSON.stringify(known).includes('gracehopper'), false);
 
   // What the tool does: the check is handed in, and what it has to rest on is added to the answer.
   const source = readFileSync(fileURLToPath(new URL('../agent/subagents/signals/tools/discover_x_profiles.ts', import.meta.url)), 'utf8');
@@ -277,15 +296,15 @@ test('wired into the lookup, every published person is covered, and a suggested 
   const standing = (result) => result.people.map((person) => [person.key, person.outcome, person.handle]);
   const times = (name) => asked.filter((entry) => entry === name).length;
 
-  // Everybody is looked up once. The two who already had a handle keep it: for Ada the lookup suggests
-  // the same one, and for Grace another, which is dropped. Alan has no record. For Barbara and Edsger
-  // the lookup suggests a profile, and with no organisation confirmed yet the check cannot be made, so
-  // neither profile is anybody’s handle, GitHub is not asked, and the answer says what would make the
-  // check possible.
+  // Everybody is looked up once. Ada already had a verified handle and keeps it: the lookup suggests the
+  // same one. Grace holds only a provider’s candidate, which is no handle and no check on the lookup, so
+  // she is treated like Barbara and Edsger: the lookup suggests a profile, and with no organisation
+  // confirmed yet the check cannot be made, so no profile is anybody’s handle, GitHub is not asked, and
+  // the answer says what would make the check possible. Alan has no record.
   const early = await tool();
   assert.deepEqual(standing(early), [
     ['ada-lovelace', 'confirmed_existing', 'ada_builds'],
-    ['grace-hopper', 'kept_existing', 'gracehopper'],
+    ['grace-hopper', 'awaiting_corroboration', undefined],
     ['barbara-liskov', 'awaiting_corroboration', undefined],
     ['edsger-dijkstra', 'awaiting_corroboration', undefined],
     ['alan-turing', 'no_match', undefined],
@@ -303,7 +322,7 @@ test('wired into the lookup, every published person is covered, and a suggested 
   // read, so it is used for nothing, whatever the lookup said.
   assert.deepEqual(standing(result), [
     ['ada-lovelace', 'confirmed_existing', 'ada_builds'],
-    ['grace-hopper', 'kept_existing', 'gracehopper'],
+    ['grace-hopper', 'awaiting_corroboration', undefined],
     ['barbara-liskov', 'verified', 'b_liskov'],
     ['edsger-dijkstra', 'candidate_unconfirmed', undefined],
     ['alan-turing', 'no_match', undefined],
@@ -317,11 +336,11 @@ test('wired into the lookup, every published person is covered, and a suggested 
     shown: 'Barbara Liskov (github.com/bliskov, a public member of github.com/example-eng) gives x.com/b_liskov as their X account, and links the LinkedIn profile the account holds.',
     person: 'barbara-liskov',
   });
-  // Only the two people the check was asked about were looked for on GitHub: the profiles of the two
-  // who already had a handle were never opened, and no page was read beyond the team page.
+  // Only the two people the check was asked about were looked for on GitHub: Ada’s profile was never
+  // opened, nor Grace’s, who was not named, and no page was read beyond the team page.
   assert.deepEqual([[...calls].sort(), reads], [['/orgs/example-eng/public_members', '/users/bliskov', '/users/edsger'], [team]]);
 
-  // Nobody is left to ask, so a further call asks the lookup nothing.
+  // Nobody is left that a call takes by itself, so a further call asks the lookup nothing.
   const again = await tool();
   assert.deepEqual([again.status, ['Ada Lovelace', 'Grace Hopper', 'Barbara Liskov', 'Edsger Dijkstra', 'Alan Turing'].map(times)], ['nothing_to_do', [1, 1, 2, 2, 1]]);
   // What the lookup suggested and was not confirmed, and what it said in its own words, is nowhere on
@@ -330,10 +349,16 @@ test('wired into the lookup, every published person is covered, and a suggested 
   for (const never of ['grace_other', 'edsger_d', 'Treat it as a candidate', 'stated on the indexed record', 'mail.example', TOKEN]) assert.equal(shown.includes(never), false, never + ' was kept');
 });
 
-test('the check reads four fields of a profile from one fixed host, asks no provider and no search, and writes only what it spent', () => {
+test('the check reads four fields of a GitHub profile and an X account’s own word from two fixed hosts, asks no provider and no search, and writes only what it spent', () => {
   const library = readFileSync(fileURLToPath(new URL('../lib/x-identity.ts', import.meta.url)), 'utf8');
   assert.deepEqual([...new Set([...library.matchAll(/\buser\.(\w+)/g)].map((match) => match[1]))].sort(), ['blog', 'login', 'name', 'twitter_username', 'type']);
-  assert.deepEqual([...new Set(library.match(/https:\/\/[a-z.]+/g))].sort(), ['https://api.github.com', 'https://github.com']);
+  // GitHub’s API, and X’s own embed service for the one account whose bio is compared. Nothing else.
+  assert.deepEqual([...new Set(library.match(/https:\/\/[a-z.]+/g))].sort(), ['https://api.github.com', 'https://github.com', 'https://syndication.twitter.com']);
+  // Of an X account only its own entry is read: the handle it is under, its bio, and the addresses its
+  // profile links.
+  const embed = library.slice(library.indexOf('export function embeddedProfile'), library.indexOf('const viaXEmbed'));
+  assert.deepEqual([...new Set([...embed.matchAll(/\bentry\.(\w+)/g)].map((match) => match[1]))].sort(), ['description', 'entities', 'screen_name']);
+  assert.doesNotMatch(embed, /location|email|followers|profile_image/);
   // The organisation’s own member list and a member’s profile are the only things asked of GitHub.
   assert.deepEqual([...library.matchAll(/github\(account, ([^,]+),/g)].map((match) => match[1]), ['`/orgs/${org}/public_members?per_page=${identityLimits.members}`', "'/users/' + candidate.login"]);
   assert.doesNotMatch(library, /runPlay|deepline|\/search\/|email_to_profile|PROFILE_LOOKUP|mcp|keepHandles|attachProfileHandle|startStep/i);

@@ -642,6 +642,103 @@ test('a run that stops reporting is shown as stopped, and the card’s button re
   assert.deepEqual(await syncAccount(slack.call, key, again.follow), { done: true, updated: true });
 });
 
+// The account page withholds a finding that cites a post on X as somebody's own words on a handle only a
+// provider's profile ties to them, and a recommendation that rests on one (lib/x-authorship.ts). The card
+// reads the same record by the same rule, so a rep is shown nothing in Slack that the page keeps back.
+test('what only a provider’s profile attributes is kept off the card, and what stands on confirmed evidence is shown', async () => {
+  const slack = slackRecorder();
+  const domain = 'vendor.example';
+  const url = accountUrl(domain);
+  await admit(domain);
+  await resolve(domain);
+  await publish(domain, person('Ada', 'Lovelace', 'Chief Technology Officer', 'Possible sponsor'), person('Grace', 'Hopper', 'VP of Engineering', 'Possible evaluator'));
+  // One finding rests on the company's own repository. The other, which the research named as the
+  // strongest, cites a post on X as Ada's own statement, and the recommendation was written from it.
+  await find(domain);
+  const POST = 'https://x.com/ada_builds/status/1999000000000000001';
+  const SAID = 'We are trialling a coding agent on billing this month.';
+  await find(domain, {
+    id: 'agent-pilot',
+    title: 'Piloting a coding agent on the billing service',
+    summary: 'Ada says the platform team is trialling a coding agent on billing.',
+    sources: [{ url: POST, canonical: 'x.com/ada_builds/status/1999000000000000001', publisher: 'X', date: day(-2), passage: SAID, author: { name: 'Ada Lovelace', key: 'ada-lovelace' }, relation: 'employee_statement', supports: 'Ada says her team is trialling a coding agent.', readAt: store.now() }],
+  });
+  const MESSAGE = 'Ada wrote that her team is trialling a coding agent on billing. Ask how the trial is going.';
+  // The handle is held on a provider's profile of Ada and on nothing this server read for itself.
+  const handle = (evidence) => ({ handle: 'ada_builds', owner: 'person', person: 'Ada Lovelace', evidence, verifiedAt: store.now(), runId: 'an-earlier-run' });
+  await store.updateAccount(domain, (saved) => {
+    saved.x = { handles: [handle({ kind: 'profile', provider: 'A provider', person: 'ada-lovelace' })], searches: [] };
+    saved.stopReason = 'The buying group is covered.';
+    // The buying-group pass named its own first contact, from the people and their roles.
+    saved.recommendation = { person: 'grace-hopper', rationale: 'Grace runs engineering day to day.', basis: 'agent', at: store.now() };
+    Object.assign(saved.signals, { status: 'available', top: 'agent-pilot' });
+    saved.outreach = {
+      person: 'ada-lovelace',
+      message: MESSAGE,
+      whyNow: 'The trial runs this month.',
+      whyNowBasis: { finding: 'agent-pilot', url: POST, passage: SAID, date: day(-2), until: new Date(NOW + 21 * DAY).toISOString() },
+      findings: ['agent-pilot'],
+      at: store.now(),
+      runId: saved.run.id,
+    };
+  });
+  // Nothing of the post, of the finding written from it, or of the recommendation that rests on it. Ada
+  // is on the card only as that recommendation, so her name is not there either.
+  const WITHHELD = /Piloting|coding agent|billing|trial|x\.com|ada_builds|Ada Lovelace|Why now/i;
+  const SDK = '*SDK migration &lt;!channel&gt; &amp; more*\nEighteen services are still on SDK v2.  ' + CITED;
+  const GRACE = '*Start with Grace Hopper*  ·  VP of Engineering\nGrace runs engineering day to day.';
+
+  // While the run is open: the count is of the findings a rep may read, the finding on confirmed evidence
+  // leads in place of the one the research named, and the first contact is the buying-group pass's.
+  let account = await store.readAccount(domain);
+  assert.deepEqual(progress(account).map((part) => [part.title, part.status]), [
+    ['Company · Example Systems', 'complete'],
+    ['Buying group · 2 people', 'complete'],
+    ['Public signals · 1 finding', 'complete'],
+    ['First contact · Grace Hopper', 'complete'],
+  ]);
+  let message = kept(report(account, { nowMs: NOW }));
+  assert.deepEqual(types(message), ['header', 'plan', 'section', 'section', 'actions']);
+  assert.deepEqual([message.blocks[2].text.text, message.blocks[3].text.text], [SDK, GRACE]);
+  assert.doesNotMatch(words(message) + message.text, WITHHELD);
+  assert.equal(message.text, 'Example Systems · Researching\nSDK migration <!channel> & more\nStart with Grace Hopper, VP of Engineering\n' + url);
+  // With no first contact from the buying-group pass, nobody is recommended: the withheld recommendation
+  // does not stand in, and the group is the one line it always is.
+  const unled = { ...account, recommendation: undefined };
+  assert.deepEqual(progress(unled).at(-1), { id: 'contact', title: 'First contact', status: 'pending' });
+  const listed = kept(report(unled, { nowMs: NOW }));
+  assert.deepEqual([listed.blocks[2].text.text, listed.blocks[3].text.text], [SDK, '*Buying group · 2 people*\nGrace Hopper, VP of Engineering  ·  Ada Lovelace, Chief Technology Officer']);
+  assert.doesNotMatch(words(listed) + listed.text, /Start with|Piloting|coding agent|billing|trial|x\.com|ada_builds|Why now/i);
+
+  // Settled, and posted through the same call that opens any account in a thread: the same card, with
+  // the way to the page and the refresh where they always are.
+  await research.settleRun(domain, 'completed');
+  await card(slack, domain);
+  const posted = slack.last();
+  assert.deepEqual([posted.operation, types(posted), ids(posted), buttons(posted)[0].url], ['chat.postMessage', ['header', 'section', 'section', 'actions'], [ACTION.open, ACTION.research], url]);
+  assert.deepEqual([posted.blocks[1].text.text, posted.blocks[2].text.text], [SDK, GRACE]);
+  assert.doesNotMatch(words(posted) + posted.text, WITHHELD);
+  assert.equal(posted.text, 'Example Systems · Researched\nSDK migration <!channel> & more\nStart with Grace Hopper, VP of Engineering\n' + url);
+
+  // The handle is confirmed on a page of the company's own site. Nothing is saved again for it: the
+  // finding the research named leads, and the recommendation is shown with its reason, as they were saved.
+  account = await store.readAccount(domain);
+  const held = JSON.stringify([account.signals, account.outreach]);
+  await store.updateAccount(domain, (record) => {
+    record.x.handles = [handle({ kind: 'page', url: 'https://vendor.example/team', tie: 'card', shown: 'Ada Lovelace' })];
+  });
+  account = await store.readAccount(domain);
+  assert.equal(JSON.stringify([account.signals, account.outreach]), held);
+  const confirmed = kept(report(account, { nowMs: NOW }));
+  assert.deepEqual(types(confirmed), ['header', 'section', 'section', 'actions']);
+  assert.equal(confirmed.blocks[1].text.text, `*Piloting a coding agent on the billing service*\nAda says the platform team is trialling a coding agent on billing.  <${POST}|X · ${shownDate(day(-2))}>`);
+  assert.equal(confirmed.blocks[2].text.text, '*Start with Ada Lovelace*  ·  Chief Technology Officer\n' + MESSAGE + '\n*Why now*  The trial runs this month.');
+  assert.equal(confirmed.text, 'Example Systems · Researched\nPiloting a coding agent on the billing service\nStart with Ada Lovelace, Chief Technology Officer\n' + url);
+  assert.deepEqual(ids(confirmed), [ACTION.open, ACTION.research]);
+  // The card differs from the one posted, so a card that is being followed is sent again.
+  assert.notEqual(fingerprint(confirmed), fingerprint(posted));
+});
+
 test('outside a request the card is written with the bot token, and nothing is sent without one', async () => {
   const sent = [];
   const http = (status, body) => async (url, init) => {

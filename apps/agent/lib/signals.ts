@@ -19,8 +19,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
 // When a finding stops standing and which one leads: the rule the page reads a saved finding by too.
 import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, reasonStands, span, stands, statesDate as wordsState } from './finding-end.ts';
+// Which GitHub accounts stand as the company's own. A link from the company's site is not enough alone.
+import { carriesCompanyName, companyOf, linkedAccounts, orgStanding, ownedOrgs } from './github-orgs.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type WhyNowBasis } from './store.ts';
-// The shape of a verified X handle on the record. Only the type is taken, so nothing of that module runs here.
+// Which held X handle stands as verified, and which saved record is withheld for resting on one that does
+// not: the rule the page reads the same record by too.
+import { independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
+// The shape of an X handle on the record. Only the type is taken, so nothing of that module runs here.
 import type { XHandleRecord } from './x-signals.ts';
 
 // ---------------------------------------------------------------- Words
@@ -111,7 +116,11 @@ export type PageReader = (url: string) => Promise<{ content: string; url?: strin
 // the same thing a receipt is, before it is saved: the item's own words, with the provider's author and
 // date. A receipt saved on the record is looked for first, since it is there on every server.
 export type HeldPage = { text: string; date?: string; author?: string; provider: string };
-export type SignalDeps = { read: PageReader; http?: typeof fetch; signal?: AbortSignal; held?: (domain: string, runId: string, url: URL) => HeldPage | undefined };
+// A page's own HTML, as it was served. The markdown a page is otherwise read as leaves out its head, which
+// is where a site states its own name and its own accounts (lib/x-site-meta.ts reads only that). It is the
+// same checked fetch as `read`, asked for the other format, and a caller that is handed none reads nothing.
+export type HtmlReader = (url: string) => Promise<{ content: string; url?: string; truncated?: boolean; contentType?: string }>;
+export type SignalDeps = { read: PageReader; readHtml?: HtmlReader; http?: typeof fetch; signal?: AbortSignal; held?: (domain: string, runId: string, url: URL) => HeldPage | undefined };
 // `author` is the name a page gives its writer. For a post on X that is the name the account shows, which
 // its owner chose, and `handle` is the account itself, as X states it. No other page has a handle.
 type Page = { text: string; truncated: boolean; date?: string; author?: string; handle?: string; title?: string };
@@ -326,16 +335,22 @@ const peopleFor = (account: Account, list: PersonInput[] = []) => {
 // An author who is not joined to a person is named with the handle. Nothing ties them to the account, and
 // a bare name could be read as a person the account holds who happens to share it.
 //
+// A handle is verified only on evidence this server read for itself (lib/x-authorship.ts). One the
+// account holds because a provider's profile of a person states it is a candidate, and a post on it is
+// an "any other handle" post until the candidate is confirmed: `candidate` says so, and the account's
+// name for that person is not put on it.
+//
 // The same link decides what the post can be evidence of. `link` says which it is, and is absent for an
 // account nothing ties to the company. A post on such an account is a third party's, whatever it says
 // about itself and however it reached here, by a pasted address or a search's receipt: it cannot be
 // cited in the company's or an employee's own voice (OWN_VOICE), so it supports "reported" at most, and
 // by itself it names nobody on the account (namesNobody).
 const withHandle = (name: string | undefined, handle: string) => (name ? `${name.slice(0, 100)} (@${handle})` : '@' + handle);
-function xAuthor(account: Account, handle: string, shownAs?: string): { author: SignalPerson; link?: 'company' | 'person' } {
-  const verified = (account as Account & { x?: { handles?: XHandleRecord[] } }).x?.handles ?? [];
-  const record = verified.find((entry) => entry.handle.toLowerCase() === handle.toLowerCase());
+const heldHandles = (account: Account): XHandleRecord[] => (account as Account & { x?: { handles?: XHandleRecord[] } }).x?.handles ?? [];
+function xAuthor(account: Account, handle: string, shownAs?: string): { author: SignalPerson; link?: 'company' | 'person'; candidate?: true } {
+  const record = heldHandles(account).find((entry) => entry.handle.toLowerCase() === handle.toLowerCase());
   if (!record) return { author: { name: withHandle(shownAs, handle) } };
+  if (!independent(record)) return { author: { name: withHandle(shownAs, handle) }, candidate: true };
   if (record.owner === 'account') return { author: { name: clean(account.identity.name) || shownAs || '@' + handle }, link: 'company' };
   // The person the evidence names by key, and otherwise the one person on the account by that name.
   const evidence = record.evidence;
@@ -414,8 +429,15 @@ const applyStale = async (account: Account, stale: Stale) => {
 
 // ---------------------------------------------------------------- Reading for the agent
 // Reads one public page for the agent and hands back its text. The page counts against the run's
-// allowance and is listed on Activity. A page on the company's own site that links to a GitHub
-// organisation confirms that organisation as the company's.
+// allowance and is listed on Activity.
+//
+// A page on the company's own site that links to GitHub shows where the company points, and no more: it
+// links a contributor's profile, a project it depends on and somebody else's sample the way it links its
+// own organisation. So an account it links is held as the company's only when it also carries the
+// company's name or domain. Every other is handed back as a candidate and is not written to the record:
+// read_github confirms one when GitHub's own profile of it lists the domain (lib/github-orgs.ts). A page
+// can link a great many accounts, so the first dozen candidates are named.
+const CANDIDATES_SHOWN = 12;
 export async function readSource(domain: string, address: string, deps: SignalDeps) {
   const account = await openRun(domain);
   const checked = publicUrl(address);
@@ -425,16 +447,21 @@ export async function readSource(domain: string, address: string, deps: SignalDe
   try {
     const page = await readPage(account, url, deps);
     const ownSite = sameSite(url.hostname, domain) || hostOf(url).endsWith('.' + domain);
-    const linked = ownSite ? [...new Set([...page.text.matchAll(/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})(?=[/)\s"'<]|$)/g)].map((match) => match[1].toLowerCase()))].filter((name) => !['orgs', 'sponsors', 'features', 'about', 'login', 'apps', 'marketplace', 'topics'].includes(name)) : [];
-    await updateAccount(domain, (a) => {
+    const linked = ownSite ? linkedAccounts(page.text) : [];
+    const after = await updateAccount(domain, (a) => {
       if (!open(a) || a.run.id !== account.run.id) return false;
       const signals = ensure(a);
-      for (const name of linked) {
+      const company = companyOf(a);
+      for (const name of linked.filter((entry) => carriesCompanyName(entry, company))) {
         const known = signals.orgs.find((org) => org.name.toLowerCase() === name);
         if (known) known.confirmed ??= 'site';
         else signals.orgs.push({ name, confirmed: 'site', checkedAt: now() });
       }
     });
+    // Read back from the record through the one rule, so what is said here is what a citation is held to.
+    const owned = new Set(ownedOrgs(after).map((org) => org.name.toLowerCase()));
+    const own = linked.filter((name) => owned.has(name));
+    const candidates = linked.filter((name) => !owned.has(name)).slice(0, CANDIDATES_SHOWN);
     await done('done', `${page.text.length.toLocaleString('en-US')} characters` + (page.truncated ? ', the first part of the page' : ''));
     return {
       read: true as const,
@@ -444,7 +471,13 @@ export async function readSource(domain: string, address: string, deps: SignalDe
       ...(page.author ? { author: page.author } : {}),
       ...(page.date ? { date: page.date } : {}),
       ...(page.truncated ? { note: 'Only the first part of this page could be read. A passage further down cannot be quoted from it.' } : {}),
-      ...(linked.length ? { githubOrganisations: linked, organisationsNote: 'This page on the company’s own site links to these GitHub organisations, which confirms them as the company’s.' } : {}),
+      ...(own.length ? { githubOrganisations: own, organisationsNote: 'This page on the company’s own site links to these GitHub organisations, and each is held as the company’s: it carries the company’s name or domain, or its GitHub profile lists the company’s domain.' } : {}),
+      ...(candidates.length
+        ? {
+            githubCandidates: candidates,
+            candidatesNote: `This page also links these GitHub accounts, and the link ties none of them to the company: a page links a contributor’s profile, a project it depends on and somebody else’s sample in the same way. None is held as the company’s, and a file in one cannot be cited as the company’s own repository. If one may be the company’s organisation, look it up with read_github, which confirms it when its profile lists ${domain}.`,
+          }
+        : {}),
       text: page.text.slice(0, 24_000),
     };
   } catch (error) {
@@ -493,8 +526,10 @@ async function github(path: string, deps: SignalDeps): Promise<any> {
 }
 export type GithubQuery = { org: string; repo?: string };
 // Reads a GitHub organisation's public repositories, or one repository's agent set-up files. The
-// organisation is confirmed as the company's when its profile lists the account's domain. A repository
-// of an organisation that is not confirmed cannot be cited as the company's own.
+// organisation is confirmed as the company's when its profile lists the account's domain, or when it
+// carries the company's name and a page on the company's own site links to it (lib/github-orgs.ts). What
+// an earlier run saved for it is kept as it was saved and read by that rule. A repository of an
+// organisation that is not confirmed cannot be cited as the company's own.
 export async function readGithub(domain: string, query: GithubQuery, deps: SignalDeps) {
   const account = await openRun(domain);
   const org = clean(query.org).replace(/^@/, '');
@@ -519,7 +554,9 @@ export async function readGithub(domain: string, query: GithubQuery, deps: Signa
         const entry: GithubOrg = { name: clean(profile.login) || org, website, confirmed: website && sameSite(website, domain) ? 'profile' : known?.confirmed, checkedAt: now() };
         signals.orgs = [...signals.orgs.filter((other) => other !== known), entry];
       });
-      const confirmed = after.signals?.orgs.find((entry) => entry.name.toLowerCase() === org.toLowerCase())?.confirmed;
+      const company = companyOf(after);
+      const held = after.signals?.orgs.find((entry) => entry.name.toLowerCase() === org.toLowerCase());
+      const confirmed = held ? orgStanding(held, company) : undefined;
       await done('done', `${repos.length} public ${repos.length === 1 ? 'repository' : 'repositories'}` + (confirmed ? '' : ', not confirmed as the company’s'));
       return {
         read: true as const,
@@ -530,8 +567,11 @@ export async function readGithub(domain: string, query: GithubQuery, deps: Signa
         note: confirmed
           ? confirmed === 'profile'
             ? `The organisation’s profile lists ${domain} as its website, so its repositories are the company’s.`
-            : `A page on ${domain} links to this organisation, so its repositories are the company’s.`
-          : `Nothing ties this organisation to ${domain} yet: its profile lists ${website ?? 'no website'}. Its repositories cannot be cited as the company’s until a page on ${domain} that links to it is read with read_source.`,
+            : `A page on ${domain} links to this organisation and it carries the company’s name, so its repositories are the company’s.`
+          : `Nothing ties this organisation to ${domain}: its profile lists ${website ?? 'no website'}. Its repositories cannot be cited as the company’s. ` +
+            (carriesCompanyName(org, company)
+              ? `It carries the company’s name, so reading a page on ${domain} that links to it, with read_source, confirms it.`
+              : `A link to it from a page on ${domain} does not confirm it: the company’s pages link contributors, dependencies and other people’s samples in the same way.`),
         repositories: repos
           .filter((entry) => !entry.fork)
           .slice(0, 25)
@@ -598,7 +638,9 @@ async function confirmSources(account: Account, inputs: SourceInput[], deps: Sig
   // The record as it stands now: handles and people are added while the signals research works.
   const current = (await readAccount(account.domain)) ?? account;
   const held = current.signals;
-  const confirmedOrgs = new Set((held?.orgs ?? []).filter((org) => org.confirmed).map((org) => org.name.toLowerCase()));
+  // The organisations that stand as the company's today, by the one rule. A record an earlier run saved
+  // on a link alone is not among them (lib/github-orgs.ts).
+  const confirmedOrgs = new Set(ownedOrgs(current).map((org) => org.name.toLowerCase()));
   const receipts = new Map((held?.receipts ?? []).filter((receipt) => receipt.runId === account.run.id).map((receipt) => [receipt.canonical, receipt]));
   await Promise.all(
     inputs.map(async (input, at) => {
@@ -610,7 +652,7 @@ async function confirmSources(account: Account, inputs: SourceInput[], deps: Sig
       if (input.relation === 'own_repository') {
         const org = githubOrgOf(url);
         if (!org) return drop('A source cited as the company’s own repository has to be a file on GitHub.');
-        if (!confirmedOrgs.has(org)) return drop(`The GitHub organisation “${org}” is not confirmed as this company’s. Look it up with read_github. It is confirmed when its profile lists ${account.domain}, or when a page on ${account.domain} that links to it has been read.`);
+        if (!confirmedOrgs.has(org)) return drop(`The GitHub organisation “${org}” is not confirmed as this company’s. Look it up with read_github. It is confirmed when its profile lists ${account.domain}, or when it carries the company’s name and a page on ${account.domain} that links to it has been read. A link alone confirms nothing.`);
       }
       const saved = receipts.get(canonicalUrl(url));
       const live = saved ? undefined : deps.held?.(account.domain, account.run.id, url);
@@ -658,22 +700,29 @@ async function confirmSources(account: Account, inputs: SourceInput[], deps: Sig
             `X shows this post on @${handle}’s account, not @${cited}’s, so it is not @${cited}’s words. If it is the post you mean, cite it by its own address, https://x.com/${handle}/status/${post[2]}, and say whose words they are. Anything the account had saved from the address you gave is taken down.`,
           );
         }
-        // The name the account shows is X's or the receipt's, never the caller's. X states no title, so
-        // none is saved for the author of a post.
-        const whose = xAuthor(current, handle, clean(page ? page.author : provided?.author?.name) || undefined);
+        // The name the account shows is X's, never the caller's. A receipt's name is not X's: a search of X
+        // saves a post under the name the account holds for whoever the handle was held for, which is this
+        // account's own attribution and says nothing when the handle is not verified. A verified handle
+        // needs neither. X states no title, so none is saved for the author of a post.
+        const whose = xAuthor(current, handle, clean(page?.author) || undefined);
         by = whose.author;
         // The company's own account is the company speaking, not a named person at it.
         if (whose.link === 'company' && relation === 'employee_statement') relation = 'company_engineering';
         // An account nothing ties to the company speaks for itself alone. Its post is kept, as a third
         // party's, and what it was cited as is said back to the caller.
         if (!whose.link) {
-          stale.outside.set(canonicalUrl(url), whose.author);
+          // A handle held as a candidate may yet be confirmed. What the account already holds from it is
+          // then left as it was saved, to be read by the standing of the handle (standingSignals), and
+          // is not rewritten here as an outside account's would be.
+          if (!whose.candidate) stale.outside.set(canonicalUrl(url), whose.author);
           if (OWN_VOICE.includes(relation)) {
             adjusted.push({
               at,
               note: {
                 url: clean(input.url).slice(0, 200),
-                reason: `@${handle} is not an X account verified as ${account.domain}’s or as one of its people’s, so this post was saved as a third party’s (press), not as ${relation}. It supports “reported” at most, and by itself it ties nobody on the account to what it says. It can be cited in their own voice once find_x_handles lists @${handle} as verified.`,
+                reason: whose.candidate
+                  ? `@${handle} is held for this account only as a candidate: a provider’s profile states it, and nothing independent confirms whose it is. So this post was saved as a third party’s (press), not as ${relation}. It supports “reported” at most, and by itself it ties nobody on the account to what it says. It can be cited in their own voice once check_x_candidates confirms the handle.`
+                  : `@${handle} is not an X account verified as ${account.domain}’s or as one of its people’s, so this post was saved as a third party’s (press), not as ${relation}. It supports “reported” at most, and by itself it ties nobody on the account to what it says. It can be cited in their own voice once find_x_handles lists @${handle} as verified.`,
               },
             });
             relation = 'press';
@@ -708,6 +757,11 @@ const mergeSources = (before: SignalSource[], fresh: SignalSource[]) => {
   for (const source of fresh) merged.set(source.canonical, source);
   return [...merged.values()].slice(0, 8);
 };
+// The sources a record brings with it when it is published again. One it held as somebody's own words on
+// an X handle that is only a candidate is not carried over: the record is being written afresh from the
+// sources cited now, and that one is what kept it withheld (standingSignals). A post cited again in this
+// publish is saved as this publish confirmed it.
+const carriedSources = (a: Account, prior: SignalSource[] = []) => prior.filter((source) => !unconfirmedPost(source, heldHandles(a), a.people));
 const refusal = (what: string, dropped: Dropped[]) => new Error(`${what} ${dropped.map((entry) => `${entry.url}: ${entry.reason}`).join(' ')}`.trim());
 // The latest date a record's sources carry.
 export const latestDate = (sources: SignalSource[]) => sources.map((source) => source.date).filter(Boolean).sort().at(-1);
@@ -820,7 +874,7 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
       signals.findings.find((finding) => finding.kind === clean(input.kind) && [...cited].every((canonical) => finding.sources.some((source) => source.canonical === canonical)));
     out.merged = Boolean(known);
     const at = now();
-    const sources = mergeSources(known?.sources ?? [], kept);
+    const sources = mergeSources(carriedSources(a, known?.sources), kept);
     const people = peopleFor(a, input.people);
     out.unnamed = people.length > 0 && namesNobody(sources);
     // Resolved is not undone by being left unsaid: a finding recorded as resolved stays so until a
@@ -915,7 +969,7 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
     const id = `${slug(name)}--${slug(team)}`.slice(0, 96);
     const known = signals.tools.find((tool) => tool.id === id);
     const at = now();
-    const sources = mergeSources(known?.sources ?? [], kept);
+    const sources = mergeSources(carriedSources(a, known?.sources), kept);
     const people = peopleFor(a, input.people);
     out.unnamed = people.length > 0 && namesNobody(sources);
     const saved: AgenticTool = {
@@ -948,6 +1002,21 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
     ...(out.unnamed ? { peopleLeftOut: NAMES_NOBODY } : {}),
   };
 }
+
+// ---------------------------------------------------------------- What may be read
+// The signals as anybody may read them: the saved record without what is withheld. A finding or a tool is
+// withheld while one of its sources is a post on X saved as the company's or an employee's own words on a
+// handle the account holds only as a candidate (lib/x-authorship.ts). That attribution was a provider's
+// word, and what the record says was written from it, so the whole record is kept back and not one
+// sentence of it is handed on. Nothing is deleted or rewritten for this: the saved record is as it was,
+// and it is read again as soon as the handle is confirmed. Everything a rep sees or drafts from reads
+// through this, and the page applies the same rule to the same record.
+export const standingSignals = (account: Account): Signals | undefined => readableSignals(account.signals, heldHandles(account), account.people);
+export const withheldSignals = (account: Account) => withheldRecords(account.signals, heldHandles(account), account.people);
+const WITHHELD =
+  'These are saved and are not shown, recommended or drafted from. Each cites a post on X as somebody’s own words on a handle that only a provider’s profile ties to them, which nothing independent confirms. They come back by themselves once check_x_candidates confirms the handle. Until then do not cite or restate them. A finding published again from sources that stand is saved without that post.';
+const OUTREACH_WITHHELD =
+  'A recommendation was saved for this account and is withheld. It rests on a finding that is itself withheld: one that cites a post on X as somebody’s own words on a handle that only a provider’s profile ties to them. Do not use it or restate it. A research run records a current one.';
 
 // ---------------------------------------------------------------- Outcome and readback
 const findingDate = (finding: Finding) => finding.date ?? latestDate(finding.sources) ?? '';
@@ -982,9 +1051,11 @@ export async function finishSignals(domain: string, outcome: SignalsOutcome, now
     const named = outcome.top ? signals.findings.find((finding) => finding.id === outcome.top) : undefined;
     if (outcome.top && !named) throw new Error(`“${outcome.top}” is not a published finding. Give the id publish_finding returned, or leave it out.`);
     if (named && resolved(named)) throw new Error(`“${outcome.top}” is recorded as resolved, so it is not what a rep should raise first. Name a finding that is still open, or leave it out.`);
+    if (named && withheldRecords(signals, heldHandles(a), a.people).findings.includes(named.id))
+      throw new Error(`“${outcome.top}” is withheld: it cites a post on X as somebody’s own words on a handle nothing independent ties to them, so it is not what a rep should raise. Name a finding review_account lists, or leave it out.`);
     Object.assign(signals, { status: 'available', finishedAt: now(), top: outcome.top ?? signals.top, stopReason: clean(outcome.stopReason).slice(0, 400), detail: undefined });
   });
-  const lead = leadFinding(account.signals, nowMs);
+  const lead = leadFinding(standingSignals(account), nowMs);
   const named = outcome.top ? account.signals?.findings.find((finding) => finding.id === outcome.top) : undefined;
   const why = named && findingTiming(named, nowMs).stands === 'undated' ? 'has no source that states a month or a day, so nothing shows it is current, and it' : 'is past the days it was judged worth raising, or the day it fell due, so it';
   return {
@@ -995,7 +1066,10 @@ export async function finishSignals(domain: string, outcome: SignalsOutcome, now
 }
 // Where the signals stand on the day asked, read from the record. It asks nothing and spends nothing.
 export function signalsReadback(account: Account, nowMs = Date.now()) {
-  const signals = account.signals;
+  // What is withheld is not among the findings and the tools. It is named by id, so the research knows
+  // the account holds it and why it is not listed.
+  const signals = standingSignals(account);
+  const withheld = withheldSignals(account);
   const used = account.run.lookups;
   const allowance = { pageReads: { allowed: sourceAllowance(), used: used.sourceReads ?? 0 }, githubRequests: { allowed: githubAllowance(), used: used.githubReads ?? 0 } };
   if (!signals) return { status: 'not_run' as const, findings: [], tools: [], githubOrganisations: [], allowance, note: 'No signals research has been recorded for this account.' };
@@ -1022,9 +1096,12 @@ export function signalsReadback(account: Account, nowMs = Date.now()) {
       confirmedInThisRun: inRun(finding.confirmedAt),
     })),
     tools: signals.tools.map((tool) => ({ id: tool.id, name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use, sources: tool.sources.length, confirmedInThisRun: inRun(tool.confirmedAt) })),
-    githubOrganisations: signals.orgs.map((org) => ({ name: org.name, confirmed: Boolean(org.confirmed) })),
+    // Every account the record holds, with whether it stands as the company's today (lib/github-orgs.ts).
+    // One that does not is a candidate: read_github says whether its profile ties it to the company.
+    githubOrganisations: signals.orgs.map((org) => ({ name: org.name, confirmed: Boolean(orgStanding(org, companyOf(account))) })),
     allowance,
     ...(signals.stopReason ? { stopReason: signals.stopReason } : {}),
+    ...(withheld.findings.length || withheld.tools.length ? { withheld: { ...withheld, note: WITHHELD } } : {}),
   };
 }
 // A run that ends while the signals research is still open leaves what it published and says it stopped.
@@ -1165,9 +1242,15 @@ const REASON_WITHHELD =
 // the page withholds the same reasons. A reason recorded on an event is handed on only while the passage
 // saved with it states that event by the rule as it now is. One saved on words that only happen to hold a
 // month, a number and a year, or that tell of the date as over, is withheld with nothing researched again.
+//
+// One thing withholds the whole recommendation, and not only its reason: a finding it cites is itself
+// withheld (standingSignals). Its sentences were written from that finding, so only who it named is
+// handed on, with the findings it cites that still stand.
 export function standingOutreach(account: Account, nowMs = Date.now()) {
   const saved = account.outreach;
   if (!saved) return undefined;
+  const withheld = withheldSignals(account);
+  if (outreachWithheld(saved, withheld)) return { person: saved.person, messageWithheld: OUTREACH_WITHHELD, findings: saved.findings.filter((id) => !withheld.findings.includes(id)) };
   const basis = saved.whyNowBasis;
   const closed = Boolean(basis && account.signals?.findings.some((finding) => finding.id === basis.finding && resolved(finding)));
   const stands = Boolean(saved.whyNow && reasonStands(basis, nowMs) && !closed);
@@ -1208,7 +1291,8 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
     if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
     const person = a.people[input.person];
     if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Recommend someone review_account lists in the buying group, by their key.`);
-    const held = a.signals?.findings ?? [];
+    // A withheld finding is not one a recommendation can rest on, so it is not among these.
+    const held = standingSignals(a)?.findings ?? [];
     const cited = [...new Set(input.findings ?? [])];
     const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
     if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);

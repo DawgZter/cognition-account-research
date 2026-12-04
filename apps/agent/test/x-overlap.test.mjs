@@ -26,7 +26,7 @@ for (const name of ['VERCEL', 'RESEARCH_MODEL', 'DEEPLINE_STUB_FAIL', 'THE_ORG_A
 Object.assign(process.env, { ACCOUNT_STORE: 'blob', ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 'x-overlap-test-')), 'accounts'), DEEPLINE_BIN: join(fixtures, 'deepline-stub.mjs'), ORG_CHART_SOURCE: 'off' });
 
 const { emptyAccount, newRun, readAccount, setBlobClient, updateAccount } = await import('../lib/store.ts');
-const { attachGroupProfiles, attachProfileHandle, PROFILE_SEARCH, searchAccountPosts, xLimits, xState } = await import('../lib/x-signals.ts');
+const { attachGroupProfiles, keepHandles, PROFILE_SEARCH, searchAccountPosts, xLimits, xState } = await import('../lib/x-signals.ts');
 const { discoverGroupProfiles, discoveryLimits, PROFILE_MCP } = await import('../lib/x-discovery.ts');
 
 // ---------------------------------------------------------------- Waiting points
@@ -368,10 +368,11 @@ function asker(reply) {
 }
 const QUESTION = 'moving off Java 8, what is left';
 const search = (domain, who) => searchAccountPosts(domain, { query: QUESTION, handles: ['ada_builds'] }, who.deps);
-// An account with one published person and her verified handle.
+// An account with one published person and her verified handle: one an independent public page ties to
+// her, saved as the check that confirms a profile saves one. A provider's profile alone verifies nothing.
 const withHandle = async (domain) => {
   await seed(domain, ['Ada Lovelace']);
-  assert.equal((await attachProfileHandle(domain, { person: 'ada-lovelace', handle: 'ada_builds', provider: 'A provider' })).attached, true);
+  await updateAccount(domain, (account) => void keepHandles(account, [{ handle: 'ada_builds', owner: 'person', person: 'Ada Lovelace', evidence: { kind: 'anchor', url: 'https://github.com/ada-lovelace', anchor: 'GitHub profile', shown: 'Ada Lovelace gives x.com/ada_builds as their X account.', person: 'ada-lovelace' } }]));
 };
 // The record is made to show a search nobody has finished within the time one can take.
 const leftBehind = (domain) =>
@@ -487,10 +488,11 @@ test('two lookups of the buying group’s profiles that start together ask the p
   assert.deepEqual(asked, [['Ada Lovelace', 'Grace Hopper']]);
 
   // The provider answers. The first call saves what it said, and the second finds nobody left to ask
-  // about, so it goes on with the handles there now are.
+  // about, so it goes on with what the record now holds. What a profile states is saved as a candidate,
+  // and the caller is told who holds one and not what it is.
   stuck.release();
   const [one, two] = await Promise.all([first, second]);
-  assert.deepEqual([one.looked.map((entry) => [entry.key, entry.handle]), two, asked.length], [[['ada-lovelace', 'ada_builds'], ['grace-hopper', undefined]], { looked: [] }, 1]);
+  assert.deepEqual([one.looked.map((entry) => [entry.key, entry.candidate]), two, asked.length, JSON.stringify(one).includes('ada_builds')], [[['ada-lovelace', true], ['grace-hopper', undefined]], { looked: [] }, 1, false]);
   const record = await readAccount(domain);
   assert.deepEqual([xState(record).handles.map((entry) => entry.handle), xState(record).profiles.map((lookup) => lookup.key), xState(record).profiling], [['ada_builds'], ['ada-lovelace', 'grace-hopper'], undefined]);
   // A call after that asks nothing either.

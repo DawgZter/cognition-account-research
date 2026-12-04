@@ -119,8 +119,9 @@ test('a finding is published with the sources that were read and hold their pass
   await research.findPeople(domain, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
   for (const key of ['ada-lovelace', 'grace-hopper']) await research.publishPerson(domain, { key, relevance: 'Returned by a role search for engineering.' });
 
-  // Reading a page hands its text back and counts on the run. The company's own page links to its GitHub
-  // organisation, which confirms that organisation as the company's.
+  // Reading a page hands its text back and counts on the run. The company's own page links to a GitHub
+  // organisation that carries the company's name, and the two together confirm it as the company's. A
+  // link alone would not (test/github-orgs.test.mjs).
   const page = await signals.readSource(domain, JAVA + '#intro', deps);
   assert.deepEqual([page.read, page.publisher, page.title, page.githubOrganisations], [true, 'example.com', 'Retiring Java 8', ['example-systems']]);
   assert.match(page.text, /214 libraries left to move/);
@@ -185,7 +186,7 @@ test('the same finding is never listed twice: a second source joins it, and a po
   // The account holds Grace's X handle with its evidence, as lib/x-signals.ts saves one. That, and not the
   // name the X account shows, is what makes a post on it hers (test/signals-x-author.test.mjs).
   await updateAccount(domain, (account) => {
-    account.x = { handles: [{ handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'grace-hopper' }, verifiedAt: account.run.startedAt, runId: account.run.id }], searches: [] };
+    account.x = { handles: [{ handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'anchor', url: 'https://github.com/grace-hopper', anchor: 'GitHub profile', shown: 'Grace Hopper gives x.com/gracehopper as their X account.', person: 'grace-hopper' }, verifiedAt: account.run.startedAt, runId: account.run.id }], searches: [] };
   });
   // The same fact, worded the same, from another source: the author is not the person it will be raised with.
   const again = await signals.publishFinding(

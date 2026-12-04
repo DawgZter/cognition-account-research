@@ -7,9 +7,13 @@
 //
 // Four things are told apart for each person, because having one says nothing about the others:
 //
-//   handle          whether a verified X handle is held for them, however it was verified
-//   handleLookup    for a person with no handle: whether a provider's profile of them was asked for a
-//                   handle in this run (attachGroupProfiles in lib/x-signals.ts)
+//   handle          whether a verified X handle is held for them: one that stands on a page this server
+//                   read for itself (lib/x-authorship.ts). A handle a provider's profile states is not one
+//   handleLookup    for a person with no handle: `candidate` when a provider's profile states one that
+//                   nothing independent has confirmed, and otherwise whether a provider's profile of them
+//                   was asked for a handle in this run (attachGroupProfiles in lib/x-signals.ts). A
+//                   candidate is searched for nothing. `candidatesUnchecked` names whoever holds one that
+//                   the public check has not yet been made for in this run (lib/x-candidates.ts)
 //   discovery       the separate professional profile lookup every published person passes through, a
 //                   search for an address to look up by and then the lookup itself (lib/x-discovery.ts).
 //                   It is owed to a person who already has a verified handle exactly as it is to one who
@@ -31,9 +35,10 @@
 // for, or has tried as often as it will, is listed as still open, never as done.
 import { crustStatus } from './crust-signals.ts';
 import type { Account, Run } from './store.ts';
+import { candidateStep } from './x-candidates.ts';
 import { discoveryAllowance, discoveryStep, profileLookupStatus } from './x-discovery.ts';
 import { xSearchStatus } from './x-search.ts';
-import { handleOwner, surveyedHandles, xState } from './x-signals.ts';
+import { candidatePeople, handleOwner, surveyedHandles, verifiedHandles, xState } from './x-signals.ts';
 
 //   done            an outcome that stands
 //   not_made        never made, made too long ago to stand, or left unfinished by an earlier run
@@ -44,7 +49,7 @@ export type XReach = {
   key: string;
   name: string;
   handle: boolean;
-  handleLookup: 'has_handle' | 'asked' | 'not_asked';
+  handleLookup: 'has_handle' | 'candidate' | 'asked' | 'not_asked';
   discovery: 'done' | 'not_made' | 'retry_by_name' | 'left_open' | 'not_configured';
   postsRead: boolean;
   // Present when no handle of theirs was read and a survey of this run asked for one and got an answer
@@ -56,11 +61,14 @@ type Lookups = Run['lookups'] & { xProfileLookups?: number };
 export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env) {
   const state = xState(account);
   const runId = account.run.id;
+  // Only a handle that stands on independent evidence is somebody's. A candidate is counted apart.
   const own = new Map<string, string[]>();
-  for (const record of state.handles) {
+  for (const record of verifiedHandles(account)) {
     const key = record.owner === 'person' ? handleOwner(account, record).key : undefined;
     if (key) own.set(key, [...(own.get(key) ?? []), record.handle.toLowerCase()]);
   }
+  const candidates = new Set(candidatePeople(account).map((person) => person.key));
+  const checked = new Map((state.checks ?? []).map((check) => [check.key, check]));
   // A request the provider did not answer is not a lookup that was made.
   const profiled = new Set((state.profiles ?? []).filter((lookup) => lookup.runId === runId && !lookup.unfinished).map((lookup) => lookup.key));
   const discovered = new Map((state.discovery ?? []).map((entry) => [entry.key, entry]));
@@ -78,7 +86,7 @@ export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env)
         key: person.key,
         name: person.name,
         handle: handles.length > 0,
-        handleLookup: handles.length ? 'has_handle' : profiled.has(person.key) ? 'asked' : 'not_asked',
+        handleLookup: handles.length ? 'has_handle' : candidates.has(person.key) ? 'candidate' : profiled.has(person.key) ? 'asked' : 'not_asked',
         // An outcome that stands is theirs whichever server made it. Anything else is owed only by a
         // server that can make the lookup.
         discovery: step === 'settled' ? 'done' : !configured ? 'not_configured' : step === 'lookup' ? 'not_made' : step === 'tried_out' ? 'left_open' : 'retry_by_name',
@@ -108,12 +116,18 @@ export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env)
   for (const person of people.filter((one) => one.discovery === 'left_open')) discoveryStillOpen.push({ name: person.name, why: 'Their lookup did not finish, and it has been tried as often as it will be in this run.' });
 
   const handleNotLookedUp = crustStatus(env).ready ? people.filter((person) => person.handleLookup === 'not_asked').map((person) => person.name) : [];
+  // Whoever holds a candidate that the public check could still be made for in this run. The check asks
+  // no provider, so it is owed whatever this server is set up to buy.
+  const candidatesUnchecked = people.filter((person) => person.handleLookup === 'candidate' && candidateStep(checked.get(person.key), runId) === 'due').map((person) => person.name);
   // Somebody whose survey came back unconfirmed is not somebody a further survey would read: the answer
   // is kept and handed back. They are named by themselves, whatever this server is set up to do.
   const postsNotRead = xSearchStatus(env).ready ? people.filter((person) => person.handle && !person.postsRead && !person.postsUnconfirmed).map((person) => person.name) : [];
   const postsUnconfirmed = people.filter((person) => person.postsUnconfirmed).map((person) => person.name);
   const said = [
     handleNotLookedUp.length ? `Published with no verified handle, and no provider’s profile of them has been asked for one in this run: ${handleNotLookedUp.join(', ')}. find_x_handles asks.` : '',
+    candidatesUnchecked.length
+      ? `A provider’s profile states an X handle for them, which nothing independent has confirmed, and it has not been checked against public pages in this run: ${candidatesUnchecked.join(', ')}. It is a candidate, not a handle: check_x_candidates makes the check, at no provider’s cost. Until it confirms one, their posts are not read and nothing is theirs on its word.`
+      : '',
     discoveryNotMade.length
       ? `Not yet put through the separate professional profile lookup, or put through it too long ago for the outcome to stand: ${discoveryNotMade.join(', ')}. A verified handle does not stand in for it. discover_x_profiles makes it for them by itself.`
       : '',
@@ -127,6 +141,7 @@ export function groupOnX(account: Account, env: NodeJS.ProcessEnv = process.env)
   return {
     people,
     handleNotLookedUp,
+    candidatesUnchecked,
     discoveryNotMade,
     discoveryRetryable,
     discoveryStillOpen,

@@ -50,6 +50,11 @@ const copy = async (url) => {
 const deps = { read, copy };
 const handles = (list) => list.map((entry) => [entry.handle, entry.person, entry.key]);
 const saved = async () => xState(await readAccount(domain)).handles.map((record) => record.handle);
+// A handle verified for a person on an independent public page, saved as the public check of a candidate
+// saves one (test/x-authorship.test.mjs holds that check). A provider's profile alone verifies nothing.
+const verifyFor = (site, key, name, handle) =>
+  updateAccount(site, (record) => void keepHandles(record, [{ handle, owner: 'person', person: name, evidence: { kind: 'anchor', url: 'https://github.com/' + key, anchor: 'GitHub profile', shown: `${name} gives x.com/${handle} as their X account.`, person: key } }]));
+const PROFILE_STATES = 'The provider’s profile of them states an X handle. That is a candidate and no more: it is not searched, and no post is read as theirs on its word, until something independent confirms it. check_x_candidates makes that check.';
 
 test('a team page read without its links is read again from the provider’s copy, and only its links are taken from there', async () => {
   assert.equal((await research.admitRun(domain, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).admitted, true);
@@ -167,17 +172,34 @@ test('a search covers the buying group by default, says who it could not cover, 
       limit: 25,
     },
   ]);
-  // Grace's handle comes from the profile that carries her own LinkedIn address, not her namesake's.
+  // Grace's candidate comes from the profile that carries her own LinkedIn address, not her namesake's.
+  // It is a candidate and no more: the answer says she holds one and not what it is, and it is not
+  // among the verified handles.
   assert.deepEqual(found.profiles, {
     looked: [
-      { key: 'grace-hopper', name: 'Grace Hopper', handle: 'gracehopper', outcome: 'The provider’s profile of them states this handle.' },
+      { key: 'grace-hopper', name: 'Grace Hopper', candidate: true, outcome: PROFILE_STATES },
       { key: 'edsger-dijkstra', name: 'Edsger Dijkstra', outcome: 'The provider’s profile of them states no X handle.' },
     ],
   });
-  assert.deepEqual(found.verified.map((entry) => [entry.handle, entry.buyingGroup]), [['postshq', undefined], ['ada_builds', true], ['barbaraliskov', undefined], ['mirastone', undefined], ['gracehopper', true]]);
-  assert.equal(found.verified.at(-1).proof, 'A provider’s profile of Grace Hopper states this handle: Crustdata, through Deepline, for https://www.linkedin.com/in/grace-hopper.');
+  assert.deepEqual(found.verified.map((entry) => [entry.handle, entry.buyingGroup]), [['postshq', undefined], ['ada_builds', true], ['barbaraliskov', undefined], ['mirastone', undefined]]);
+  assert.deepEqual(found.candidates.map((entry) => [entry.key, entry.name]), [['grace-hopper', 'Grace Hopper']]);
+  assert.match(found.candidates[0].note, /It is a candidate and no more: it is not searched, and no post is read as theirs on its word\./);
+  assert.equal(JSON.stringify(found).includes('gracehopper'), false);
+  // It is kept on the record with the provider it came from, so that it can be checked later.
+  const candidate = xState(await readAccount(account)).handles.at(-1);
+  assert.deepEqual([candidate.handle, candidate.evidence], ['gracehopper', { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'grace-hopper', profileUrl: 'https://www.linkedin.com/in/grace-hopper' }]);
 
   const search = (input) => searchAccountPosts(account, { query: 'moving off Java 8, what is left', ...input }, { read, http, profiles, env: { XAI_API_KEY: KEY }, now: NOW, sleep: async () => {} });
+  // A candidate cannot be searched, even by name, and asking for it costs nothing.
+  const tooEarly = await search({ handles: ['gracehopper'] });
+  assert.deepEqual([tooEarly.status, tooEarly.code, tooEarly.allowance.used, xai.calls.length], ['not_searched', 'unverified_handles', 0, 0]);
+  assert.match(tooEarly.coverage.noHandle.find((person) => person.key === 'grace-hopper').why, /^A provider’s profile of them states an X handle, and nothing independent confirms it yet\. It is a candidate and no more/);
+  // The public check then confirms it on a page of its own. The page becomes the evidence, and the
+  // provider that first suggested the handle stays beside it.
+  await verifyFor(account, 'grace-hopper', 'Grace Hopper', 'gracehopper');
+  const confirmed = xState(await readAccount(account)).handles.at(-1);
+  assert.deepEqual([confirmed.handle, confirmed.evidence.kind, confirmed.suggested.by, confirmed.suggested.at], ['gracehopper', 'anchor', 'Crustdata, through Deepline', candidate.verifiedAt]);
+  const GRACE_PROOF = 'An independent public page ties this handle to Grace Hopper: https://github.com/grace-hopper (GitHub profile). A provider’s profile (Crustdata, through Deepline) suggested the handle, which by itself would not have been enough.';
   const [mine, graces, thread, own] = [idAt('2026-11-20T10:00:00Z'), idAt('2026-11-21T10:00:00Z'), idAt('2026-11-18T09:00:00Z'), idAt('2026-11-19T09:00:00Z')];
   posts.set(mine, { handle: 'ada_builds', name: 'Ada L.', text: 'We moved 40 services off Java 8 and the last 12 services are the hard ones.' });
   posts.set(graces, { handle: 'gracehopper', name: 'Grace Hopper', text: 'Hiring two engineers to finish the Java 8 retirement before the summer freeze.' });
@@ -208,7 +230,7 @@ test('a search covers the buying group by default, says who it could not cover, 
     [source.kind, source.url, source.date, source.passage, source.text, source.author],
     ['reply', `https://x.com/ada_builds/status/${mine}`, '2026-11-20', 'the last 12 services are the hard ones', 'We moved 40 services off Java 8 and the last 12 services are the hard ones.', { name: 'Ada Lovelace', handle: 'ada_builds', shownAs: 'Ada L.', key: 'ada-lovelace', proof: `${team} links to it in the block under “Ada Lovelace”.` }],
   );
-  assert.deepEqual(graceSource.author, { name: 'Grace Hopper', handle: 'gracehopper', key: 'grace-hopper', proof: 'A provider’s profile of Grace Hopper states this handle: Crustdata, through Deepline, for https://www.linkedin.com/in/grace-hopper.' });
+  assert.deepEqual(graceSource.author, { name: 'Grace Hopper', handle: 'gracehopper', key: 'grace-hopper', proof: GRACE_PROOF });
   assert.deepEqual(companySource.author, { name: 'Example Systems', handle: 'postshq', company: true, proof: `${team} links to it, and the handle carries the company’s name.` });
   assert.match(first.leftOut[0].reason, /^X shows this post on @someone_else’s account, not @postshq’s\./);
   // The same question again is the saved answer, and xAI is not asked twice.
@@ -319,6 +341,8 @@ test('a survey asks for no topic and reads each person by themselves, and a late
       { key: 'edsger-dijkstra', name: 'Edsger Dijkstra', handle: false, handleLookup: 'asked', discovery: 'not_configured', postsRead: false },
     ],
     handleNotLookedUp: [],
+    // Nobody holds a candidate that is still to be checked: Grace's was confirmed.
+    candidatesUnchecked: [],
     discoveryNotMade: [],
     discoveryRetryable: [],
     discoveryStillOpen: [],
@@ -328,9 +352,17 @@ test('a survey asks for no topic and reads each person by themselves, and a late
     discoveryPass: { configured: false, allowance: { allowed: 12, used: 0, left: 12 } },
   });
 
+  // A provider's profile then states a handle for Edsger. That is a candidate: he still has no handle,
+  // nothing is owed a survey, and the record says the public check is still to be made for him.
+  assert.equal((await attachProfileHandle(account, { person: 'edsger-dijkstra', handle: 'edsger_d', provider: 'A provider' })).attached, true);
+  const held = await reached();
+  assert.deepEqual([held.people[2], held.postsNotRead, held.candidatesUnchecked], [{ key: 'edsger-dijkstra', name: 'Edsger Dijkstra', handle: false, handleLookup: 'candidate', discovery: 'not_configured', postsRead: false }, [], ['Edsger Dijkstra']]);
+  assert.match(held.note, /^A provider’s profile states an X handle for them, which nothing independent has confirmed, and it has not been checked against public pages in this run: Edsger Dijkstra\. It is a candidate, not a handle: check_x_candidates makes the check/);
+  const unread = await survey();
+  assert.deepEqual([unread.accounts.map((one) => one.handle), unread.coverage.noHandle.map((person) => person.key), xai.calls.length], [['ada_builds', 'gracehopper'], ['edsger-dijkstra'], mark + 2]);
   // Edsger's handle is verified after the survey was made. The record says his posts are unread, and the
   // next survey asks for him alone: the two already read are handed back and cost nothing.
-  assert.equal((await attachProfileHandle(account, { person: 'edsger-dijkstra', handle: 'edsger_d', provider: 'A provider' })).attached, true);
+  await verifyFor(account, 'edsger-dijkstra', 'Edsger Dijkstra', 'edsger_d');
   const late = await reached();
   assert.deepEqual([late.handleNotLookedUp, late.postsNotRead], [[], ['Edsger Dijkstra']]);
   assert.equal(late.note, 'With a verified handle whose posts no survey of this run has read: Edsger Dijkstra. search_x_posts with no `query` reads only the accounts it has not read.');
@@ -493,7 +525,8 @@ test('a profile lookup the provider did not answer is asked again, twice in a ru
   // So the next call asks again, and what the provider then says replaces the failure.
   outcome.fails = false;
   const second = await attachGroupProfiles(account, { profiles });
-  assert.deepEqual([outcome.asked, second.looked.map((one) => [one.key, one.handle, one.unfinished])], [2, [['ada-lovelace', 'ada_codes', undefined], ['grace-hopper', undefined, undefined]]]);
+  // Ada's profile states a handle, which is saved as her candidate and is not in the answer.
+  assert.deepEqual([outcome.asked, second.looked.map((one) => [one.key, one.candidate, one.unfinished]), JSON.stringify(second).includes('ada_codes')], [2, [['ada-lovelace', true, undefined], ['grace-hopper', undefined, undefined]], false]);
   assert.deepEqual(xState(await readAccount(account)).profiles.map((lookup) => [lookup.key, lookup.handle, lookup.unfinished, lookup.attempts]), [['ada-lovelace', 'ada_codes', undefined, undefined], ['grace-hopper', undefined, undefined, undefined]]);
   assert.deepEqual([(await reached()).handleNotLookedUp, (await attachGroupProfiles(account, { profiles })).looked, outcome.asked], [[], [], 2]);
 
@@ -510,7 +543,7 @@ test('a profile lookup the provider did not answer is asked again, twice in a ru
   assert.deepEqual(groupOnX(await readAccount(stuck), {}).handleNotLookedUp, ['Ada Lovelace']);
 });
 
-test('a profile gives a handle only when it is that person’s own, and a group published earlier gains its handles on a refresh', async () => {
+test('a profile gives a candidate only when it is that person’s own, and a group published earlier gains its candidates on a refresh', async () => {
   const account = 'profiles.example.com';
   assert.equal((await research.admitRun(account, (kind) => newRun(kind, 'agent', 'test model'), 900_000)).admitted, true);
   await research.resolveAccount(account);
@@ -544,10 +577,15 @@ test('a profile gives a handle only when it is that person’s own, and a group 
   held = [profile('Ada Lovelace', 'ada-lovelace', '@Ada_Codes'), profile('Grace Hopper', 'grace-hopper', 'one_grace'), profile('Grace Hopper', 'grace-hopper', 'two_grace')];
   const second = await attachGroupProfiles(account, { profiles });
   assert.deepEqual(second.looked, [
-    { key: 'ada-lovelace', name: 'Ada Lovelace', handle: 'Ada_Codes', outcome: 'The provider’s profile of them states this handle.' },
+    { key: 'ada-lovelace', name: 'Ada Lovelace', candidate: true, outcome: PROFILE_STATES },
     { key: 'grace-hopper', name: 'Grace Hopper', outcome: 'The provider holds this profile more than once, with different X handles.' },
   ]);
   const record = await readAccount(account);
+  // What is saved is a candidate, with the provider it came from: Ada has no verified handle, and a
+  // search has nobody to cover.
+  assert.deepEqual([groupOnX(record, {}).people.map((person) => [person.key, person.handle, person.handleLookup]), groupOnX(record, {}).candidatesUnchecked], [[['ada-lovelace', false, 'candidate'], ['grace-hopper', false, 'asked']], ['Ada Lovelace']]);
+  const unsearched = await searchAccountPosts(account, { query: 'moving off Java 8, what is left' }, { read, http, profiles, env: { XAI_API_KEY: KEY }, now: NOW });
+  assert.deepEqual([unsearched.status, unsearched.code, unsearched.coverage.noHandle.map((person) => person.key)], ['not_searched', 'no_verified_handles', ['ada-lovelace', 'grace-hopper']]);
   assert.deepEqual(
     xState(record).handles.map((entry) => [entry.handle, entry.owner, entry.person, entry.evidence]),
     [['Ada_Codes', 'person', 'Ada Lovelace', { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'ada-lovelace', profileUrl: 'https://www.linkedin.com/in/ada-lovelace' }]],
@@ -567,7 +605,7 @@ test('an empty answer that shows no search behind it is unconfirmed: kept, not a
   await research.findPeople(account, { question: 'Who leads engineering?', roles: ['Chief Technology Officer', 'VP of Engineering'] });
   await research.findPeople(account, { question: 'Who runs developer productivity?', roles: ['Head of Developer Productivity'] });
   for (const key of ['ada-lovelace', 'grace-hopper', 'edsger-dijkstra']) await research.publishPerson(account, { key, relevance: 'Returned by a role search for engineering.' });
-  for (const [person, handle] of [['ada-lovelace', 'ada_builds'], ['grace-hopper', 'gracehopper'], ['edsger-dijkstra', 'edsger_d']]) assert.equal((await attachProfileHandle(account, { person, handle, provider: 'A provider' })).attached, true);
+  for (const [person, name, handle] of [['ada-lovelace', 'Ada Lovelace', 'ada_builds'], ['grace-hopper', 'Grace Hopper', 'gracehopper'], ['edsger-dijkstra', 'Edsger Dijkstra', 'edsger_d']]) await verifyFor(account, person, name, handle);
   await updateAccount(account, (record) => void keepHandles(record, [{ handle: 'unsurehq', owner: 'account', evidence: { kind: 'page', url: `https://${account}/`, tie: 'site_link', shown: 'X' } }]));
 
   const adas = idAt('2026-12-05T10:00:00Z');

@@ -40,7 +40,7 @@ import { dirname, join } from 'node:path';
 import { normalizeDomain, releaseId } from './domain.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, type CopyKind, type ProseDeps } from './prose.ts';
-import { findingTiming, latestDate, leadFinding, orderedFindings, standingOutreach, standsToday } from './signals.ts';
+import { findingTiming, latestDate, leadFinding, orderedFindings, standingOutreach, standingSignals, standsToday } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -419,9 +419,12 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   const chosen = personKey ?? account.outreach?.person ?? account.recommendation?.person;
   const person = chosen ? account.people[chosen] : undefined;
   if (!person?.publishedAt) return { ready: false as const, note: 'No contact is recommended for this account. Name the person to write to by key.', contacts: group.map((entry) => ({ key: entry.key, name: entry.name, title: entry.title })) };
-  // In the order the page lists them on the day the brief is read, with the same finding leading.
-  const findings = orderedFindings(account.signals, nowMs);
-  const lead = leadFinding(account.signals, nowMs);
+  // In the order the page lists them on the day the brief is read, with the same finding leading. A
+  // finding or a tool that is withheld is not in a brief: it rests on a post attributed to somebody on a
+  // provider’s word alone (standingSignals in lib/signals.ts), and a draft is never written from one.
+  const signals = standingSignals(account);
+  const findings = orderedFindings(signals, nowMs);
+  const lead = leadFinding(signals, nowMs);
   const timings = findings.map((finding) => findingTiming(finding, nowMs));
   const [drafts, notes, open] = [await draftsOf(domain), await notesOf(), await openOf(domain, nowMs)];
   const current = await currentKnowledge({ topics: TOPICS });
@@ -454,7 +457,7 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
       strongest: finding === lead || undefined,
       sources: finding.sources.map((source) => ({ url: source.url, date: source.date, publisher: source.publisher, author: source.author?.name, passage: source.passage })),
     })),
-    tools: (account.signals?.tools ?? []).map((tool) => ({ name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use })),
+    tools: (signals?.tools ?? []).map((tool) => ({ name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use })),
     ...(findings.length ? {} : { noEvidence: 'The account holds no published finding, so there is nothing to open a message with. Do not draft. Tell the rep that no evidence supports outreach yet.' }),
     // How to read each finding's `timing`, and what to tell the rep when none of them is current.
     ...(findings.length ? { timingGuide: TIMING_GUIDE } : {}),
@@ -497,7 +500,8 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   const long = overLimit('email', email.body) ?? overLimit('linkedin', linkedin);
   if (long) throw new Error(long[0].toUpperCase() + long.slice(1) + '.');
 
-  const held = account.signals?.findings ?? [];
+  // A withheld finding is not one a draft can rest on, so it is not among these.
+  const held = standingSignals(account)?.findings ?? [];
   const cited = [...new Set(input.findings ?? [])];
   if (!cited.length) throw new Error('A draft rests on at least one published finding. Cite the finding the message opens with, by the id read_brief gives. If the account holds none, do not draft.');
   const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
@@ -650,7 +654,9 @@ export async function polishDraft(domain: string, personKey: string, deps: Prose
   await savePolish(domain, draft.id, polish);
   const base = { status: polish.status, id: draft.id, email: draft.email, linkedin: draft.linkedin, ...(polish.detail ? { detail: polish.detail } : {}) };
   if (!waiting) return { ...base, note: 'The draft stands as you wrote it.' };
-  const findings = (await readAccount(domain))?.signals?.findings ?? [];
+  // Only findings that may be read: one a draft cited before it was withheld is not evidence for a rewrite.
+  const record = await readAccount(domain);
+  const findings = (record ? standingSignals(record) : undefined)?.findings ?? [];
   return {
     ...base,
     candidate,

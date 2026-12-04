@@ -41,8 +41,10 @@ const person = (key, name, title) => ({
   phone: { status: 'pending' },
 });
 // Ada and Grace are published to the buying group. The account holds three verified X handles, each as
-// lib/x-signals.ts saves one: Grace's own, the company's, and that of Mira Stone, whom the company's team
-// page names and the account does not hold. Nothing is verified for Ada.
+// lib/x-signals.ts saves one: Grace's own, which an independent public page ties to her, the company's,
+// and that of Mira Stone, whom the company's team page names and the account does not hold. Nothing is
+// verified for Ada. A handle that only a provider's profile states is not verified: the tests at the end
+// of this file hold what that means for a post on it.
 const seed = (site) =>
   updateAccount(
     site,
@@ -52,7 +54,7 @@ const seed = (site) =>
       const held = (record) => ({ ...record, verifiedAt: AT, runId: account.run.id });
       account.x = {
         handles: [
-          held({ handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'grace-hopper' } }),
+          held({ handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'anchor', url: 'https://github.com/grace-hopper', anchor: 'GitHub profile', shown: 'Grace Hopper gives x.com/gracehopper as their X account.', person: 'grace-hopper' } }),
           held({ handle: 'ExampleHQ', owner: 'account', evidence: { kind: 'page', url: `https://${site}/`, tie: 'site_link', shown: '[X](https://x.com/ExampleHQ)' } }),
           held({ handle: 'mirastone', owner: 'person', person: 'Mira Stone', evidence: { kind: 'page', url: `https://${site}/team`, tie: 'card', shown: '### Mira Stone [X](https://x.com/mirastone)' } }),
         ],
@@ -184,8 +186,10 @@ test('when X cannot be asked again, a receipt’s post is attributed by the acco
       (await sourcesOf(later.id)).map((entry) => [entry.checked, entry.provider, entry.author, entry.relation]),
       [
         ['provider', 'X', { name: 'Grace Hopper', key: 'grace-hopper' }, 'employee_statement'],
-        // A receipt is no more of a link to the company than a pasted address is.
-        ['provider', 'X', { name: 'Ada Lovelace (@someone_else)' }, 'press'],
+        // A receipt is no more of a link to the company than a pasted address is. The name it carries is
+        // not X's word either: a search saves a post under the name the account holds for whoever the
+        // handle was held for. So an account nothing ties to the company is named by its handle alone.
+        ['provider', 'X', { name: '@someone_else' }, 'press'],
       ],
     );
     assert.deepEqual(later.adjusted.map((entry) => entry.url), [theirs]);
@@ -304,4 +308,125 @@ test('what the account saved before is corrected when a fresh check refuses it, 
   account = await readAccount(site);
   const confirmed = byId(account.signals.findings, 'her-own');
   assert.deepEqual([confirmed.recordedAt, confirmed.runId, confirmed.people, confirmed.sources.map((entry) => [entry.relation, entry.author])], [READ, account.run.id, [GRACE], [['employee_statement', GRACE]]]);
+});
+
+// ---------------------------------------------------------------- A handle only a provider's profile states
+// The account's record of Grace's handle as a provider's profile gives it, and as the public check leaves
+// it once an independent page has confirmed it, with the provider that first suggested it kept beside it.
+const asCandidate = (site) =>
+  updateAccount(site, (account) => {
+    account.x.handles[0] = { handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'grace-hopper', profileUrl: 'https://www.linkedin.com/in/grace-hopper' }, verifiedAt: AT, runId: account.run.id };
+  });
+const asConfirmed = (site) =>
+  updateAccount(site, (account) => {
+    account.x.handles[0] = { handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence: { kind: 'anchor', url: 'https://github.com/grace-hopper', anchor: 'GitHub profile', shown: 'Grace Hopper gives x.com/gracehopper as their X account.', person: 'grace-hopper' }, verifiedAt: AT, runId: account.run.id, suggested: { by: 'Crustdata, through Deepline', at: AT, runId: account.run.id } };
+  });
+
+test('a post on a handle that only a provider’s profile states is nobody’s own words until an independent page confirms the handle', async () => {
+  const site = 'candidate.example.com';
+  await seed(site);
+  await asCandidate(site);
+  const hers = cite(address('gracehopper', HERS), words(HERS), { author: { name: 'Grace Hopper', role: 'VP of Engineering' }, supports: 'Grace Hopper says the last twelve services are the hard ones.' });
+  const finding = { title: 'Grace on the last twelve services', summary: 'A post says the last twelve Java 8 services are the hard ones.', kind: 'Engineering work', strength: 'weak', people: [{ name: 'Grace Hopper' }], sources: [hers] };
+
+  // X shows the post on that account, and the account is on the record for Grace. It is there on a
+  // provider's word alone, so the post is kept as a third party's: not her statement, not joined to her,
+  // and named as X shows the account, never by the name the account holds for her.
+  const first = await signals.publishFinding(site, finding, deps);
+  assert.deepEqual([first.published, first.sources, first.adjusted.map((entry) => entry.url), typeof first.peopleLeftOut], [true, 1, [address('gracehopper', HERS)], 'string']);
+  assert.match(first.adjusted[0].reason, /^@gracehopper is held for this account only as a candidate: a provider’s profile states it, and nothing independent confirms whose it is\. So this post was saved as a third party’s \(press\), not as employee_statement\./);
+  assert.match(first.adjusted[0].reason, /It can be cited in their own voice once check_x_candidates confirms the handle\.$/);
+  const saved = async () => (await readAccount(site)).signals.findings.find((entry) => entry.id === first.id);
+  assert.deepEqual([(await saved()).people, (await saved()).sources.map((entry) => [entry.author, entry.relation])], [[], [[{ name: 'Amazing Grace (@gracehopper)' }, 'press']]]);
+  // Nor can it put a tool in use at the company.
+  const tool = { name: 'Cursor', category: 'Coding agent', team: 'Platform', adoption: 'in_use', use: 'The platform team reviews what Cursor writes.', people: [{ name: 'Grace Hopper' }], sources: [hers] };
+  await assert.rejects(signals.publishTool(site, tool, deps), /“Cursor” was not recorded as in use\..*support “reported” at most\. .*@gracehopper is held for this account only as a candidate/);
+  assert.deepEqual((await readAccount(site)).signals.tools, []);
+
+  // When X cannot be asked again, a search's receipt stands in for the post. The name on that receipt
+  // is the account's own name for whoever the handle was held for, which is the very attribution that is
+  // not confirmed. It is not put on the post.
+  await signals.saveReceipts(site, [{ url: address('gracehopper', LATER), provider: 'X', kind: 'post', text: RECEIVED.hers, author: { name: 'Grace Hopper' }, date: '2026-03-04' }]);
+  x.down = true;
+  try {
+    const later = await signals.publishFinding(site, { ...finding, title: 'Hiring to finish the Java 8 retirement', sources: [cite(address('gracehopper', LATER), RECEIVED.hers)] }, deps);
+    const kept = (await readAccount(site)).signals.findings.find((entry) => entry.id === later.id);
+    assert.deepEqual([kept.people, kept.sources.map((entry) => [entry.checked, entry.author, entry.relation])], [[], [['provider', { name: '@gracehopper' }, 'press']]]);
+  } finally {
+    x.down = false;
+  }
+
+  // The public check confirms the handle on a page of its own. The same post, published again, is now
+  // her statement, and she is named with it.
+  await asConfirmed(site);
+  const again = await signals.publishFinding(site, finding, deps);
+  assert.deepEqual([again.id, again.adjusted, again.peopleLeftOut], [first.id, undefined, undefined]);
+  assert.deepEqual([(await saved()).people, (await saved()).sources.map((entry) => [entry.author, entry.relation])], [[GRACE], [[GRACE, 'employee_statement']]]);
+});
+
+test('what was saved on a provider’s word is withheld from every reader, left as it was saved, and read again once the handle is confirmed', async () => {
+  const site = 'withheld.example.com';
+  await seed(site);
+  await asCandidate(site);
+  // Records as an earlier run saved them, while a provider's profile still counted as a verified handle:
+  // Grace's post as her own statement, alone and beside the company's own page, and a tool resting on it.
+  const READ = '2026-02-01T09:00:00.000Z';
+  const post = { url: address('gracehopper', HERS), canonical: 'x.com/gracehopper/status/' + HERS, publisher: 'X', date: '2026-03-03', passage: words(HERS), author: { ...GRACE, role: 'VP of Engineering' }, relation: 'employee_statement', supports: 'Grace Hopper says the last twelve services are the hard ones.', readAt: READ, checked: 'page' };
+  // The same post as a search of X cites it, by an address that names no account.
+  const unnamed = { ...post, url: address('i', HERS), canonical: 'x.com/i/status/' + HERS };
+  const blog = { url: `https://${site}/engineering/retiring-java-8`, canonical: `${site}/engineering/retiring-java-8`, publisher: site, date: '2026-01-12', passage: 'We are retiring every Java 8 service by June 30.', relation: 'company_engineering', supports: 'The platform team is retiring its Java 8 services.', readAt: READ, checked: 'page' };
+  const earlier = (record) => ({ ...record, recordedAt: READ, confirmedAt: READ, runId: 'an-earlier-run' });
+  const finding = (id, sources) => earlier({ id, title: 'Saved earlier: ' + id, summary: 'What an earlier run read in these sources about the platform team’s work.', kind: 'Tooling', strength: 'strong', people: [GRACE], sources });
+  const tool = (id, name, sources) => earlier({ id, name, category: 'Coding agent', team: 'Platform', adoption: 'in_use', use: 'The platform team uses it every day.', people: [GRACE], questions: [], sources });
+  const MESSAGE = 'Grace runs engineering day to day. Ask her which of the last twelve services is hardest.';
+  await updateAccount(site, (account) => {
+    account.signals = {
+      status: 'available',
+      runId: account.run.id,
+      startedAt: account.run.startedAt,
+      orgs: [],
+      findings: [finding('her-post', [post]), finding('her-post-and-blog', [blog, post]), finding('blog-only', [blog]), finding('her-post-unnamed', [unnamed])],
+      tools: [tool('devin--platform', 'Devin', [post]), tool('build-cache--platform', 'Build cache', [blog])],
+    };
+    account.outreach = { person: GRACE.key, message: MESSAGE, findings: ['her-post', 'blog-only'], at: READ, runId: 'an-earlier-run' };
+  });
+  const before = JSON.stringify((await readAccount(site)).signals);
+
+  // Every record that cites the post as hers is withheld whole, since what it says was written from it.
+  // What rests on the company's own page alone is read as ever.
+  let account = await readAccount(site);
+  assert.deepEqual(signals.withheldSignals(account), { findings: ['her-post', 'her-post-and-blog', 'her-post-unnamed'], tools: ['devin--platform'] });
+  assert.deepEqual([signals.standingSignals(account).findings.map((entry) => entry.id), signals.standingSignals(account).tools.map((entry) => entry.id)], [['blog-only'], ['build-cache--platform']]);
+  const back = signals.signalsReadback(account);
+  assert.deepEqual([back.findings.map((entry) => entry.id), back.tools.map((entry) => entry.id), back.withheld.findings, back.withheld.tools], [['blog-only'], ['build-cache--platform'], ['her-post', 'her-post-and-blog', 'her-post-unnamed'], ['devin--platform']]);
+  assert.match(back.withheld.note, /They come back by themselves once check_x_candidates confirms the handle\./);
+  // Nothing of the post is in what a reader is handed: not its words, not what it was said to show.
+  for (const leak of [words(HERS).slice(0, 40), 'Grace Hopper says', 'gracehopper']) assert.equal(JSON.stringify({ findings: back.findings, tools: back.tools }).includes(leak), false, leak);
+  // The recommendation rests on a withheld finding, so its sentences are withheld too. Who it named, and
+  // the finding it cites that still stands, are all that is handed on.
+  const recommended = signals.standingOutreach(account);
+  assert.deepEqual([recommended.person, 'message' in recommended, 'whyNow' in recommended, recommended.findings], [GRACE.key, false, false, ['blog-only']]);
+  assert.match(recommended.messageWithheld, /^A recommendation was saved for this account and is withheld\./);
+  // A withheld finding cannot be recommended on or named as the one to raise first.
+  await assert.rejects(signals.recommendOutreach(site, { person: GRACE.key, message: MESSAGE, findings: ['her-post'] }), /Not published findings: her-post\./);
+  await assert.rejects(signals.finishSignals(site, { top: 'her-post', stopReason: 'Every lane was searched.' }), /“her-post” is withheld: it cites a post on X as somebody’s own words on a handle nothing independent ties to them/);
+  // Through all of it the saved record is as it was: nothing is deleted and nothing rewritten.
+  assert.equal(JSON.stringify((await readAccount(site)).signals), before);
+
+  // Published again from a source that stands, a finding is saved without that post and is read again.
+  const reader = { http, read: async (url) => ({ content: '# Retiring Java 8\n\nWe are retiring every Java 8 service by June 30. The platform team owns the work.\n', url }) };
+  const republished = await signals.publishFinding(site, { id: 'her-post-and-blog', title: 'Saved earlier: her-post-and-blog', summary: 'The engineering blog gives every Java 8 service a retirement date of June 30.', kind: 'Tooling', strength: 'strong', sources: [{ url: blog.url, passage: blog.passage, relation: 'company_engineering', supports: blog.supports }] }, reader);
+  assert.deepEqual([republished.id, typeof republished.updated, republished.sources], ['her-post-and-blog', 'string', 1]);
+  account = await readAccount(site);
+  assert.deepEqual([signals.withheldSignals(account), signals.standingSignals(account).findings.map((entry) => entry.id).sort()], [{ findings: ['her-post', 'her-post-unnamed'], tools: ['devin--platform'] }, ['blog-only', 'her-post-and-blog']]);
+
+  // The public check confirms the handle. Everything that was withheld is read again, as it was saved,
+  // with nothing published again for it.
+  await asConfirmed(site);
+  account = await readAccount(site);
+  assert.deepEqual(signals.withheldSignals(account), { findings: [], tools: [] });
+  const restored = signals.signalsReadback(account);
+  assert.deepEqual([restored.findings.map((entry) => entry.id).sort(), restored.tools.map((entry) => entry.id).sort(), 'withheld' in restored], [['blog-only', 'her-post', 'her-post-and-blog', 'her-post-unnamed'], ['build-cache--platform', 'devin--platform'], false]);
+  assert.deepEqual(account.signals.findings.find((entry) => entry.id === 'her-post'), JSON.parse(before).findings.find((entry) => entry.id === 'her-post'));
+  assert.deepEqual([signals.standingOutreach(account).message, signals.standingOutreach(account).findings], [MESSAGE, ['her-post', 'blog-only']]);
 });

@@ -134,7 +134,55 @@ const SOCIAL = /^(?:(?:x|twitter|x twitter|twitter x|x formerly twitter|x com|tw
 const social = (label: string) => SOCIAL.test(label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim());
 const NON_STAFF = /investor|backed|backer|angel|advisor|adviser|board|customer|testimonial|partner|alumni|contributor|community|friend|press|wall of love|loved by|what people say|portfolio|speaker|guest|sponsor/i;
 
+// The accounts of one service that a page links, read by the rules above. X is the service these rules
+// were written for. A team page links each person's GitHub account in the same blocks, and it is read
+// the same way, so that an account a page puts under one name is that person's by the page's own layout.
+//   on, bare   a line that may link such an account, and an address written out with no link around it
+//   idOf       the account an address leads to, or nothing when it is not an account's own page
+//   words      what a link's text calls the service, as it follows a name: “Jane Doe on X”
+//   own        whether an account is the company's own, which is never a person's
+//   social     whether a link's text is how a site names its own account there
+type Service = { host: string; on: RegExp; bare: RegExp; idOf: (address: string) => string | undefined; words: string; own: (id: string, company: Company) => boolean; social: (label: string) => boolean };
+const X_SERVICE: Service = { host: 'x.com', on: /(?:x|twitter)\.com\//i, bare: BARE, idOf: (address) => profileHandle(address), words: 'x|twitter', own: (id, company) => companyLike(id, company), social };
+
+// Paths on GitHub that are not anybody's account.
+const NOT_ACCOUNTS = new Set(
+  'about apps blog collections codespaces contact copilot customer-stories enterprise events explore features issues join login logout marketplace new notifications orgs organizations pricing pulls readme search security sessions settings signup site sponsors team topics trending'.split(' '),
+);
+// The account a link leads to on GitHub: its own page and nothing below it. A repository, an
+// organisation's listing or a page of GitHub's own names nobody's account.
+export function githubLogin(address: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return undefined;
+  }
+  if (!/^(?:www\.)?github\.com$/i.test(url.hostname)) return undefined;
+  const path = url.pathname.split('/').filter(Boolean);
+  if (path.length !== 1 || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(path[0])) return undefined;
+  return NOT_ACCOUNTS.has(path[0].toLowerCase()) ? undefined : path[0];
+}
+const GITHUB_SOCIAL = /^(?:github(?: (?:icon|logo|link|profile|account|page|com))?|follow(?: us)? on github)?$/;
+// The GitHub accounts a page of the company's own site puts under one person's name. `orgs` are the
+// organisations the account holds as the company's, in lower case: an organisation is not a person.
+// Only `members` is a tie. A member's `handle` is the account's login.
+export function readPageGithub(markdown: string, company: Company, orgs: string[] = []): PageHandles {
+  return readPageLinks(markdown, company, {
+    host: 'github.com',
+    on: /github\.com\//i,
+    bare: /https?:\/\/(?:www\.)?github\.com\/[^\s)>\]"']*/gi,
+    idOf: githubLogin,
+    words: 'github',
+    own: (id, owner) => orgs.includes(id.toLowerCase()) || companyLike(id.replace(/-/g, ''), owner),
+    social: (label) => GITHUB_SOCIAL.test(label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()),
+  });
+}
+
 export function readPageHandles(markdown: string, company: Company): PageHandles {
+  return readPageLinks(markdown, company, X_SERVICE);
+}
+function readPageLinks(markdown: string, company: Company, service: Service): PageHandles {
   const lines = markdown.split(/\r?\n/).slice(0, 4000);
   const cardOf: (Card | undefined)[] = [];
   const sectionOf: (string | undefined)[] = [];
@@ -208,15 +256,17 @@ export function readPageHandles(markdown: string, company: Company): PageHandles
     while (from > 0 && at - from < 6 && lines[from - 1].trim()) from--;
     while (to < lines.length - 1 && to - at < 6 && lines[to + 1].trim()) to++;
     for (const line of lines.slice(from, to + 1))
-      for (const match of line.matchAll(LINK)) if (!profileHandle(match[2]) && firstParty(match[2]) && !words.some((word) => match[2].toLowerCase().includes(word))) return true;
+      for (const match of line.matchAll(LINK)) if (!service.idOf(match[2]) && firstParty(match[2]) && !words.some((word) => match[2].toLowerCase().includes(word))) return true;
     return false;
   };
 
   const mentions: Mention[] = [];
+  // A link's text that names the person and then the service: “Jane Doe on X”, “Jane Doe’s X”.
+  const [onService, ownService] = [new RegExp(`(?:['’]s)?\\s+(?:on|at)\\s+(?:${service.words})\\b.*$`, 'i'), new RegExp(`['’]s\\s+(?:${service.words})\\b.*$`, 'i')];
   const mention = (handle: string, line: number, rawLabel: string) => {
     const label = plain(rawLabel.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'));
     const card = cardOf[line];
-    const labelled = personName(label.replace(/(?:['’]s)?\s+(?:on|at)\s+(?:x|twitter)\b.*$/i, '').replace(/['’]s\s+(?:x|twitter)\b.*$/i, ''));
+    const labelled = personName(label.replace(onService, '').replace(ownService, ''));
     const found: Mention = { handle, line, label, card, state: 'free' };
     if (card && labelled && !sameName(labelled, card.name)) Object.assign(found, { state: 'conflict', name: card.name });
     else if (card && card.kind !== 'item' && card.kind !== 'row' && navigation(line, card.name)) Object.assign(found, { state: 'nav', name: card.name });
@@ -225,15 +275,15 @@ export function readPageHandles(markdown: string, company: Company): PageHandles
     mentions.push(found);
   };
   lines.forEach((line, at) => {
-    if (!/(?:x|twitter)\.com\//i.test(line)) return;
+    if (!service.on.test(line)) return;
     let rest = line;
     for (const match of line.matchAll(LINK)) {
       rest = rest.replace(match[0], ' ');
-      const handle = profileHandle(match[2]);
+      const handle = service.idOf(match[2]);
       if (handle) mention(handle, at, match[1]);
     }
-    for (const match of rest.matchAll(BARE)) {
-      const handle = profileHandle(match[0].replace(/[.,;:!?]+$/, ''));
+    for (const match of rest.matchAll(service.bare)) {
+      const handle = service.idOf(match[0].replace(/[.,;:!?]+$/, ''));
       if (handle) mention(handle, at, '');
     }
   });
@@ -242,19 +292,19 @@ export function readPageHandles(markdown: string, company: Company): PageHandles
   const said = (line: number) => plain(lines[line]).replace(/^(?:#{1,6}|[-*+]|\d{1,3}[.)])\s+/, '');
   const shown = (found: Mention) => {
     const where = found.card && found.card.at !== found.line ? said(found.card.at).slice(0, 90) + ' … ' : '';
-    return `${where}${said(found.line).slice(0, 110) || 'A link with no text'} → x.com/${found.handle}`;
+    return `${where}${said(found.line).slice(0, 110) || 'A link with no text'} → ${service.host}/${found.handle}`;
   };
   const byHandle = new Map<string, Mention[]>();
   for (const found of mentions) byHandle.set(found.handle.toLowerCase(), [...(byHandle.get(found.handle.toLowerCase()) ?? []), found]);
-  // The X accounts each block links, leaving the company's own aside.
+  // The accounts each block links, leaving the company's own aside.
   const inCard = new Map<Card, Set<string>>();
-  for (const found of mentions) if (found.state === 'tied' && found.card && !companyLike(found.handle, company)) inCard.set(found.card, (inCard.get(found.card) ?? new Set<string>()).add(found.handle.toLowerCase()));
+  for (const found of mentions) if (found.state === 'tied' && found.card && !service.own(found.handle, company)) inCard.set(found.card, (inCard.get(found.card) ?? new Set<string>()).add(found.handle.toLowerCase()));
 
   const result: PageHandles = { account: [], members: [], unattributed: [] };
   const siteLinks: { handle: string; shown: string }[] = [];
   for (const list of byHandle.values()) {
     const { handle } = list[0];
-    if (companyLike(handle, company)) {
+    if (service.own(handle, company)) {
       result.account.push({ handle, why: 'name', shown: shown(list[0]) });
       continue;
     }
@@ -265,7 +315,7 @@ export function readPageHandles(markdown: string, company: Company): PageHandles
     const leave = (reason: string) => void result.unattributed.push({ handle, near, reason, shown: shown(list[0]) });
     if (list.some((found) => found.state === 'conflict')) leave(`The link’s own text names someone other than “${near}”, whose block it sits in.`);
     else if (tied.length === list.length && names.size === 1) {
-      if (tied.some((found) => found.card && inCard.get(found.card)!.size > 1)) leave(`The block for “${near}” links more than one X account, so the page does not say which is theirs.`);
+      if (tied.some((found) => found.card && inCard.get(found.card)!.size > 1)) leave(`The block for “${near}” links more than one ${service === X_SERVICE ? 'X' : 'such'} account, so the page does not say which is theirs.`);
       else {
         // The layout is the stronger tie. A link's own text is used when there is nothing else.
         const first = tied.find((found) => found.tie !== 'label') ?? tied[0];
@@ -273,7 +323,7 @@ export function readPageHandles(markdown: string, company: Company): PageHandles
       }
     } else if (names.size > 1) leave('The page links it under more than one name.');
     else if (tied.length) leave(`It is linked under “${near}” and also elsewhere on the page, so the page does not say whose it is.`);
-    else if (free.some((found) => social(found.label))) siteLinks.push({ handle, shown: shown(free.find((found) => social(found.label))!) });
+    else if (free.some((found) => service.social(found.label))) siteLinks.push({ handle, shown: shown(free.find((found) => service.social(found.label))!) });
     else if (free.length) leave('The page links to it with nothing that ties it to the company or to a named person.');
     else leave(`It sits among the site’s own links under “${near}”, so it may be the site’s or theirs.`);
   }

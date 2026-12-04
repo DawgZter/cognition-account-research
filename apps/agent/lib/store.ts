@@ -347,8 +347,11 @@ export type AgenticTool = {
   confirmedAt: string;
   runId: string;
 };
-// A GitHub organisation looked up for the account. `confirmed` says what ties it to the company: its
-// profile lists the account's domain, or a page on the company's own site links to it.
+// A GitHub organisation looked up for the account. `confirmed` says what was found to tie it to the
+// company when it was saved: its profile lists the account's domain, or a page on the company's own site
+// links to it. Whether it stands as the company's is read through lib/github-orgs.ts and never from this
+// word alone: `site` stands only for an account that carries the company's name, and a record saved
+// before that rule says `site` for every account a company page linked.
 export type GithubOrg = { name: string; website?: string; confirmed?: 'profile' | 'site'; checkedAt: string };
 export type Signals = {
   status: 'pending' | 'available' | 'error';
