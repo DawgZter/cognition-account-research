@@ -1,9 +1,10 @@
-// Outreach in Slack: the private review of a saved draft, and the rep's own press that sends it.
+// Outreach in Slack: the private review of what a rep asked to send, and the rep's own press that sends it.
 //
-// A rep asks in an account's thread for the email or the LinkedIn note to go out. The agent can do one
-// thing about that: ask for the rep to be shown a review (reviewFromTurn, agent/tools/review_outreach.ts).
-// The review is made from the saved records (lib/outreach-delivery.ts), so the agent passes no text and
-// no recipient, and it is shown to the rep who asked and to nobody else:
+// A rep asks in an account's thread for the email or the LinkedIn note to go out, to connect with someone
+// on LinkedIn with no note, or for the saved copy to go as a comment under that person's post. The agent
+// can do one thing about that: ask for the rep to be shown a review (reviewFromTurn,
+// agent/tools/review_outreach.ts). The review is made from the saved records (lib/outreach-delivery.ts),
+// so the agent passes no text and no address, and it is shown to the rep who asked and to nobody else:
 //
 //   in a channel         as a message only that rep can see
 //   in a direct message  as a message in the rep's own conversation with the app
@@ -20,12 +21,14 @@
 // Nothing here is reached by a message that nobody pressed a button on. The agent's turn can show a
 // review and can never act on one.
 import type { Http } from './gmail.ts';
+import { outreachContact } from './outreach.ts';
 import { gmailSignIn, linkedinSeat, mailboxOf, type AccountDeps, type Actor } from './outreach-accounts.ts';
 import { actOnOffer, prepareOffer, settingsOf, type Act, type Ask, type DeliveryDeps, type Offer, type Outcome } from './outreach-delivery.ts';
 import { channelAllowed, threadAccount, type SlackCall } from './slack-account.ts';
 import type { TurnAuth } from './slack-ambient.ts';
 import { mockPort } from './slack-api.ts';
 import { shownDate, type Block, type SlackMessage } from './slack-report.ts';
+import { linkedinSlug, profileUrl, type Conversation, type Member } from './unipile.ts';
 
 // The controls a review carries. Their clicks arrive at the Slack channel's `onInteraction`.
 export const OUTREACH_ACTION = {
@@ -33,6 +36,7 @@ export const OUTREACH_ACTION = {
   save: 'outreach_save',
   invite: 'outreach_invite',
   message: 'outreach_message',
+  comment: 'outreach_comment',
   fresh: 'outreach_fresh',
   discard: 'outreach_discard',
   // A link: to sign in, or to Gmail. Slack reports the click and there is nothing to do with it.
@@ -44,6 +48,7 @@ const PRESS: Record<string, Act | 'fresh' | 'discard'> = {
   [OUTREACH_ACTION.save]: 'save',
   [OUTREACH_ACTION.invite]: 'invite',
   [OUTREACH_ACTION.message]: 'message',
+  [OUTREACH_ACTION.comment]: 'comment',
   [OUTREACH_ACTION.fresh]: 'fresh',
   [OUTREACH_ACTION.discard]: 'discard',
 };
@@ -67,6 +72,8 @@ const section = (text: string): Block => ({ type: 'section', text: { type: 'mrkd
 const verbatim = (text: string): Block => ({ type: 'section', text: { type: 'plain_text', text: text.slice(0, 2900), emoji: false } });
 const button = (actionId: string, value: string, label: string, extra: Record<string, unknown> = {}): Block => ({ type: 'button', action_id: actionId, value, text: plain(clip(label, 70)), ...extra });
 const linkButton = (label: string, url: string): Block => ({ type: 'button', action_id: OUTREACH_ACTION.link, text: plain(label), url });
+// A link in the text, with nothing in its address that Slack would read as the end of it.
+const linked = (url: string, label: string) => `<${url.replace(/[<>|\s]/g, (character) => encodeURIComponent(character))}|${label}>`;
 // Slack asks once more before a press that sends, and says from whom and to whom.
 const confirming = (title: string, text: string, go: string) => ({ confirm: { title: plain(clip(title, 90)), text: plain(clip(text, 290)), confirm: plain(go), deny: plain('Cancel') } });
 const gmailAt = (mailbox: string, folder: 'sent' | 'drafts') => `https://mail.google.com/mail/?authuser=${encodeURIComponent(mailbox)}#${folder}`;
@@ -105,24 +112,51 @@ export function offerCard(offer: Offer, settings: { sendEmail: boolean }, why?: 
       ],
     };
   }
-  const head = [`*LinkedIn note to ${name}*  ·  <${offer.to.address}|profile>`, `From ${esc(offer.from.name)}`];
-  if (offer.sandbox) head.push(`Sandbox: this goes to the profile above, not to ${name}.`);
+  const kind = offer.kind ?? 'note';
   const sender = `${offer.from.name}’s LinkedIn`;
+  const who = name + (offer.to.title ? '  ·  ' + shown(offer.to.title, 100) : '');
+  const profile = linked(offer.to.address, 'profile');
+  const sandbox = offer.sandbox ? [`Sandbox: this goes to the profile above, not to ${name}.`] : [];
+  const controls = (...elements: Block[]): Block => ({ type: 'actions', block_id: 'outreach_actions', elements: [...elements, button(OUTREACH_ACTION.discard, offer.id, 'Discard')] });
+
+  // The saved copy as a comment: whose post, how the post opens, and the words that would go under it.
+  if (kind === 'comment' && offer.post) {
+    const reply = Boolean(offer.post.comment);
+    const author = shown(offer.post.author, 80);
+    return {
+      text: `Review: ${reply ? 'reply' : 'comment'} on ${clip(offer.post.author, 80)}’s post`,
+      blocks: [
+        section([`*${reply ? 'Reply under a comment on' : 'Comment on'} ${author}’s post*  ·  ${linked(offer.post.url, 'post')}`, `From ${esc(offer.from.name)}`, ...sandbox].join('\n')),
+        ...warning,
+        ...(offer.post.excerpt ? [section('The post opens: “' + shown(offer.post.excerpt, 280) + '”')] : []),
+        verbatim(offer.text),
+        controls(button(OUTREACH_ACTION.comment, offer.id, reply ? 'Post reply' : 'Post comment', { style: 'primary', ...confirming(reply ? 'Post this reply?' : 'Post this comment?', `In public, from ${sender}, on ${offer.post.author}’s post.`, 'Post') })),
+      ],
+    };
+  }
+  // An invitation with no note: a person, an account, and no words anywhere.
+  if (kind === 'connect')
+    return {
+      text: `Review: connection request to ${clip(offer.to.name, 80)}, with no note`,
+      blocks: [
+        section([`*Connection request to ${who}*  ·  ${profile}`, `From ${esc(offer.from.name)}, with no note`, ...sandbox].join('\n')),
+        ...warning,
+        controls(button(OUTREACH_ACTION.invite, offer.id, 'Send invite', { style: 'primary', ...confirming('Send this invitation?', `An invitation to connect, with no note, from ${sender} to ${offer.to.name}.`, 'Send invite') })),
+      ],
+    };
+  // The saved note. It goes as an invitation to someone the rep is not connected with and as a message
+  // to someone they are, so the review offers the one that can go. Where LinkedIn did not say, both.
+  const connected = offer.relation === 'connected';
+  const apart = offer.relation === 'not_connected';
+  const invite = button(OUTREACH_ACTION.invite, offer.id, 'Send invite', { style: 'primary', ...confirming('Send this invite?', `An invitation to connect, with this note, from ${sender} to ${offer.to.name}.`, 'Send invite') });
+  const message = button(OUTREACH_ACTION.message, offer.id, connected ? 'Send message' : 'Send as message', { ...(connected ? { style: 'primary' } : {}), ...confirming('Send this message?', `A message from ${sender} to ${offer.to.name}.${connected ? '' : ' It goes only if you are already connected.'}`, 'Send message') });
   return {
-    text: `Review: LinkedIn note to ${clip(offer.to.name, 80)}`,
+    text: `Review: LinkedIn ${connected ? 'message' : 'note'} to ${clip(offer.to.name, 80)}`,
     blocks: [
-      section(head.join('\n')),
+      section([`*LinkedIn ${connected ? 'message' : 'note'} to ${who}*  ·  ${profile}`, `From ${esc(offer.from.name)}${connected ? ', who is connected with them' : apart ? ', who is not connected with them yet' : ''}`, ...sandbox].join('\n')),
       ...warning,
       verbatim(offer.text),
-      {
-        type: 'actions',
-        block_id: 'outreach_actions',
-        elements: [
-          button(OUTREACH_ACTION.invite, offer.id, 'Send invite', { style: 'primary', ...confirming('Send this invite?', `An invitation to connect, with this note, from ${sender} to ${offer.to.name}.`, 'Send invite') }),
-          button(OUTREACH_ACTION.message, offer.id, 'Send as message', confirming('Send this message?', `A message from ${sender} to ${offer.to.name}. It goes only if you are already connected.`, 'Send message')),
-          button(OUTREACH_ACTION.discard, offer.id, 'Discard'),
-        ],
-      },
+      controls(...(connected ? [message] : apart ? [invite] : [invite, message])),
     ],
   };
 }
@@ -132,15 +166,19 @@ export function stateCard(offer: Offer): SlackMessage {
   const name = shown(offer.to.name, 80);
   const email = offer.channel === 'email';
   const via = email ? 'Gmail' : 'LinkedIn';
-  const what = offer.act === 'save' ? 'draft' : offer.act === 'invite' ? 'invite' : offer.act === 'message' ? 'message' : offer.thread ? 'reply' : 'email';
-  if (offer.state === 'working') return noteCard(`${offer.act === 'save' ? 'Saving the draft' : 'Sending the ' + what + ' to ' + clip(offer.to.name, 80)}…`);
+  const commented = offer.act === 'comment';
+  const what = offer.act === 'save' ? 'draft' : offer.act === 'invite' ? 'invite' : offer.act === 'message' ? 'message' : commented ? (offer.post?.comment ? 'reply' : 'comment') : offer.thread ? 'reply' : 'email';
+  // A comment goes under a post, in public, and not to a person.
+  const under = commented ? `${clip(offer.post?.author ?? offer.to.name, 80)}’s post` : '';
+  if (offer.state === 'working') return noteCard(`${offer.act === 'save' ? 'Saving the draft' : commented ? `Posting the ${what} on ${under}` : 'Sending the ' + what + ' to ' + clip(offer.to.name, 80)}…`);
   if (offer.state === 'saved')
     return {
       text: `Saved to your Gmail drafts, to ${clip(offer.to.name, 80)}. Nothing was sent.`,
       blocks: [section(`*Saved to your Gmail drafts*  ·  to ${name}\nIn ${esc(offer.from.name)}. Nothing was sent.`), { type: 'actions', elements: [linkButton('Open drafts', gmailAt(offer.from.name, 'drafts'))] }],
     };
   if (offer.state === 'sent') {
-    if (!email) return { text: `${what === 'invite' ? 'Invite' : 'Message'} sent to ${clip(offer.to.name, 80)}`, blocks: [section(`*${what === 'invite' ? 'Invite' : 'Message'} sent to ${name}*\nFrom ${esc(offer.from.name)} on LinkedIn.`)] };
+    if (commented) return { text: `${what === 'reply' ? 'Reply' : 'Comment'} posted on ${under}`, blocks: [section(`*${what === 'reply' ? 'Reply' : 'Comment'} posted on ${esc(under)}*\nFrom ${esc(offer.from.name)} on LinkedIn.`), ...(offer.post ? [{ type: 'actions', elements: [linkButton('Open post', offer.post.url)] }] : [])] };
+    if (!email) return { text: `${what === 'invite' ? 'Invite' : 'Message'} sent to ${clip(offer.to.name, 80)}`, blocks: [section(`*${what === 'invite' ? 'Invite' : 'Message'} sent to ${name}*\nFrom ${esc(offer.from.name)} on LinkedIn${offer.kind === 'connect' ? ', with no note' : ''}.`)] };
     return {
       text: `${offer.thread ? 'Reply' : 'Email'} sent to ${clip(offer.to.name, 80)}`,
       blocks: [
@@ -150,6 +188,7 @@ export function stateCard(offer: Offer): SlackMessage {
     };
   }
   if (offer.state === 'unconfirmed') {
+    if (commented) return { text: `Not confirmed: the ${what} on ${under}`, blocks: [section(`:warning: *Not confirmed*\nLinkedIn did not confirm the ${what} on ${esc(under)}. Check the post before you write there again. It is not posted again from here.`)] };
     const look = offer.act === 'save' ? 'Check your drafts in Gmail. It is not saved again from here.' : `Check ${email ? 'Sent in Gmail' : 'LinkedIn'} before you write to them again. It is not sent again from here.`;
     return { text: `Not confirmed: the ${what} to ${clip(offer.to.name, 80)}`, blocks: [section(`:warning: *Not confirmed*\n${via} did not confirm the ${what} to ${name}. ${look}`)] };
   }
@@ -286,6 +325,63 @@ export async function reviewFromTurn(slack: SlackCall, auth: TurnAuth, ask: Ask,
   // Which mailbox was refused is the rep's to know and nobody else's.
   if (prepared.reason === 'not_allowed' && prepared.address) await privately(slack, where, noteCard(`You are signed in to Gmail as ${prepared.address}, which is not a mailbox this server sends from. Ask me to reconnect Gmail to sign in with another.`));
   return no(prepared.note + ' Nothing was sent. Tell the rep in one sentence.');
+}
+
+// ---------------------------------------------------------------- How the rep stands to a person on LinkedIn
+const STANDS = {
+  connected: 'connected',
+  pending: 'not connected yet: your invitation is waiting for their answer',
+  not_connected: 'not connected',
+  self: 'this is your own profile',
+  unknown: 'LinkedIn did not say whether you are connected',
+} as const;
+// What the rep's own LinkedIn account holds about one person: whether the two are connected, and the last
+// messages between them. The messages are the rep's own, so this is drawn for that rep and nobody else.
+export function relationshipCard(to: { name: string; title?: string; address: string }, from: string, member: Member, conversation: Conversation): SlackMessage {
+  const name = shown(to.name, 80);
+  const lines = conversation.messages.map((message) => `${message.mine ? 'You' : clip(to.name, 80)}${shownDate(message.at.slice(0, 10)) ? ', ' + shownDate(message.at.slice(0, 10)) : ''}: ${clip(message.text, 400)}`);
+  const none = conversation.state === 'unclear' ? 'LinkedIn holds more than one conversation with them, so none is shown here.' : 'No messages between you on LinkedIn.';
+  return {
+    text: `LinkedIn: ${clip(to.name, 80)}, ${STANDS[member.relation]}`,
+    blocks: [
+      section([`*LinkedIn  ·  ${name}*${to.title ? '  ·  ' + shown(to.title, 100) : ''}  ·  ${linked(to.address, 'profile')}`, `As ${esc(from)}: ${STANDS[member.relation]}.`, lines.length ? '*Last messages*' : none].join('\n')),
+      ...(lines.length ? [verbatim(lines.join('\n\n'))] : []),
+    ],
+  };
+}
+// Shows the rep who asked how their own LinkedIn account stands to one person of the thread's account:
+// connected or not, an invitation waiting, and the last messages between them. It reads, as that rep's
+// account, and writes nothing. The agent is told whether they are connected and no more: what the two
+// have written to each other is the rep's, and stays in the message only they can see.
+export async function relationshipFromTurn(slack: SlackCall, auth: TurnAuth, ask: { domain: string; person?: string }, deps: OutreachDeps = {}): Promise<TurnResult> {
+  const no = (note: string): TurnResult => ({ posted: false, silent: false, note });
+  const turn = turnOf(auth);
+  if (!turn?.threadTs) return no(NOT_FROM_SLACK);
+  if (!channelAllowed(turn.channelId)) return no(NOT_HERE);
+  const bound = await threadAccount(turn.channelId, turn.threadTs);
+  if (!bound || bound.domain !== ask.domain) return no(bound ? `This thread belongs to ${bound.domain}, and only its own account is read here. Nothing was read.` : 'This thread has no account, so there is nobody to look up here. Nothing was read.');
+  const who = await outreachContact(ask.domain, ask.person);
+  if (!who.ready) return no(who.note + ' Nothing was read.');
+  const slug = settingsOf(deps).sandbox.linkedin ?? linkedinSlug(who.to.linkedinUrl);
+  if (!slug) return no(`No LinkedIn profile is on file for ${who.to.name}, so there is nothing to read. Say so in one sentence.`);
+  const seat = deps.seat ? await deps.seat(turn.actor) : await linkedinSeat(turn.actor, accountsOf(deps));
+  if (!seat.ok) {
+    if (seat.reason === 'error') console.error('The LinkedIn account could not be confirmed: ' + (seat.detail ?? ''));
+    return no((seat.reason === 'not_configured' ? 'LinkedIn is not set up on this server.' : seat.reason === 'not_connected' ? 'No LinkedIn account is connected for this rep on this server.' : 'The rep’s LinkedIn account could not be confirmed just now.') + ' Nothing was read. Say so in one sentence.');
+  }
+  let read: Conversation & { member: Member };
+  try {
+    read = await seat.client.conversation(seat.accountId, slug);
+  } catch (error) {
+    console.error('LinkedIn could not be read for a rep: ' + said(error));
+    return no('LinkedIn could not be read as the rep’s account just now. Say so in one sentence, and that they can ask again.');
+  }
+  const where: Where = { channelId: turn.channelId, threadTs: turn.threadTs, userId: turn.actor.userId };
+  const { member, ...conversation } = read;
+  if (!(await privately(slack, where, relationshipCard({ name: who.to.name, title: who.to.title, address: profileUrl(slug) }, seat.name, member, conversation)))) return no('Slack did not take the message, so the rep was shown nothing. Say so in one sentence.');
+  const stands = member.relation === 'connected' ? `The rep is connected with ${who.to.name} on LinkedIn.` : member.relation === 'pending' ? `The rep is not connected with ${who.to.name} yet: an invitation from the rep is waiting for an answer.` : member.relation === 'not_connected' ? `The rep is not connected with ${who.to.name} on LinkedIn.` : `LinkedIn did not say whether the rep is connected with ${who.to.name}.`;
+  if (isDirect(turn.channelId)) return { posted: true, silent: true, note: stands + ' It is posted, and it is the whole answer.' };
+  return { posted: true, silent: false, note: `${stands} That, and anything the two have written to each other, is in front of the rep in a message only they can see. Say whether they are connected in one short sentence and point to that message. You were not shown their messages: never describe, quote or guess at them.` };
 }
 
 // ---------------------------------------------------------------- Connections

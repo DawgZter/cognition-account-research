@@ -755,6 +755,39 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
   };
 }
 
+// ---------------------------------------------------------------- The person a rep means
+// One published person of an account, as a rep named them or as the account points to them, with the
+// contact the record holds today. It is what an action that needs no saved copy reads, such as a LinkedIn
+// invitation with no note, and how a name a rep used becomes a key (lib/outreach-delivery.ts).
+//
+// `wanted` is a key or a name, in whole or in part: “ada-lovelace”, “Ada Lovelace”, “Ada”, “lovelace”. It
+// has to name exactly one published person. With nobody named it is whoever the account's most recent
+// draft is to, then the first contact the record recommends, then the only published person. It never
+// chooses between people: more than one match, or no pointer at all, hands back who it could be.
+const folded = (value: string) => value.normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export async function outreachContact(domain: string, wanted?: string) {
+  const account = await readAccount(domain);
+  if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
+  const group = published(account);
+  const listed = (people: Person[]) => people.map((entry) => ({ key: entry.key, name: entry.name, title: entry.title }));
+  if (!group.length) return { ready: false as const, note: `The account at ${domain} has no published person.` };
+  let person: Person | undefined;
+  const asked = line(wanted);
+  if (asked) {
+    const words = folded(asked).split(' ').filter(Boolean);
+    const exact = group.filter((entry) => entry.key === asked.toLowerCase() || folded(entry.name) === folded(asked));
+    const matches = exact.length ? exact : words.length ? group.filter((entry) => words.every((word) => folded(entry.name).split(' ').includes(word))) : [];
+    if (matches.length > 1) return { ready: false as const, note: `“${asked}” could be more than one person at ${domain}: ${matches.map((entry) => `${entry.name} (${entry.key})`).join(', ')}. Ask the rep which, and name them by key.`, contacts: listed(matches) };
+    if (!matches.length) return { ready: false as const, note: `“${asked}” is not a published person at ${domain}. The published people are: ${group.map((entry) => `${entry.name} (${entry.key})`).join(', ')}.`, contacts: listed(group) };
+    person = matches[0];
+  } else {
+    const pointed = [(await draftsOf(domain, account)).at(-1)?.person, account.outreach?.person, account.recommendation?.person].map((key) => (key ? account.people[key] : undefined)).find((entry) => entry?.publishedAt);
+    person = pointed ?? (group.length === 1 ? group[0] : undefined);
+    if (!person) return { ready: false as const, note: `Nothing on record says which person at ${domain} is meant. Ask the rep who, and name them by key: ${group.map((entry) => `${entry.name} (${entry.key})`).join(', ')}.`, contacts: listed(group) };
+  }
+  return { ready: true as const, person: person.key, to: contactOf(person, domain) };
+}
+
 // ---------------------------------------------------------------- The draft a rep may send
 // The latest version saved for a person, or for whoever the account's most recent draft is to, with the
 // copy a rep is shown and the contact as the account record holds them today. This is all that sending

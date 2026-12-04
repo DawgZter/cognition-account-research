@@ -126,7 +126,7 @@ export async function gmailSignIn(actor: Actor, deps: AccountDeps = {}): Promise
 //   error           UniPile could not be asked, the pinned account is not a working LinkedIn account, or
 //                   it is not the member's the pin says it is
 // `name` is the name LinkedIn shows for the member the account belongs to, as UniPile reads it now.
-export type Seat = { ok: true; accountId: string; name: string; client: Pick<UnipileClient, 'invite' | 'message'> } | { ok: false; reason: 'not_configured' | 'not_connected' | 'error'; detail?: string };
+export type Seat = { ok: true; accountId: string; name: string; client: Pick<UnipileClient, 'member' | 'conversation' | 'invite' | 'message' | 'post' | 'comment'> } | { ok: false; reason: 'not_configured' | 'not_connected' | 'error'; detail?: string };
 export async function linkedinSeat(actor: Actor, deps: AccountDeps = {}): Promise<Seat> {
   const config = unipileConfig(deps.env);
   if (!config) return { ok: false, reason: 'not_configured' };
