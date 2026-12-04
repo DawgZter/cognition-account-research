@@ -48,8 +48,9 @@ const TIMEOUT_MS = 20_000;
 export type SearchReceipt = { backend: typeof SEARCH_BACKEND; mode: string; ok: boolean; results: number };
 export type SearchResult = { url: string; title?: string; publishDate?: string; excerpt: string };
 // Why no search ran. `unavailable`: this server has no model the Gateway can be asked for (stepModel
-// below), or the turn is not a Slack one. `not_called`: the step came back without the tool having been called. `failed`: the
-// request did not complete. The rest are the Gateway's own codes for a search it could not run.
+// below), or the turn is not a Slack one. `not_called`: the step came back without the tool having been
+// called. `failed`: the request did not complete. The rest are the Gateway's own codes for a search it
+// could not run.
 const PROVIDER_CODES = ['api_error', 'configuration_error', 'execution_error', 'gateway_rate_limit', 'invalid_input', 'rate_limit', 'timeout', 'unknown', 'unknown_tool'] as const;
 export type SearchRefusal = 'unavailable' | 'not_called' | 'failed' | (typeof PROVIDER_CODES)[number];
 export type PublicSearch = { searched: true; receipt: SearchReceipt; results: SearchResult[]; note: string } | { searched: false; receipt: SearchReceipt; reason: SearchRefusal; note: string };
