@@ -15,6 +15,9 @@
 //      path adds (`openCardFromTurn`, agent/tools/open_account_card.ts). The card is the one a mention
 //      opens: the same record of the thread, the same offer, the same button. The tool researches
 //      nothing. Research starts when a rep presses the button on the card, and only then.
+//   4. A company asked for by name alone is searched for, offered and opened once the rep picks it
+//      (`FIND_COMPANY`). A mention and a direct message carry that same text, and the same tool opens
+//      the card for them.
 //
 // A server with no model cannot judge who a message is for, so there it hears nothing
 // (agent/channels/slack.ts).
@@ -41,26 +44,52 @@ export async function overheard(message: Unmentioned): Promise<Heard> {
 export const UNMENTIONED = [
   'This Slack message reached you without a mention. People in this channel also talk to each other, including in threads you have answered in.',
   'Before you call any tool or write anything, decide from the message and from what you have seen of this conversation whether it is meant for you.',
-  'It is meant for you only when that is clear: a request, a question, a correction or an answer put to the agent about a company’s account, its people, its findings or its drafts, including a short reply that only makes sense as an answer to you.',
+  'It is meant for you only when that is clear: a request, a question, a correction or an answer put to the agent about a company’s account, its people, its findings or its drafts, including a short reply that only makes sense as an answer to you, such as “yes”, “the first one” or “no, the other one” after you asked which company they mean.',
   'It is not meant for you when it is talk between people: a question or an instruction to a colleague, talk about you in the third person, thanks, an acknowledgement, an aside or chatter. A name without a mention still names a person. Being in a thread you answered in, or being about a company, does not make a message yours.',
   'If it is not meant for you, or you cannot tell, take no action because of it: no tool, no search, no delegation and no text. If you were in the middle of work in this conversation, carry on with that work as before. Otherwise call no_reply and do nothing else.',
   'If it is clearly meant for you, handle it as the rest of this guidance describes.',
 ].join(' ');
-// After it, for a message whose thread has no account: one in the channel itself, or a reply in a
-// thread nobody opened an account in.
+// A company asked for by name, with no domain, in a thread that has no account. One text for every way
+// such a message arrives: a mention or a direct message (WITHOUT_DOMAIN in agent/channels/slack.ts) and
+// a message that mentions nobody (WITHOUT_ACCOUNT below). The ways in used to carry rules of their own,
+// and those forbade the search and the card this asks for.
+//
+// The agent searches with the one search it has (public_search), offers what the results show, and
+// opens the card only for the company the rep picks. The rep's pick is usually a reply with no mention,
+// so it comes back through this same text. The card is the offer a domain opens: research still starts
+// only from its button.
+export const FIND_COMPANY = [
+  'If it asks you to research, look into or open one company and gives a name with no website domain, find out which company it means. Do not ask the rep for the domain first.',
+  'Call public_search once, with the name and anything the rep said that tells the company apart, such as what it sells, its industry or where it is based.',
+  'From the results, offer the companies the rep could mean: three at most, numbered, each on a line of its own with its name, its website domain and one fact from the results that tells it apart from the others. Then ask which one they mean. When the results show one company that fits, offer that one and ask whether it is the one.',
+  'Every domain you offer is one the results show: the site of a result’s url when that page is the company’s own, or a domain a result’s title or excerpt gives as the company’s site. Never give a domain from memory and never make one from the name. A company whose own domain no result shows is offered without one, and you say that its domain did not come up.',
+  'Offering opens no card: a company you found is not yet the one the rep means.',
+  'When the rep answers with a correction or more detail, such as “no, the insurtech one”, call public_search again with it and offer again.',
+  'When the rep picks a company you offered in this conversation, with “yes”, “the first one”, its name or its domain, call open_account_card with the domain you offered for it and nothing else. When they answer with a website domain of their own, call it with that domain. When the one they pick has no domain from the results, ask for its domain.',
+  'The card is posted in this thread and is the whole answer: your turn ends when it is posted. It researches nothing. Research starts only when the rep presses the button on the card, so never say research has started.',
+  'When a pick arrives and this conversation shows no companies you offered, say so in one sentence and ask for the company’s name or domain again.',
+  'When public_search answers with searched false, say that you could not search just now and ask for the company’s website domain. When it ran and no result fits what the rep described, say that the search did not find the company, and ask for its domain or for something more that tells it apart. Never guess a domain.',
+].join(' ');
+// What the tools are for where no account is held. One text for the same reason.
+export const NO_ACCOUNT_LIMITS =
+  'You hold no account here, so call no research tool and delegate to nobody. public_search is here only to find which company a rep means, and open_account_card only for a company whose domain the rep gave or that the rep picked from the ones you offered.';
+// After UNMENTIONED, for a message whose thread has no account: one in the channel itself, or a reply in
+// a thread nobody opened an account in.
 export const WITHOUT_ACCOUNT = [
   'The thread this message is in has no account.',
   'If the message clearly asks you to research, look into or open one company and gives its website domain, call open_account_card with that domain and nothing else. It posts the account’s card under the message, and the card is the whole answer: your turn ends when it is posted. It researches nothing. Research starts only when the rep presses the button on the card, so never say research has started.',
-  'If it clearly asks you for one company and gives a name with no domain, ask for the domain in one sentence. Never guess a domain.',
+  FIND_COMPANY,
   'If it names more than one company, say that each needs a message of its own.',
-  'Anything else that is clearly put to you, answer in a sentence or two of plain text. You hold no account here, so call no research tool, delegate to nobody and do not search the web.',
+  'Anything else that is clearly put to you, answer in a sentence or two of plain text.',
+  NO_ACCOUNT_LIMITS,
   'A question about a competing tool or the agentic-tools market is one you can answer here, from the cognition-competition skill and competitive_reference. They are Cognition’s dated research and neither research nor a search: give the research’s date, and say nothing about which tools any company uses.',
 ].join(' ');
 
 // ---------------------------------------------------------------- Opening a card from a turn
 // The turn's own message, carried beside what Eve records of the Slack message that started it: the
 // conversation, the thread and the author. The tool reads where to post from these and from nothing the
-// model wrote.
+// model wrote. A mention or a direct message that reaches the agent with no account carries it too
+// (agent/channels/slack.ts), so the card a rep's pick opens is on record under the message that picked.
 export const MESSAGE_TS = 'message_ts';
 type Attributes = Readonly<Record<string, string | readonly string[]>>;
 export const heardAuth = <Auth extends { readonly attributes: Attributes }>(auth: Auth, messageTs: string): Auth => ({ ...auth, attributes: { ...auth.attributes, [MESSAGE_TS]: messageTs } });

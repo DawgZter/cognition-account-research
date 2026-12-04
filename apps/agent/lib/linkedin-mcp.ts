@@ -455,6 +455,6 @@ export async function readFromTurn(slack: SlackCall, auth: TurnAuth, ask: { acti
   if (read.reason === 'not_connected') return signIn();
   if (read.reason === 'not_allowed') return { ok: false, reason: read.reason, actions, note: 'That is not a read action the rep has here, so nothing was read. Only the actions listed can be called, and nothing that writes to LinkedIn is among them.' };
   if (read.reason === 'bad_input') return { ok: false, reason: read.reason, actions: actions.filter((action) => action.name === ask.action), note: `The input does not fit the action, so nothing was read. ${read.detail ?? ''}`.trim() };
-  if (read.reason === 'refused') return { ok: false, reason: read.reason, note: `LinkedIn’s side did not make the read. It said: ${read.detail || 'nothing more'}. Tell the rep in one sentence.` };
+  if (read.reason === 'refused') return { ok: false, reason: read.reason, note: `LinkedIn’s side did not make the read. ${read.detail ? `It said: “${read.detail}”` : 'It gave no reason.'} Tell the rep in one sentence.` };
   return { ok: false, reason: read.reason, note: REFUSED.error };
 }
