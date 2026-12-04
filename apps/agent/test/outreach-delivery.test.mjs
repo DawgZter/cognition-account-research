@@ -375,6 +375,95 @@ test('only a draft that has been through Prose and the agent’s review is put i
   await none(/Prose was asked and did not answer/);
 });
 
+test('a draft written for a recommendation is sent only while that recommendation stands, and a draft that selected none still is', async () => {
+  const domain = 'replaced-advice.example';
+  await researched(domain);
+  const mail = gmail();
+  const deps = { settings: settings(), mailbox: mail.mailbox };
+  const advice = { person: 'ada-lovelace', message: 'Ada leads engineering. Ask her how the last Java 8 services are staffed.', findings: [JAVA], at, runId: 'run' };
+  const record = (change) => store.updateAccount(domain, (account) => void change(account));
+  // The version a rep's selection carries, read where the specialist reads it.
+  const versionOf = async (who) => (await outreach.outreachBrief(domain, who)).recommended.version;
+  const to = (who = 'ada-lovelace') => prepareOffer({ domain, channel: 'email', person: who }, REP, PLACE, deps);
+  const refusedAsChanged = async () => {
+    const refused = await to();
+    assert.deepEqual([refused.ok, refused.reason, /^The latest draft to Ada Lovelace is not sent\. It was written for a recommendation that has since changed or been withdrawn/.test(refused.note)], [false, 'no_draft', true], refused.note);
+    // What the agent is handed holds none of the draft's words.
+    assert.doesNotMatch(JSON.stringify(refused), /Java 8|Itaú|libraries/);
+  };
+  const file = join(process.env.ACCOUNT_STORE_DIR, 'outreach', domain + '.json');
+  const keyed = () => JSON.parse(readFileSync(file, 'utf8')).drafts.map((entry) => [entry.id, typeof entry.recommendationKey]);
+
+  // A rep asks for a draft in a thread, on an account that recommends nobody yet. It selects nothing.
+  await save(domain);
+  assert.equal((await offered({ domain, channel: 'email' }, deps)).draft, 'ada-lovelace-v1');
+  // The account then recommends Ada. The draft was written for no recommendation and is held to none.
+  await record((account) => void (account.outreach = structuredClone(advice)));
+  assert.equal((await to()).offer.draft, 'ada-lovelace-v1');
+
+  // A draft written for that recommendation carries its key, and is what a review now shows.
+  await save(domain, { recommendationVersion: await versionOf('ada-lovelace') });
+  assert.deepEqual(keyed(), [['ada-lovelace-v1', 'undefined'], ['ada-lovelace-v2', 'string']]);
+  const offer = await offered({ domain, channel: 'email' }, deps);
+  assert.equal(offer.draft, 'ada-lovelace-v2');
+  // A later run that records the same recommendation again, unchanged, leaves the draft what it was.
+  await record((account) => void Object.assign(account.outreach, { at: '2026-12-08T00:00:00.000Z', runId: 'a-later-run' }));
+  assert.equal((await to()).offer.draft, 'ada-lovelace-v2');
+
+  // The recommendation is recorded again in other words. The draft written for the earlier one is the
+  // latest for Ada and is not put in a review, and the earlier draft does not come back in its place.
+  await record((account) => void (account.outreach.message = 'Ada leads engineering. Ask her who owns the libraries still to move.'));
+  await refusedAsChanged();
+  assert.equal((await prepareOffer({ domain, channel: 'email' }, REP, PLACE, deps)).reason, 'no_draft');
+  // The review made before the change closes at the rep's press, saying why, and nothing is written.
+  const closed = await actOnOffer(offer.id, press(), deps);
+  assert.deepEqual([closed.kind, closed.why], ['closed', 'The recommendation this draft was written for has changed since this review, so nothing was sent. Ask for a new draft.']);
+  assert.equal((await actOnOffer(offer.id, press({ act: 'save' }), deps)).kind, 'closed');
+  assert.equal(mail.writes().length, 0);
+  // It is still listed for whoever reads the record, with no copy. The draft that selected nothing has its copy.
+  const listed = (await outreach.outreachReadback(domain)).drafts.map((entry) => [entry.id, typeof entry.replaced, typeof entry.copy]);
+  assert.deepEqual(listed, [['ada-lovelace-v2', 'string', 'undefined'], ['ada-lovelace-v1', 'undefined', 'object']]);
+  // Recorded again exactly as it was, the same draft answers to it again: nothing was rewritten for this.
+  await record((account) => void (account.outreach.message = advice.message));
+  assert.equal((await to()).offer.draft, 'ada-lovelace-v2');
+  await record((account) => void (account.outreach.message = 'Ada leads engineering. Ask her who owns the libraries still to move.'));
+
+  // A draft for the recommendation as it now stands is the one that goes.
+  await save(domain, { recommendationVersion: await versionOf('ada-lovelace') });
+  const current = await offered({ domain, channel: 'email', person: 'ada-lovelace' }, deps);
+  assert.equal(current.draft, 'ada-lovelace-v3');
+
+  // A second suggestion has a draft of its own, held to its own recommendation and to no other.
+  await record((account) => void (account.additionalOutreach = [{ person: 'grace-hopper', message: 'Grace runs the platform team. Ask her which libraries are hardest to move.', findings: [JAVA], at, runId: 'run' }]));
+  await save(domain, { person: 'grace-hopper', recommendationVersion: await versionOf('grace-hopper') });
+  assert.deepEqual([(await outreach.latestDraft(domain, 'grace-hopper')).ready, (await outreach.latestDraft(domain, 'ada-lovelace')).draft.id], [true, 'ada-lovelace-v3']);
+  // The second suggestion is withdrawn. Its draft is not sent, and Ada's is untouched.
+  await record((account) => void delete account.additionalOutreach);
+  const withdrawn = await outreach.latestDraft(domain, 'grace-hopper');
+  assert.deepEqual([withdrawn.ready, withdrawn.replaced, (await to()).offer.draft], [false, 'grace-hopper-v1', 'ada-lovelace-v3']);
+
+  // The recommendation itself is withdrawn: the draft written for it is not sent either.
+  await record((account) => void delete account.outreach);
+  await refusedAsChanged();
+  const gone = await actOnOffer(current.id, press(), deps);
+  assert.deepEqual([gone.kind, /recommendation this draft was written for has changed/.test(gone.why), mail.writes().length], ['closed', true, 0]);
+  // A rep's own request, with no recommendation selected, is drafted and sent as it always was.
+  await save(domain);
+  const own = await offered({ domain, channel: 'email', person: 'ada-lovelace' }, deps);
+  assert.equal(own.draft, 'ada-lovelace-v4');
+  const sent = await actOnOffer(own.id, press(), deps);
+  assert.deepEqual([sent.kind, sent.offer.state, mail.writes().length], ['done', 'sent', 1]);
+
+  // A recommendation saved before it listed its findings is still one a draft can be written for and sent.
+  const older = 'older-advice.example';
+  await researched(older);
+  await store.updateAccount(older, (account) => void (account.outreach = { person: 'ada-lovelace', message: advice.message, at, runId: 'run' }));
+  const bare = (await outreach.outreachBrief(older, 'ada-lovelace')).recommended;
+  assert.deepEqual([typeof bare.version, bare.findings], ['string', []]);
+  await outreach.saveDraft(older, { ...DRAFT, recommendationVersion: bare.version }, { knowledge, prose: PROSE });
+  assert.equal((await offered({ domain: older, channel: 'email' }, deps)).draft, 'ada-lovelace-v1');
+});
+
 test('a version saved before Prose processed every draft is not sent until it has been through, and a review already made of it closes at the press', async () => {
   // A review of the latest version, made while that version was read as ready.
   const domain = 'before-prose.example';

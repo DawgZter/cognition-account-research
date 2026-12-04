@@ -38,17 +38,29 @@
 //     A version saved before this rule is under it too: it is shown and sent only where its own record
 //     shows the review of every part, and otherwise once it has been brought through like any other.
 //
+// One more thing holds for a draft written for a selected recommendation, which is how the account page
+// asks for every draft and how a rep in Slack asks for one by naming a recommendation. Such a draft
+// carries the key of the recommendation it was written for (`recommendationKey`), and answers to the
+// record only while that recommendation stands as it was: the same person, words and findings
+// (standingKey in lib/signals.ts). Once it is recorded again in other words, replaced or withdrawn, the
+// draft is kept and is no longer read as a draft for that person: it is not sent, not revised, not handed
+// to the next draft as the last one, and has no copy in the readback (staleSelection). A draft with no key
+// was asked for with no recommendation selected, a rep's own direction in a Slack thread or any draft saved
+// before a key was kept, and is read as it always was. Nothing is migrated for this, and a draft is read
+// again if the same recommendation is recorded again as it was.
+//
 // Nothing here sends a message, and nothing here writes to the account record. Drafts and notes are their
 // own documents beside the accounts: outreach/<domain>.json, which also holds the requests, and
-// outreach/feedback.json. The web draft dialog reads the first. Slack delivery reads the saved draft
-// when a rep opens their private review in lib/outreach-delivery.ts.
+// outreach/feedback.json. The web draft dialog reads the first, and selects by the recommendation its page
+// shows. Slack delivery reads the saved draft when a rep opens their private review in
+// lib/outreach-delivery.ts, through latestDraft.
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { normalizeDomain, releaseId } from './domain.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, proseStatus, type CopyKind, type ProseDeps } from './prose.ts';
-import { findingTiming, latestDate, leadFinding, orderedFindings, recommendationKey, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
+import { findingTiming, latestDate, leadFinding, orderedFindings, recommendationKey, savedOutreach, standingKey, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -228,6 +240,16 @@ const draftsOf = async (domain: string, account?: Account | null) => readable((a
 const notesOf = async () => (await load<FeedbackDoc>(FEEDBACK)).doc?.notes ?? [];
 const applies = (note: Note, domain: string) => note.scope === 'everywhere' || note.domain === domain;
 const latestFor = (drafts: Draft[], person: string) => drafts.filter((draft) => draft.person === person).sort((a, b) => b.version - a.version)[0];
+// Whether a draft was written for a recommendation that no longer stands as it was: it carries a key, and
+// that is not the key of what the record holds for its person today (standingKey). A draft with no key
+// selected no recommendation and is never one of these. With no account there is no recommendation at all.
+const staleSelection = (draft: Draft, account: Account | null) => Boolean(draft.recommendationKey) && (!account || standingKey(account, draft.person) !== draft.recommendationKey);
+// The latest version for a person among those that still answer to the record. This is what a request
+// with no recommendation selected goes on from: the brief's last draft, and the version a tool is asked
+// about when it is given no id. Sending does not use it, since there the latest version decides alone and
+// nothing earlier stands in for it (latestDraft).
+const latestStanding = (drafts: Draft[], account: Account | null, person: string) => latestFor(drafts.filter((draft) => draft.person === person && !staleSelection(draft, account)), person);
+const STALE_SELECTION = 'It was written for a recommendation that has since changed or been withdrawn, so it is not a draft for what the account recommends today.';
 // A turn that drafts is over in minutes. A request still open after this long is read as one whose turn
 // never reported its end, so no caller waits on it and it holds no feedback back. The record is not
 // rewritten on read, and an end that arrives late is still recorded.
@@ -509,9 +531,11 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   const [drafts, notes, open] = [await draftsOf(domain, account), await notesOf(), await openOf(domain, nowMs)];
   const current = await currentKnowledge({ topics: TOPICS });
   // The latest version that may be read. A later one that cites a withheld finding is not handed on, so
-  // none of its copy reaches the next draft.
+  // none of its copy reaches the next draft. For a selected recommendation it is the latest written for
+  // that recommendation as it stands. With none selected it is the latest that still answers to the
+  // record: one written for a recommendation that has since changed is not the last draft of anything.
   const selectedKey = version ? recommendationKey(savedOutreach(account, person.key)!) : undefined;
-  const last = latestFor(selectedKey ? drafts.filter((draft) => draft.recommendationKey === selectedKey) : drafts, person.key);
+  const last = selectedKey ? latestFor(drafts.filter((draft) => draft.recommendationKey === selectedKey), person.key) : latestStanding(drafts, account, person.key);
   const lastStands = last ? processingOf(last) : undefined;
   // A request that names somebody else is about their draft, and is in the brief for them.
   const asked = open.filter((request) => concerns(request, person.key) && (selectedKey ? request.recommendationKey === selectedKey : !request.recommendationKey));
@@ -835,13 +859,14 @@ const summed = (parts: Parts, review: Polish['review'], settled: Texts): Polish[
   return KINDS.some((kind) => settled[kind]) ? 'accepted' : 'declined';
 };
 
+// The version a polish tool is asked about. Named by id it is that version, and one written for a
+// recommendation that has since changed is refused: its copy is not brought through for advice the
+// account no longer gives. With no id it is the latest that still answers to the record, which is the
+// version the brief hands on as the last draft.
 async function draftForPolish(domain: string, account: Account | null, person: string, draftId?: string) {
   const drafts = await draftsOf(domain, account);
-  const draft = draftId ? drafts.find((entry) => entry.id === draftId && entry.person === person) : latestFor(drafts, person);
-  if (draft?.recommendationKey) {
-    const current = account && savedOutreach(account, person);
-    if (!current || recommendationKey(current) !== draft.recommendationKey) throw new Error('The recommendation changed. Read its brief before revising the copy.');
-  }
+  const draft = draftId ? drafts.find((entry) => entry.id === draftId && entry.person === person) : latestStanding(drafts, account, person);
+  if (draft && staleSelection(draft, account)) throw new Error('The recommendation changed. Read its brief before revising the copy.');
   return draft;
 }
 
@@ -1068,6 +1093,15 @@ export async function outreachContact(domain: string, wanted?: string) {
 // it and the agent has reviewed what Prose returned (processingOf). One that is waiting, failed or
 // skipped is not ready here either, so it is never put in a review to send, and a review made earlier
 // closes when the press finds the latest version is one of those. No earlier version stands in for it.
+//
+// Nor is a version sent for advice the account no longer gives. The latest version for the person is
+// chosen by the person alone, as a rep in a thread means it, and is then held to the recommendation it
+// was written for: one written for a selected recommendation is ready only while that recommendation
+// stands as it was (staleSelection). When it has been recorded again in other words, replaced by another
+// or withdrawn, there is no copy to send, `replaced` names the version and says that this is why, and a
+// review made earlier closes at the press. A version nobody selected a recommendation for carries no key
+// and is sent as it always was, whoever the account recommends today: that is a rep's own request in a
+// thread, and every draft saved before a key was kept.
 export async function latestDraft(domain: string, personKey?: string) {
   const account = await readAccount(domain);
   if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
@@ -1076,6 +1110,12 @@ export async function latestDraft(domain: string, personKey?: string) {
   if (!draft) return { ready: false as const, note: personKey ? `No draft is saved for “${personKey}” at ${domain}. Ask for one first.` : `No draft is saved for ${domain}. Ask for one first.` };
   const person = account.people[draft.person];
   if (!person?.publishedAt) return { ready: false as const, note: `${draft.to.name} is no longer a published person at ${domain}, so the draft to them is not sent.` };
+  if (staleSelection(draft, account))
+    return {
+      ready: false as const,
+      replaced: draft.id,
+      note: `The latest draft to ${draft.to.name} is not sent. ${STALE_SELECTION} Have outreach write a draft for the recommendation as review_account gives it now, or on the rep’s own direction, and give the rep that draft first.`,
+    };
   const stands = processingOf(draft);
   if (!stands.ready) return { ready: false as const, note: `The latest draft to ${draft.to.name} has not been through Prose and its review, so it has no copy to send. ${stands.note} Have outreach bring it through first, which asks Prose again, and give the rep the draft it returns.` };
   return { ready: true as const, draft, copy: copyOfDraft(draft), to: contactOf(person, domain) };
@@ -1098,14 +1138,19 @@ export async function latestDraft(domain: string, personKey?: string) {
 // reviewed and kept. A version that is `waiting`, `failed` or `skipped` has no `copy`, so a caller that
 // shows `copy` shows nothing of it. Its `email` and `linkedin` are the record of what was written and are
 // not for a rep. A rewrite nobody has reviewed is not in the answer at all (unreviewedOut).
+//
+// A version written for a recommendation that has since changed or been withdrawn has no `copy` either,
+// whatever its `processing`: `replaced` says why (staleSelection). It is listed, since it was saved and a
+// request can name it, and it is not what the account recommends today.
 export async function outreachReadback(domain: string, nowMs = Date.now()) {
-  const [drafts, notes, requests] = [await draftsOf(domain), await notesOf(), await requestsOf(domain, nowMs)];
+  const account = await readAccount(domain);
+  const [drafts, notes, requests] = [await draftsOf(domain, account), await notesOf(), await requestsOf(domain, nowMs)];
   return {
     domain,
     requests: requests.reverse(),
     drafts: [...drafts].reverse().map((draft) => {
       const { state, ready, note } = processingOf(draft);
-      return { ...unreviewedOut(draft), processing: { state, note }, ...(ready ? { copy: copyOfDraft(draft) } : {}) };
+      return { ...unreviewedOut(draft), processing: { state, note }, ...(staleSelection(draft, account) ? { replaced: STALE_SELECTION } : ready ? { copy: copyOfDraft(draft) } : {}) };
     }),
     feedback: notes.filter((note) => applies(note, domain)).reverse(),
   };

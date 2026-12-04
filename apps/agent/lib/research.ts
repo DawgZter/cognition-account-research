@@ -15,7 +15,7 @@ import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle, scriptedContext } from './roles.ts';
 import { placeLead, SEMANTIC_MAX_RESULTS, SEMANTIC_SOURCE, semanticLeads, semanticQuery, semanticSearchAllowance } from './semantic-people.ts';
-import { settleSignals, signalsReadback, standingOutreach } from './signals.ts';
+import { additionalOf, settleSignals, signalsReadback, standingOutreach } from './signals.ts';
 import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run, type SemanticLead } from './store.ts';
 import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgRetry, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { groupOnX } from './x-coverage.ts';
@@ -1387,10 +1387,14 @@ export async function reviewAccount(domain: string) {
     // to write now is handed on only while it still rests on current evidence, and is said to be withheld
     // when it does not.
     outreach: account.outreach ? { ...standingOutreach(account)!, recordedInThisRun: account.outreach.runId === run.id } : undefined,
-    additionalOutreach: (account.additionalOutreach ?? [])
-      .filter((entry) => account.people[entry.person]?.publishedAt)
-      .map((entry) => standingOutreach(account, Date.now(), entry.person))
-      .filter((entry) => entry?.message),
+    // A second suggestion kept beside it, for somebody else on evidence of their own, read by the same
+    // rules and with a version of its own. Most accounts hold none. One an earlier run kept is withdrawn
+    // when the recommendation is recorded again (recommendOutreach in lib/signals.ts). An entry that
+    // names the recommended person, or a person a second time, is the same recommendation and not listed.
+    additionalOutreach: additionalOf(account)
+      .filter((entry, index, all) => account.people[entry.person]?.publishedAt && entry.person !== account.outreach?.person && all.findIndex((other) => other.person === entry.person) === index)
+      .map((entry) => ({ ...standingOutreach(account, Date.now(), entry.person)!, recordedInThisRun: entry.runId === run.id }))
+      .filter((entry) => entry.message),
     outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
     outstanding: open ? outstanding : [],
     ...(open ? {} : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),

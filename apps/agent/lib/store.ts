@@ -432,6 +432,11 @@ export type Account = {
   // before that research existed, and every scripted pass. The page then says they are not collected.
   signals?: Signals;
   outreach?: Outreach;
+  // A second suggestion beside the recommended one, for somebody else on a finding the recommendation
+  // does not cite, in the same shape and read by the same rules (recommendSecondOutreach and additionalOf
+  // in lib/signals.ts). The agent keeps at most one, recorded in the same run as `outreach`. Absent on
+  // most accounts, and on every record saved before a second one was kept. A list saved before the agent
+  // had a tool for it was not checked by one, so a reader takes only the entries with a person and a note.
   additionalOutreach?: Outreach[];
 };
 

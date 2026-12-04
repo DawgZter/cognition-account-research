@@ -111,7 +111,7 @@ export const signalTools = {
   },
   recommend_outreach: {
     description:
-      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, using the verified buying group, saved tool evidence and published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today and works out the day it stops carrying it. No reason lasts a fixed time: each stands for the days it was judged useful for, or until the event it names has passed. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason, with `until`, the moment the page stops showing it. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation.',
+      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, using the verified buying group, saved tool evidence and published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today and works out the day it stops carrying it. No reason lasts a fixed time: each stands for the days it was judged useful for, or until the event it names has passed. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason, with `until`, the moment the page stops showing it. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation. A second suggestion saved beside the earlier one is then kept only when this run recorded it and it still names somebody else on a finding of its own. Otherwise it is withdrawn with the recommendation it stood beside, and the answer hands back its words in `secondWithdrawn`.',
     inputSchema: z.object({
       domain: domainInput,
       person: z.string().describe('Key of a published person, from review_account’s buying group.'),
@@ -144,4 +144,15 @@ export const signalTools = {
       findings: z.array(z.string()).max(4).optional().describe('Ids of the published findings this rests on. They are linked beside the recommendation.'),
     }),
   },
+} as const;
+
+// The second suggestion takes what the recommendation takes, and has to cite a finding. Its tool file is
+// agent/tools/recommend_second_outreach.ts, and what it refuses is held in lib/signals.ts.
+export const secondOutreachTool = {
+  description:
+    'Record a second suggestion beside the recommended outreach, for the account where the evidence points at two people for two different reasons. One recommendation is the normal case and most accounts end with one, so call this only when all of it holds, and it is refused otherwise: recommend_outreach has recorded the recommendation in this run; this is another published person; and it cites at least one published finding that the recommendation does not cite. Whether that finding bears on this person is yours to judge: cite one that a source ties to them or to work they own. Never add one to cover another role, to offer a fallback contact, because the buying group is large, or to put the same question to a second person. In everything else it is the same note under the same rules: one or two plain sentences for the rep on who this is and what to raise with them, never a message to send, the findings it rests on by id, and an optional reason to write now that names its one source. The overview shows it under the recommendation, and a rep can ask for a draft of its own. Calling it again replaces the second suggestion: there is never a third.',
+  inputSchema: signalTools.recommend_outreach.inputSchema.extend({
+    person: z.string().describe('Key of a published person other than the recommended one, from review_account’s buying group.'),
+    findings: z.array(z.string()).min(1).max(4).describe('Ids of the published findings this rests on, at least one of which the recommendation does not cite. They are linked beside the suggestion.'),
+  }),
 } as const;

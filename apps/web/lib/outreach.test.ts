@@ -403,6 +403,28 @@ test('a second suggestion has a draft of its own, read and asked for under its o
   assert.equal((await get('northwind.example', 'annie')).status, 409);
 });
 
+test('a recommendation saved with no list of findings still has its draft read and asked for', async () => {
+  // A record from before a recommendation listed what it rests on. Its key is of the record exactly as
+  // saved, which is what Eve computes for the same record, so the two still name the same advice.
+  const domain = 'bare.example';
+  const account = record(domain);
+  delete account.outreach.findings;
+  const bareKey = JSON.stringify(['mae', account.outreach.message, null, '', '']);
+  put(store, domain, { drafts: [saved('mae', 1, { recommendationKey: bareKey }), saved('mae', 2, { recommendationKey: maeKey })], requests: [] });
+  writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+  // The draft written for it is read, and is held to no opening finding since the advice cites none. A
+  // later draft written for the same words with findings listed is other advice, and is not it.
+  const [status, body] = await read(get(domain, 'mae'));
+  assert.deepEqual([status, body.person, body.draft?.id, body.writing, body.fresh], [200, 'mae', 'mae-v1', false, false]);
+  // And a draft is asked of the agent under that same key.
+  put(store, domain);
+  writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+  assert.deepEqual(await read(get(domain, 'mae')), [200, { person: 'mae', writing: false, fresh: true }]);
+  const admits = agent({ status: 202, body: { ok: true, request: 'request-1' } });
+  assert.equal((await post(domain, admits.ask)).status, 202);
+  assert.deepEqual(admits.calls.map((call) => call.init.body), [{ domain, person: 'mae', recommendationKey: bareKey }]);
+});
+
 test('changed advice makes the popup ask Eve once and a matching failure survives reopening', async () => {
   const domain = 'refresh.example';
   const account = record(domain);

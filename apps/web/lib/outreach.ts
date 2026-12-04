@@ -131,6 +131,8 @@ const HELD: Record<Exclude<DraftStanding, 'ready'>, string> = {
 export const CHECK_MS = 3 * 60_000;
 
 // Same wire format as Eve's admission and save paths. Republishing unchanged advice keeps the key.
+// Slack's review reads the same key from the same record (latestDraft in apps/agent/lib/outreach.ts), so
+// a draft written for advice that has since changed is neither shown here nor sent from there.
 function recommendationKey(r: Outreach) {
   return JSON.stringify([r.person, r.message, r.findings, r.whyNow ?? '', r.whyNowBasis?.until ?? '']);
 }
@@ -227,7 +229,9 @@ async function recommended(named: string, person: string | null, nowMs?: number)
   // Eve selects the primary for its person, otherwise the first additional recommendation for theirs.
   const saved = account.outreach?.person === o.person ? account.outreach : account.additionalOutreach?.find((r) => r?.person === o.person);
   if (!saved || saved.message !== o.text) return { refused: reply({ error: CHANGED }, 409) };
-  const selected = { key: recommendationKey(saved), findings: saved.findings };
+  // The key is of the record exactly as saved, so it stays what Eve computes for the same record. A
+  // recommendation saved with no list of findings cites none: its draft is held to no opening finding.
+  const selected = { key: recommendationKey(saved), findings: Array.isArray(saved.findings) ? saved.findings : [] };
   return { domain, m, person: o.person, selected, bundled: Boolean(account.bundled), readOnly: hosted() || Boolean(account.bundled) };
 }
 

@@ -3,15 +3,17 @@
 // the one place one can leave from, and it is built so that nothing leaves on a guess:
 //
 //   An offer is what one rep may approve.  It is made from the saved records and nothing a model wrote:
-//     the latest saved copy for a person (latestDraft in lib/outreach.ts), the recipient the account
+//     the latest saved copy for a person (latestDraft in lib/outreach.ts), which is none when that
+//     version was written for a recommendation that has since changed, the recipient the account
 //     record holds, and the sender read from the rep's own Gmail or pinned LinkedIn account
 //     (lib/outreach-accounts.ts). It is a document of its own, outreach-offers/<id>, and it names the one
 //     Slack user who may act on it. Making an offer writes to no provider and reaches nobody.
 //
 //   Only that rep's own press acts on it.  actOnOffer is called for a signed Slack click and for nothing
 //     else. It holds the click against the offer's rep and conversation, and against the records as they
-//     stand now: a newer draft, another recipient on file, another mailbox or a thread that has moved on
-//     closes the offer instead of sending what the rep did not see.
+//     stand now: a newer draft, a recommendation that has changed under the draft written for it, another
+//     recipient on file, another mailbox or a thread that has moved on closes the offer instead of sending
+//     what the rep did not see or what the account no longer recommends.
 //
 //   One press writes at most once.  The offer is taken in one step with the check that it may be
 //     (compare-and-set), and it remembers every click it has taken by Slack's id for the click, so a click
@@ -327,6 +329,7 @@ export type Outcome =
 const GONE = 'This review can no longer be used. Nothing was sent. Ask for it again.';
 const EXPIRED = 'This review is more than a day old, so nothing was sent. Ask for it again.';
 const SUPERSEDED = 'The draft or the contact on file has changed since this review, so nothing was sent. Ask for the review again.';
+const RECOMMENDATION_CHANGED = 'The recommendation this draft was written for has changed since this review, so nothing was sent. Ask for a new draft.';
 const DISCARDED = 'Discarded. Nothing was sent.';
 const NO_CLICK = 'Slack sent that press without its id, so it could not be told from a repeat and nothing was done. Press again.';
 const STORE = 'This could not be recorded just now, so nothing was sent. Press again.';
@@ -370,7 +373,10 @@ export async function actOnOffer(id: string, press: Press, deps: DeliveryDeps = 
     if (!slug || profileUrl(slug) !== offer.to.address || offer.text || offer.draft) return { kind: 'closed', why: SUPERSEDED };
   } else {
     const found = await latestDraft(offer.domain, offer.person);
-    if (!found.ready || found.draft.id !== offer.draft) return { kind: 'closed', why: SUPERSEDED };
+    // The version this review shows was written for a recommendation that has changed since: it is said
+    // as that, since asking for the same review again would only be refused.
+    if (!found.ready) return { kind: 'closed', why: 'replaced' in found && found.replaced === offer.draft ? RECOMMENDATION_CHANGED : SUPERSEDED };
+    if (found.draft.id !== offer.draft) return { kind: 'closed', why: SUPERSEDED };
     if (offer.channel === 'email') {
       const address = settings.sandbox.email ?? found.to.email?.toLowerCase();
       if (address !== offer.to.address || found.copy.body !== offer.text || (!offer.thread && found.copy.subject !== offer.subject)) return { kind: 'closed', why: SUPERSEDED };

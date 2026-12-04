@@ -22,7 +22,7 @@ import { normalizeDomain, sameSite } from './domain.ts';
 import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, reasonStands, span, stands, statesDate as wordsState } from './finding-end.ts';
 // Which GitHub accounts stand as the company's own. A link from the company's site is not enough alone.
 import { carriesCompanyName, companyOf, linkedAccounts, orgStanding, ownedOrgs } from './github-orgs.ts';
-import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type WhyNowBasis } from './store.ts';
+import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Person, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type WhyNowBasis } from './store.ts';
 // Which held X handle stands as verified, and which saved record is withheld for resting on one that does
 // not: the rule the page reads the same record by too.
 import { independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
@@ -412,12 +412,26 @@ function correctSaved(a: Account, stale: Stale): boolean {
   });
   // A recommendation does not go on citing a finding that was taken down, nor giving a reason to write
   // now whose own source was. The reason stays only while the source it was recorded on is still held,
-  // and no other source is put in its place.
-  if (changed && a.outreach) {
-    a.outreach.findings = a.outreach.findings.filter((id) => signals.findings.some((finding) => finding.id === id));
-    const basis = a.outreach.whyNowBasis;
-    const held = basis && a.outreach.findings.includes(basis.finding) && signals.findings.some((finding) => finding.id === basis.finding && finding.sources.some((source) => source.url === basis.url));
-    if (!held) Object.assign(a.outreach, { whyNow: undefined, whyNowBasis: undefined });
+  // and no other source is put in its place. The second suggestion is corrected as the first is.
+  if (changed) {
+    const emptied = new Set<Outreach>();
+    for (const saved of recommendations(a)) {
+      const before = Array.isArray(saved.findings) ? saved.findings : [];
+      const cited = before.filter((id) => signals.findings.some((finding) => finding.id === id));
+      if (Array.isArray(saved.findings)) saved.findings = cited;
+      if (before.length && !cited.length) emptied.add(saved);
+      const basis = saved.whyNowBasis;
+      const held = basis && cited.includes(basis.finding) && signals.findings.some((finding) => finding.id === basis.finding && finding.sources.some((source) => source.url === basis.url));
+      if (!held) Object.assign(saved, { whyNow: undefined, whyNowBasis: undefined });
+    }
+    // The first still names who to start with when it is left with nothing to cite. A second suggestion
+    // is one only for the evidence it rests on, so one this correction leaves citing nothing is withdrawn.
+    const beside = additionalOf(a);
+    if (beside.some((entry) => emptied.has(entry))) {
+      const kept = beside.filter((entry) => !emptied.has(entry));
+      if (kept.length) a.additionalOutreach = kept;
+      else delete a.additionalOutreach;
+    }
   }
   return changed;
 }
@@ -819,14 +833,18 @@ function withEnd(finding: Finding): Finding {
 // no longer holds, or whose source no longer states the month or the day, or the event, it was recorded
 // on, ends at once. The reason is never lengthened and never moved to another source, and what was
 // written stays on the record: only the moment it runs to changes, which is the one thing readers compare.
-// A resolved finding is left to them, since they withhold its reason whatever that moment is.
+// A resolved finding is left to them, since they withhold its reason whatever that moment is. A reason
+// saved with the second suggestion is held the same way as one saved with the recommendation.
 function holdReason(a: Account, finding: Finding) {
-  const basis = a.outreach?.whyNowBasis;
-  if (!a.outreach || !basis || basis.finding !== finding.id || resolved(finding)) return;
+  for (const saved of recommendations(a)) holdReasonOf(saved, finding);
+}
+function holdReasonOf(saved: Outreach, finding: Finding) {
+  const basis = saved.whyNowBasis;
+  if (!basis || basis.finding !== finding.id || resolved(finding)) return;
   const ends = (ms: number, days?: number) => {
     const was = Date.parse(basis.until);
     const until = new Date(Number.isNaN(was) ? ms : Math.min(was, ms)).toISOString();
-    if (until !== basis.until || (days !== undefined && days !== basis.days)) a.outreach!.whyNowBasis = { ...basis, ...(days !== undefined ? { days } : {}), until };
+    if (until !== basis.until || (days !== undefined && days !== basis.days)) saved.whyNowBasis = { ...basis, ...(days !== undefined ? { days } : {}), until };
   };
   const source = finding.sources.find((entry) => entry.url === basis.url);
   if (!source) return ends(Date.now());
@@ -1269,16 +1287,37 @@ const REASON_WITHHELD =
 // One thing withholds the whole recommendation, and not only its reason: a finding it cites is itself
 // withheld (standingSignals). Its sentences were written from that finding, so only who it named is
 // handed on, with the findings it cites that still stand.
+//
+// An account holds one recommendation, and at most now and then a second suggestion beside it, for
+// somebody else on evidence of their own (recommendSecondOutreach, below). The second is kept in
+// `additionalOutreach`, in the same shape, and is read by every rule here that the first is. A record saved
+// before a second one was kept has no list. A list saved before the agent had a tool for it was not
+// checked by one and can hold what is not a suggestion, so only an entry with a person and a note is read.
+export const additionalOf = (account: Pick<Account, 'additionalOutreach'>): Outreach[] =>
+  (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : []).filter((entry): entry is Outreach => Boolean(entry) && typeof entry.person === 'string' && typeof entry.message === 'string');
+// Every recommendation the record holds, the recommended one first. What corrects a saved recommendation
+// corrects each of these, so the second does not go on citing what the first was made to drop.
+const recommendations = (account: Account): Outreach[] => [...(account.outreach ? [account.outreach] : []), ...additionalOf(account)];
+// The recommendation saved for one person: the recommended one when it is theirs, otherwise the first
+// suggestion beside it that names them. With nobody named it is the recommended one.
 export function savedOutreach(account: Account, person?: string) {
-  return !person || account.outreach?.person === person
-    ? account.outreach
-    : account.additionalOutreach?.find((suggestion) => suggestion.person === person);
+  return !person || account.outreach?.person === person ? account.outreach : additionalOf(account).find((suggestion) => suggestion.person === person);
 }
 
 // The web popup matches these exact record contents. Republishing identical copy keeps its drafts.
 export const recommendationKey = (r: Outreach) => JSON.stringify([r.person, r.message, r.findings, r.whyNow ?? '', r.whyNowBasis?.until ?? '']);
 // A tool call can pin the version it read without carrying raw copy or an expired reason into the prompt.
 export const recommendationVersion = (key: string) => createHash('sha256').update(key).digest('hex');
+// The key of the recommendation that stands for one person today, or none: nothing is saved for them, or
+// what is saved rests on a withheld finding and is withheld with it. A draft written for a selected
+// recommendation carries the key it was written for, and answers to the record only while this is that
+// key (lib/outreach.ts). A recommendation recorded again in other words, on other findings or for somebody
+// else has another key, and one that was withdrawn has none. Whether a reason to write now has since
+// lapsed changes nothing here: the key is of the record as saved, which is what the page matches too.
+export function standingKey(account: Account, person: string): string | undefined {
+  const saved = savedOutreach(account, person);
+  return saved && !outreachWithheld(saved, withheldSignals(account)) ? recommendationKey(saved) : undefined;
+}
 
 type StandingOutreach = Pick<Outreach, 'person' | 'findings'> & Partial<Pick<Outreach, 'message' | 'whyNow' | 'whyNowBasis'>> & {
   version?: string;
@@ -1288,12 +1327,14 @@ type StandingOutreach = Pick<Outreach, 'person' | 'findings'> & Partial<Pick<Out
 export function standingOutreach(account: Account, nowMs = Date.now(), person?: string): StandingOutreach | undefined {
   const saved = savedOutreach(account, person);
   if (!saved) return undefined;
+  // A recommendation saved with no list of findings cites none. Its key is still of the record as saved.
+  const cited = Array.isArray(saved.findings) ? saved.findings : [];
   const withheld = withheldSignals(account);
-  if (outreachWithheld(saved, withheld)) return { person: saved.person, messageWithheld: OUTREACH_WITHHELD, findings: saved.findings.filter((id) => !withheld.findings.includes(id)) };
+  if (outreachWithheld(saved, withheld)) return { person: saved.person, messageWithheld: OUTREACH_WITHHELD, findings: cited.filter((id) => !withheld.findings.includes(id)) };
   const basis = saved.whyNowBasis;
   const closed = Boolean(basis && account.signals?.findings.some((finding) => finding.id === basis.finding && resolved(finding)));
   const stands = Boolean(saved.whyNow && reasonStands(basis, nowMs) && !closed);
-  return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
+  return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: cited };
 }
 
 // ---------------------------------------------------------------- Recommended outreach
@@ -1315,28 +1356,107 @@ function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, n
   if ('error' in basis) throw new Error(basis.error);
   return { finding: finding.id, url: source.url, passage: source.passage, date: source.date, ...basis };
 }
-// Records who the rep should write to and what about. It is the account agent's reading of the verified
-// people and the findings, in one or two sentences, and never a message to send. A reason to write now is
-// optional. When one is given it is tied to the source it rests on (above), and what it rests on is saved
-// with it and handed back. The person need not be the author of any source cited.
-export async function recommendOutreach(domain: string, input: OutreachInput, nowMs = Date.now()) {
+// What both recommendations are held to before anything is read: a note to the rep in one or two plain
+// sentences, never a message to send, with at most one sentence of reason.
+function noteOf(input: OutreachInput) {
   const message = clean(input.message);
   const whyNow = clean(typeof input.whyNow === 'string' ? input.whyNow : input.whyNow?.reason);
   if (/^(hi|hello|hey|dear)\b|^subject:/i.test(message)) throw new Error('This is a note to the rep about who to contact and why, not a message to send. Say it in one or two plain sentences.');
   if (sentences(message) > 2) throw new Error('Use one or two sentences.');
   if (whyNow && sentences(whyNow) > 1) throw new Error('Give the reason to write now in one sentence.');
-  const out: { saved?: Outreach } = {};
+  return { message, whyNow };
+}
+// One recommendation as it is saved, made from the open run's record: a published person, findings the
+// account holds and may read, and a reason tied to its one source. `also` holds a second suggestion to
+// what makes it one, and is checked before the reason, so a refusal names the first thing that is missing.
+function madeFor(a: Account, input: OutreachInput, note: { message: string; whyNow: string }, nowMs: number, also?: (person: Person, cited: string[]) => void): Outreach {
+  const person = a.people[input.person];
+  if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Recommend someone review_account lists in the buying group, by their key.`);
+  // A withheld finding is not one a recommendation can rest on, so it is not among these.
+  const held = standingSignals(a)?.findings ?? [];
+  const cited = [...new Set(input.findings ?? [])];
+  const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
+  if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
+  also?.(person, cited.slice(0, 4));
+  const basis = note.whyNow ? basisFor(held, cited.slice(0, 4), input.whyNow!, nowMs) : undefined;
+  return { person: person.key, message: note.message.slice(0, 360), whyNow: note.whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), at: now(), runId: a.run.id };
+}
+// Whether a suggestion is a second one beside a recommendation, and not the same one again: it is for
+// somebody else, and it cites at least one finding the recommendation does not. Two people on the same
+// evidence are one recommendation and a second name, which is what the buying group already lists.
+const standsBeside = (first: Outreach, second: Outreach) => second.person !== first.person && (second.findings ?? []).some((id) => !(first.findings ?? []).includes(id));
+const SECOND_WITHDRAWN =
+  'A second suggestion was saved beside the earlier recommendation and is withdrawn with it: `secondWithdrawn` hands back who it named, its words and its findings. It was a reading of the account as it stood then, or it no longer names somebody else on a finding of its own. Record one again with recommend_second_outreach only if what this run confirmed supports it. One recommendation is the normal case.';
+// Records who the rep should write to and what about. It is the account agent's reading of the verified
+// people and the findings, in one or two sentences, and never a message to send. A reason to write now is
+// optional. When one is given it is tied to the source it rests on (above), and what it rests on is saved
+// with it and handed back. The person need not be the author of any source cited.
+//
+// A recommendation and the suggestion beside it are one reading of the account, made in one run. So
+// recording the recommendation again keeps a second suggestion only when this same run recorded it and it
+// still stands beside the new one (standsBeside). One an earlier run kept is withdrawn, as is one that now
+// names the recommended person or rests on nothing the recommendation does not cite, and the answer hands
+// back what was withdrawn, so that the agent can record it again when this run's evidence supports it and
+// is never left with a second suggestion nobody has looked at since. A draft written for a withdrawn
+// suggestion is not read as one for today's (standingKey).
+export async function recommendOutreach(domain: string, input: OutreachInput, nowMs = Date.now()) {
+  const note = noteOf(input);
+  const out: { saved?: Outreach; withdrawn: Outreach[] } = { withdrawn: [] };
   await updateAccount(domain, (a) => {
     if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
-    const person = a.people[input.person];
-    if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Recommend someone review_account lists in the buying group, by their key.`);
-    // A withheld finding is not one a recommendation can rest on, so it is not among these.
-    const held = standingSignals(a)?.findings ?? [];
-    const cited = [...new Set(input.findings ?? [])];
-    const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
-    if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
-    const basis = whyNow ? basisFor(held, cited.slice(0, 4), input.whyNow!, nowMs) : undefined;
-    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), at: now(), runId: a.run.id };
+    const made = (a.outreach = out.saved = madeFor(a, input, note, nowMs));
+    const beside = additionalOf(a);
+    const kept = beside.filter((entry) => entry.runId === a.run.id && standsBeside(made, entry));
+    out.withdrawn = beside.filter((entry) => !kept.includes(entry));
+    // A record with no list keeps none, as every record did before a second suggestion was kept.
+    if (kept.length) a.additionalOutreach = kept;
+    else delete a.additionalOutreach;
   });
-  return { recorded: true, person: out.saved!.person, findings: out.saved!.findings, ...(out.saved!.whyNowBasis ? { whyNowRestsOn: out.saved!.whyNowBasis } : {}) };
+  const saved = out.saved!;
+  return {
+    recorded: true,
+    person: saved.person,
+    findings: saved.findings,
+    ...(saved.whyNowBasis ? { whyNowRestsOn: saved.whyNowBasis } : {}),
+    ...(out.withdrawn.length ? { secondWithdrawn: out.withdrawn.map((entry) => ({ person: entry.person, message: entry.message, findings: entry.findings ?? [] })), secondNote: SECOND_WITHDRAWN } : {}),
+  };
+}
+
+// ---------------------------------------------------------------- A second suggestion
+const SECOND_NEEDS_FIRST =
+  'A second suggestion stands beside the recommendation this run recorded, and never in its place. Call recommend_outreach first, for the person the rep should start with, then this.';
+const SECOND_SAME_PERSON = (name: string) => `${name} is already the recommended contact, and a second suggestion is for somebody else. To change what to raise with ${name}, call recommend_outreach again.`;
+const SECOND_NEEDS_EVIDENCE =
+  'A second suggestion rests on evidence of its own: cite at least one published finding that the recommendation does not cite, by the id review_account lists. The same findings put to another person are the same recommendation. With none of its own, record no second suggestion: one recommendation is the normal case.';
+// Records a second suggestion beside the recommended outreach, for the account where the evidence points
+// at two people for two different reasons. One recommendation is the normal case, so this refuses whatever
+// is not a second one, and the rule is here and not in a prompt:
+//
+//   It stands beside this run's recommendation.  recommend_outreach has to have recorded the
+//     recommendation in the run that is open. A second suggestion never stands alone, never leads, and is
+//     never added to a recommendation an earlier run made of an account it has not read since.
+//   It is for somebody else, on evidence of their own.  Another published person, citing at least one
+//     published finding the recommendation does not cite (standsBeside). With no finding there is nothing
+//     that makes it more than a second name.
+//   There is one.  Recording it again replaces it. The page shows one beside the recommendation.
+//
+// In everything else it is a recommendation like the first: a note of one or two sentences, never a
+// message, with an optional reason tied to its one source. It is saved in the same shape, so every reader
+// holds it to what the first is held to, and a draft for it is selected by its own key.
+export async function recommendSecondOutreach(domain: string, input: OutreachInput, nowMs = Date.now()) {
+  const note = noteOf(input);
+  const out: { saved?: Outreach; beside?: string } = {};
+  await updateAccount(domain, (a) => {
+    if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
+    const first = a.outreach;
+    if (!first || first.runId !== a.run.id) throw new Error(SECOND_NEEDS_FIRST);
+    const made = madeFor(a, input, note, nowMs, (person, cited) => {
+      if (person.key === first.person) throw new Error(SECOND_SAME_PERSON(person.name));
+      if (!cited.some((id) => !(first.findings ?? []).includes(id))) throw new Error(SECOND_NEEDS_EVIDENCE);
+    });
+    a.additionalOutreach = [(out.saved = made)];
+    out.beside = first.person;
+  });
+  const saved = out.saved!;
+  return { recorded: true, second: true, person: saved.person, beside: out.beside!, findings: saved.findings, ...(saved.whyNowBasis ? { whyNowRestsOn: saved.whyNowBasis } : {}) };
 }

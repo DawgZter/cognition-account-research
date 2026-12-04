@@ -81,6 +81,17 @@ Cognition’s own guides are mounted for the specialist as skills, from the one 
 
 The overview’s Recommended outreach is the account agent’s own reading of both results: one published person and one or two sentences on what to raise with them, with the findings it rests on linked. A reason to write now is recorded only when one named source of a cited finding supports it, and it is shown only for as long as that source carries it (below). The person need not be the author of any source. It is a note for the rep. Research drafts no message. Drafts are a separate request (below).
 
+One recommendation is the normal case. Where the findings point at two people for two different reasons, the account agent can record a second suggestion under it with `recommend_second_outreach`. The rule is in code (`recommendSecondOutreach` in `apps/agent/lib/signals.ts`), and it refuses whatever is not a second one:
+
+| What a second suggestion is | How it is held |
+| --- | --- |
+| Beside this run’s recommendation | `recommend_outreach` has to have recorded the recommendation in the run that is open. A second suggestion never stands alone and is never added to a recommendation an earlier run made. |
+| For somebody else, on evidence of their own | Another published person, citing at least one published finding the recommendation does not cite. The same findings put to a second person are refused. |
+| One | Recording it again replaces it. It is saved as `additionalOutreach` in the shape of `outreach`, and the overview shows one. |
+| One reading with the recommendation | Recording the recommendation again keeps the second suggestion only when the same run recorded it and it still names somebody else on a finding of its own. One an earlier run kept is withdrawn, and the answer hands its words back to the agent, which records it again only if the new run’s evidence supports it. |
+
+Everything that reads or corrects the recommendation reads and corrects the second suggestion the same way: it is withheld with a withheld finding, its reason to write now is shown only while its own source carries it, and a finding taken down is dropped from it. A second suggestion left citing nothing by such a correction is withdrawn.
+
 ### How long a finding stays worth raising
 
 A hiring announcement and a multi-quarter migration can both be relevant, but they age at different rates. The signals specialist estimates how long each finding is useful from its sources. The timing rules in `apps/agent/lib/signals.ts` bound that estimate.
@@ -127,6 +138,7 @@ A third specialist, `outreach`, drafts one email and one LinkedIn connection not
 | --- | --- | --- |
 | Drafts for a researched account | `POST /eve/v1/outreach` with `{ "domain", "person"?, "note"? }` | The agent delegates to `outreach`. No research run is opened and no provider is asked. `note` is the rep’s direction for this one draft. It is followed once and never kept as feedback. |
 | A draft for one person, asked by several callers at once | `POST /eve/v1/outreach` with `{ "domain", "person" }` and nothing else | The first caller opens the request and starts the turn. A caller that posts the same while it is `open` is answered with the same `request` and `joined: true`, and no second turn starts. A post with a `note` or `feedback` always opens its own request. |
+| A draft for a recommendation | `POST /eve/v1/outreach` with `{ "domain", "person", "recommendationKey"? }` | A person the account holds a recommendation for, with no `note` or `feedback`, selects that recommendation: the recommended one or the second suggestion. The draft is written for its note and findings and saved with its key. `recommendationKey` is the key as the caller read it, and a key that is no longer the record’s is answered 409 and starts nothing. A person with no recommendation, or a post with a `note` or `feedback` and no `recommendationKey`, is a draft with none selected. |
 | Feedback on a draft | `POST /eve/v1/outreach` with `{ "domain", "feedback" }` | The feedback is kept and a new version is drafted. |
 | Research and drafts together | `POST /eve/v1/research` with `{ "domain", "outreach": true }` | The usual run, then drafts to the recommended person. The account page never sends the flag. |
 | Read the result | `GET /eve/v1/outreach?domain=` | Every saved version a rep may read, each feedback note with the drafts it shaped, and each request with how it ended. A version that cites a withheld finding is kept and not read back. Each version says where it stands with Prose and the review in `processing`, and has `copy` only once it has come through both. |
@@ -177,23 +189,42 @@ A version saved before the rule is under it too, and is not ready for having bee
 
 Every reader of a saved draft makes this one reading, so there is no way around it: the tools’ answers (`copy` is there only for a version that has come through), the brief of the next draft, the readback, the account page’s popup, and the review a rep sends from in Slack. `latestDraft`, which is all that sending reads of a draft, hands out no copy for a `waiting`, `failed`, `skipped` or `earlier` version, so none is put in a review, and a review made earlier closes when the rep’s press finds that the latest version is one.
 
+### A draft answers to the recommendation it was written for
+
+A draft asked for by selecting a recommendation carries that recommendation’s key (`recommendationKey`): the person, the note, the findings and the saved reason, exactly as recorded. The account page always asks this way, for the recommendation or the second suggestion it shows, and a rep in Slack does by naming one. The agent passes the model only an opaque `recommendationVersion`, the hash of that key. The same key is computed on both sides (`recommendationKey` in `apps/agent/lib/signals.ts` and in `apps/web/lib/outreach.ts`), and recording the same recommendation again unchanged keeps it.
+
+Such a draft is read as a draft for that person only while the recommendation stands as it was (`standingKey`, `staleSelection`). Once it is recorded again in other words or on other findings, replaced by another, withdrawn, or withheld with a finding it rests on, the draft is kept and no reader uses it:
+
+| Reader | What it does with a draft written for a recommendation that has changed |
+| --- | --- |
+| The account page’s popup | Reads only drafts that carry the key of the recommendation the page shows, so it shows none of it and asks for a new one once. |
+| `read_brief` with a `recommendationVersion` | Is `ready: false` when the version is no longer the record’s. With the current version, the last draft is the last one written for it. |
+| `read_brief` with no version | Does not hand it on as the last draft. The last draft is the latest that still answers to the record. |
+| `save_draft` | Refuses a version that is no longer the record’s, and a save with no version while the request being answered selected a recommendation. |
+| `polish_draft`, `review_polish` | Refuse it when named by id, and never pick it when no id is given. |
+| The review a rep sends from in Slack (`latestDraft`) | Makes no review of it and puts no earlier version in its place. A review made before the change closes at the press, saying the recommendation changed. |
+| `GET /eve/v1/outreach` | Lists it with `replaced` and without `copy`. |
+
+A draft with no key selected no recommendation: a rep’s own request in a thread, with their direction or for someone the account does not recommend, and every draft saved before a key was kept. It is read, revised and sent as before, whatever the account recommends today. Nothing is migrated for any of this: saved drafts stay as written, and a draft is read again if the same recommendation is recorded again as it was.
+
 Drafts and notes are their own documents beside the accounts (`outreach/<domain>.json`, which also holds the requests, and `outreach/feedback.json`). The account record is untouched, and the account page reads the drafts only for the popup below.
 
 ### Draft outreach on the account page
 
-Under the overview’s Recommended outreach, “Draft outreach” opens a popup with an email and a LinkedIn note to the recommended person. The rep copies either one. Nothing is sent and no mailbox is connected.
+Under the overview’s Recommended outreach, “Draft outreach” opens a popup with an email and a LinkedIn note to the person of that recommendation: the recommended one, or the second suggestion where the page shows one, each with a draft of its own. The rep copies either one. Nothing is sent and no mailbox is connected.
 
 | Account | Where the draft comes from |
 | --- | --- |
-| Researched from a domain | The latest version the specialist saved for the recommended person. `GET /accounts/<domain>/outreach` reads it from `outreach/<domain>.json` in the store, and `POST` asks the agent through `POST /eve/v1/outreach` with that person. The popup then reads again until the request is no longer `open`. |
+| Researched from a domain | The latest version the specialist saved for that recommendation: the same person and the same recommendation as the page shows it, by its key. A later version for the same person that was written for other advice, or with no recommendation selected, is not it. `GET /accounts/<domain>/outreach?person=` reads it from `outreach/<domain>.json` in the store, and `POST` asks the agent through `POST /eve/v1/outreach` with that person and that key. The popup then reads again until the request is no longer `open`. |
 | The sample | Its fixture: the draft the first signal the recommendation cites carries for the person. |
 
 The rules for the route are in `apps/web/lib/outreach.ts`:
 
-- The person is the one the page recommends, read from the record. A request cannot name anyone else or add a direction.
+- The person is one the page recommends, read from the record: the recommended one or the second suggestion. A request cannot name anyone else or add a direction.
+- The recommendation is the record’s as it stands. A page still showing one that has since changed is answered “The recommendation has changed. Reload the page.” and starts no draft, and the agent’s route refuses a key that is no longer the record’s.
 - A saved draft is shown only once it has been through Prose and the agent’s review (`standing`, the same reading as the agent’s `processingOf`). While the latest version is being checked the popup waits. If it did not come through, the popup shows none of its text, says why, and offers “Try again”, which has the agent ask Prose again. No earlier version comes back in its place.
 - A saved draft is shown only while the page still holds every finding it cites. One that cites a finding a refresh dropped, or one withheld since, is not shown.
-- Opening the popup for a person nobody has drafted for asks for a draft once. After that a new one is written only on “Redraft”, “Try again” or “Write draft”. A request made while one is being written joins it.
+- Opening the popup for a recommendation nobody has drafted for asks for a draft once. After that a new one is written only on “Redraft”, “Try again” or “Write draft”. A request made while one is being written joins it.
 - A request that ended with no draft shows the agent’s reason, and a failed one shows the error, each with a way to ask again.
 - A read-only copy has no agent. It shows a draft saved with its snapshot and starts none.
 
