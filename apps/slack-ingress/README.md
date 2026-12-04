@@ -114,6 +114,8 @@ One line for each request, with the kind of thing, the conversation id and the m
 | Line | Meaning |
 | --- | --- |
 | `forwarded app_mention C… <ts> → 200` | Delivered. `(attempt 2)` when it took more than one. |
+| `forwarded message C… <ts> → 200` | A message that mentions nobody, delivered. The agent decides who it is for and stays silent unless it is clearly meant for the agent, so silence after this line is usually the right outcome. The turn, and how it ended, is in the agent's own log on the review project. |
+| No line at all for a message that mentions nobody | Slack did not send it. Such a message is delivered only to an app subscribed to the channel's messages: the bot event `message.channels` with `channels:history`, or `message.groups` with `groups:history` for a private channel, and the app reinstalled after a scope was added. |
 | `forwarded … → 200`, and nothing happens in Slack | The agent took it and did not answer. Its own log, on the review project, says why. `A Slack message in C… was ignored: SLACK_ALLOWED_CHANNELS does not name that conversation` is that setting missing from the review project's Production environment. `Slack did not take the account card` is `SLACK_BOT_TOKEN` there, or the app not being a member of the channel. |
 | `dropped: another conversation` | Verified as Slack's and out of scope. Check `SLACK_ALLOWED_CHANNELS` if this was meant to be answered. |
 | `Refused a request with a signature that does not verify.` | Not signed with `SLACK_SIGNING_SECRET`. From Slack, that means the setting is not the app's signing secret. |

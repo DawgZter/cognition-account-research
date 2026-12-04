@@ -87,7 +87,22 @@ A rep mentions the app with a company domain. The thread under that message beco
 1. **Name the account.** `@app ramp.com` posts the card in the thread. For a domain nobody has researched it offers to research it. For a saved account it shows what the record holds to act on. No model runs and nothing is looked up.
 2. **Confirm.** Research, or Refresh on a saved account, starts the run the account page's own button starts: `startResearch` in `lib/research-start.ts` admits it for both, and the request goes to the account's own session through the research channel. A second click joins the run at work.
 3. **Watch one message.** The card is rewritten in place from the saved record. While the run is open it shows the run's parts as a progress block, and the first finding appears as soon as it is saved. It links to `/accounts/<domain>` throughout. A durable follower does this (`lib/slack-follow.ts`), so it outlives the request that started it, and it stops when the run has closed.
-4. **Ask in the thread.** A later mention in the thread goes to the account agent with the account named. It answers from the saved record (`review_account`) and can draft through `outreach`. It cannot start research: that is the card's button.
+4. **Ask in the thread.** A later message in the thread goes to the account agent with the account named, with a mention of the app or without one. It answers from the saved record (`review_account`) and can draft through `outreach`: the drafts are its reply in the thread, and nothing is sent to anyone outside it. For what the record does not hold it may make a quick web search, and says which part of its answer is which. It cannot start research: that is the card's button.
+
+**Messages without a mention.** The app hears what people write in the channel without tagging it, in the channel itself and in any thread, the way the Adapt GTM agent does (`lib/slack-ambient.ts`). Who a message is for is the agent's own call:
+
+| Message | What happens |
+| --- | --- |
+| An app wrote it, or it mentions a colleague, a group or everyone | No turn. `overheard` decides this without a model. A message that mentions the app arrives as a mention as well and is answered once, as the mention. An edit is never heard. |
+| Anything else a person wrote | A quiet turn: `status: "deferred"`, so the thread shows no status, with authored guidance to decide who the message is for before calling any tool. |
+| Not for the agent, or unclear | The agent calls `no_reply`. Nothing appears in the thread. |
+| Clearly for the agent, in an account's thread | Answered as a mention there is. |
+| Clearly asks for a company by its domain, in a thread with no account | The agent calls `open_account_card`. The card a mention opens is posted under the message, the thread is bound to the account, and the turn ends with the card as its whole answer. The tool researches nothing: Research on the card still starts the run. |
+| Clearly for the agent, with no domain | A sentence or two. It asks for the domain and never guesses one. |
+
+Every such message costs one model call, also the ones that end in `no_reply`, and each message in the channel itself gets a session of its own. A server with no model hears none of them. As in Adapt's agent, each turn in a thread carries the thread's replies since the agent last answered (`threadContext: { since: 'last-agent-reply' }`), so the agent reads a message beside the talk between people that came before it, including messages that got no turn. That needs the conversation's history scope, which the pilot's app has. If Slack cannot be read, the history is empty or stale and the turn still runs on the saved record and its own session. One thing differs from Adapt's agent: this one has no approval that waits on a person, so it needs no second check before a message joins a waiting turn.
+
+The search is Eve's `web_search` with Parallel behind it, through AI Gateway (`agent/tools/web_search.ts`). A thread question asks for Parallel's `turbo` mode with each call: Eve 1.6.1 builds the tool with no settings, so the mode is the model's to pass, and the message that carries the question tells it to. A search saves nothing to the account. The signals specialist and its scouts search as before, and publish only what `read_source` has read.
 
 The card is drawn from the account record and from nothing else (`lib/slack-report.ts`), and it holds only what a rep acts on:
 
@@ -107,6 +122,8 @@ A run still marked open that has saved nothing for twenty minutes has stopped, a
 | --- | --- |
 | `agent/channels/slack.ts` | Which messages open a card, which go to the agent, and what a click does |
 | `lib/slack-account.ts` | The thread's record, and the three operations on a card: open, confirm, sync |
+| `lib/slack-ambient.ts` | Messages that mention nobody: which are heard, what the agent is told, and the card its tool opens |
+| `agent/tools/open_account_card.ts`, `agent/tools/no_reply.ts` | The two tools that path adds: the card for a request made without a mention, and the end of a turn with no reply |
 | `lib/slack-report.ts` | The card's Block Kit, from an account record |
 | `lib/slack-follow.ts`, `lib/slack-follow-start.ts` | The durable follower and the one place it is started |
 | `lib/slack-api.ts` | Slack's Web API with the bot token, for the follower |
@@ -115,6 +132,8 @@ A run still marked open that has saved nothing for twenty minutes has stopped, a
 | `test/slack.test.mjs` | Signed events and clicks through `eve dev` against a stand-in Slack API on loopback |
 
 The Slack app (Account Research Agent) needs the bot scopes `app_mentions:read` and `chat:write`, the `app_mention` event, and Interactivity switched on. Direct messages work the same way and need `message.im` and `im:history`. The app must be a member of the channel it is mentioned in.
+
+A message that mentions nobody reaches the app only when it is subscribed to the channel's messages: the bot event `message.channels` with the scope `channels:history` for a public channel, and `message.groups` with `groups:history` for a private one. The pilot's app has them, and the ingress logs `forwarded message C… <ts> → 200` for each such message. Without them Slack sends nothing, and no log anywhere shows it. A new scope takes effect once the app is reinstalled in the workspace.
 
 Slack reaches `/eve/v1/slack` through the [Slack ingress](../slack-ingress/README.md), a small Vercel project of its own. The review project is password-protected, so Slack cannot call this route itself. The app's Request URLs, for both Event Subscriptions and Interactivity, are the ingress. It verifies Slack's signature and forwards the same bytes here, signed with this project's `SLACK_SIGNING_SECRET`, with no machine of ours running. The Socket Mode relay below is the earlier way in. It works only while Socket Mode is switched on for the app, and is kept for replaying a missed mention.
 
@@ -136,7 +155,7 @@ The token and secret are the two settings above: the app is installed in one wor
 
 The loopback test verifies payloads and routing: a signed mention, the confirmation, and that the run it starts is in the session the account page's research uses. It cannot show how Slack draws the card. On 9 December 2026 the review workspace accepted the progress block, and the card was checked there against a saved account. A workspace that refuses that block gets the card once more with progress as text, which then stays that way for the thread.
 
-Not built yet: starting from a company name instead of a domain, answering a thread reply that does not mention the app, and draft buttons on the card. Until a model is configured (`RESEARCH_MODEL`), a question in a thread is answered with a pointer to the account page.
+Not built yet: starting from a company name instead of a domain, and draft buttons on the card. Until a model is configured (`RESEARCH_MODEL`), a question in a thread is answered with a pointer to the account page.
 
 ### The Socket Mode relay
 
