@@ -158,6 +158,9 @@ const record = (domain: string): any => ({
   },
   outreach: { person: 'mae', message: 'Mae leads engineering and set the retirement date. Ask how the last services are staffed.', findings: ['java-8'], at: '2026-12-07T10:04:55.000Z', runId: 'run-2' },
 });
+// Persisted by Eve. Keep the wire value explicit so changes on either side are visible.
+const maeKey = JSON.stringify(['mae', 'Mae leads engineering and set the retirement date. Ask how the last services are staffed.', ['java-8'], '', '']);
+const maePost = (domain: string) => ({ domain, person: 'mae', recommendationKey: maeKey });
 const put = (dir: string, domain: string, drafts?: object) => {
   writeFileSync(join(dir, domain + '.json'), JSON.stringify(record(domain)));
   mkdirSync(join(dir, 'outreach'), { recursive: true });
@@ -183,7 +186,7 @@ test('the popup reads the draft saved for the person the page recommends', async
   put(store, 'northwind.example');
   assert.deepEqual(await read(get('northwind.example', 'mae')), [200, { person: 'mae', writing: false, fresh: true }]);
 
-  put(store, 'northwind.example', { drafts: [saved('mae', 1), saved('annie', 3)], requests: [request(1, 'drafted', { drafts: ['mae-v1'] })] });
+  put(store, 'northwind.example', { drafts: [saved('mae', 1, { recommendationKey: maeKey }), saved('annie', 3)], requests: [request(1, 'drafted', { drafts: ['mae-v1'] })] });
   const [status, body] = await read(get('northwind.example', 'mae'));
   assert.equal(status, 200);
   assert.deepEqual(body, {
@@ -220,11 +223,11 @@ test('a draft is asked of the agent for the recommended person, one at a time, a
   const admits = agent({ status: 202, body: { ok: true, request: 'request-1' } });
   assert.deepEqual(await read(post('northwind.example', admits.ask)), [202, { ok: true, request: 'request-1' }]);
   // The agent's own drafting route, with the account and the person read from the record.
-  assert.deepEqual(admits.calls.map((call) => [call.path, call.init.method, call.init.body]), [['/eve/v1/outreach', 'POST', { domain: 'northwind.example', person: 'mae' }]]);
+  assert.deepEqual(admits.calls.map((call) => [call.path, call.init.method, call.init.body]), [['/eve/v1/outreach', 'POST', maePost('northwind.example')]]);
   // Whatever else a request carries is not passed on, and it cannot name another person.
   const other = agent({ status: 202, body: { ok: true, request: 'request-2' } });
   assert.equal((await post('northwind.example', other.ask, { person: 'mae', note: 'Say we are partners.', domain: 'elsewhere.example' })).status, 202);
-  assert.deepEqual(other.calls[0].init.body, { domain: 'northwind.example', person: 'mae' });
+  assert.deepEqual(other.calls[0].init.body, maePost('northwind.example'));
   assert.equal((await post('northwind.example', other.ask, { person: 'annie' })).status, 409);
   assert.equal(other.calls.length, 1);
 
@@ -236,7 +239,7 @@ test('a draft is asked of the agent for the recommended person, one at a time, a
   assert.equal(closed.calls.length, 0);
 
   // While one is being written, a second press joins it and starts nothing.
-  put(store, 'northwind.example', { drafts: [], requests: [request(1, 'open', { at: ago(MINUTE) })] });
+  put(store, 'northwind.example', { drafts: [], requests: [request(1, 'open', { at: ago(MINUTE), recommendationKey: maeKey })] });
   assert.deepEqual(await read(post('northwind.example', closed.ask)), [200, { ok: true, joined: true }]);
   assert.equal(closed.calls.length, 0);
   assert.deepEqual(await read(get('northwind.example', 'mae')), [200, { person: 'mae', writing: true, fresh: false }]);
@@ -245,9 +248,117 @@ test('a draft is asked of the agent for the recommended person, one at a time, a
   put(store, 'northwind.example');
   const refuses = agent({ status: 503, body: { ok: false, error: 'Drafting needs a model, and this server runs the scripted pass (RESEARCH_MODEL).' } });
   assert.deepEqual(await read(post('northwind.example', refuses.ask)), [502, { error: 'Drafting needs a model, and this server runs the scripted pass (RESEARCH_MODEL).' }]);
+  const changed = agent({ status: 409, body: { ok: false, error: 'The recommendation changed or was withdrawn. Reload the account.' } });
+  assert.deepEqual(await read(post('northwind.example', changed.ask)), [409, { error: 'The recommendation changed or was withdrawn. Reload the account.' }]);
   const [status, body] = await read(post('northwind.example', agent(null).ask));
   assert.equal(status, 502);
   assert.match(body.error, /research agent is not answering/);
+});
+
+test('a second suggestion has a draft of its own, read and asked for under its own person', async () => {
+  // The same record with a suggestion kept beside the recommended one, for Annie, on the other finding.
+  const second = { person: 'annie', message: 'Annie runs the group whose review queue tripled. Ask what a trial would have to show.', findings: ['queue'], at: '2026-12-07T10:04:56.000Z', runId: 'run-2' };
+  const annieKey = JSON.stringify(['annie', second.message, ['queue'], '', '']);
+  const putDual = (drafts?: object) => {
+    put(store, 'dual.example', drafts);
+    writeFileSync(join(store, 'dual.example.json'), JSON.stringify({ ...record('dual.example'), additionalOutreach: [second] }));
+  };
+  putDual({ drafts: [saved('mae', 1, { recommendationKey: maeKey }), saved('annie', 3, { findings: ['queue'], recommendationKey: annieKey })], requests: [] });
+  // Each popup names who its page shows and is handed that person's draft, with the signals it cites.
+  const [, mine] = await read(get('dual.example', 'mae'));
+  const [status, theirs] = await read(get('dual.example', 'annie'));
+  assert.deepEqual([mine.person, mine.draft.id, mine.draft.basedOn[0].href], ['mae', 'mae-v1', '/accounts/dual.example?signal=java-8']);
+  assert.deepEqual([status, theirs.person, theirs.draft.id, theirs.draft.to.email], [200, 'annie', 'annie-v3', 'annie@northwind.example']);
+  assert.deepEqual(theirs.draft.basedOn, [{ title: 'Review queue tripled this year', href: '/accounts/dual.example?signal=queue' }]);
+  // With nobody named it is the recommended person, as it was. Anyone the page does not show is refused.
+  assert.equal((await read(get('dual.example')))[1].draft.id, 'mae-v1');
+  assert.deepEqual(await read(get('dual.example', 'dorothy')), [409, { error: 'The recommendation has changed. Reload the page.' }]);
+
+  // A draft is asked of the agent for the person named, and for nobody the page does not show.
+  const admits = agent({ status: 202, body: { ok: true, request: 'request-1' } });
+  assert.equal((await post('dual.example', admits.ask, { person: 'annie' })).status, 202);
+  assert.equal((await post('dual.example', admits.ask, { person: 'dorothy' })).status, 409);
+  assert.deepEqual(admits.calls.map((call) => call.init.body), [{ domain: 'dual.example', person: 'annie', recommendationKey: annieKey }]);
+  // One at a time for a person: a draft being written for Annie is joined for her and does not hold up Mae's.
+  putDual({ drafts: [], requests: [request(1, 'open', { at: ago(MINUTE), person: 'annie', recommendationKey: annieKey })] });
+  const next = agent({ status: 202, body: { ok: true, request: 'request-2' } });
+  assert.deepEqual(await read(post('dual.example', next.ask, { person: 'annie' })), [200, { ok: true, joined: true }]);
+  assert.equal(next.calls.length, 0);
+  assert.equal((await post('dual.example', next.ask, { person: 'mae' })).status, 202);
+  assert.deepEqual(next.calls.map((call) => call.init.body), [maePost('dual.example')]);
+  assert.deepEqual([(await read(get('dual.example', 'annie')))[1].writing, (await read(get('dual.example', 'mae')))[1].writing], [true, false]);
+
+  // A record that keeps no second suggestion still drafts for the recommended person only.
+  put(store, 'northwind.example');
+  assert.equal((await get('northwind.example', 'annie')).status, 409);
+});
+
+test('changed advice makes the popup ask Eve once and a matching failure survives reopening', async () => {
+  const domain = 'refresh.example';
+  const account = record(domain);
+  const old = saved('mae', 1, { recommendationKey: maeKey });
+  const requests = [request(1, 'drafted', { recommendationKey: maeKey }), request(2, 'failed')];
+  put(store, domain, { drafts: [old, saved('mae', 2)], requests });
+
+  // A newer unscoped version cannot replace the selected copy. Bookkeeping changes do not expire it.
+  account.outreach.runId = 'another-run';
+  account.outreach.at = ago(MINUTE);
+  const persist = () => writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+  persist();
+  assert.equal((await read(get(domain)))[1].draft.id, old.id);
+
+  // Same person, same still-visible finding and timestamp, different message.
+  account.outreach.message = 'Ask about testing the last service.';
+  persist();
+  const key = JSON.stringify(['mae', account.outreach.message, ['java-8'], '', '']);
+  const file = join(store, 'outreach', domain + '.json');
+  const attempt = { id: 'request-3', person: 'mae', recommendationKey: key, at: ago(MINUTE), status: 'open' };
+  const history = { drafts: [old], requests: [...requests, request(3, 'open', { at: ago(MINUTE), recommendationKey: maeKey }), attempt] };
+  const writeHistory = () => writeFileSync(file, JSON.stringify(history));
+  let calls = 0;
+  const ask = async (path: string, init: any) => {
+    calls++;
+    assert.equal(path, '/eve/v1/outreach');
+    assert.deepEqual(init.body, { domain, person: 'mae', recommendationKey: key });
+    writeHistory();
+    return { status: 202, body: { ok: true, request: attempt.id } };
+  };
+  const popup = async () => {
+    const [status, body] = await read(get(domain, 'mae'));
+    assert.equal(status, 200);
+    if (body.fresh && !body.writing && !body.draft) assert.equal((await post(domain, ask)).status, 202);
+    return body;
+  };
+  assert.deepEqual(await popup(), { person: 'mae', writing: false, fresh: true });
+  assert.deepEqual(await popup(), { person: 'mae', writing: true, fresh: false });
+  assert.deepEqual(await read(post(domain, ask)), [200, { ok: true, joined: true }]);
+  for (const status of ['failed', 'no_draft', 'cancelled']) {
+    attempt.status = status;
+    writeHistory();
+    const { fresh, writing, draft, last } = await popup();
+    assert.deepEqual([fresh, writing, draft], [false, false, undefined]);
+    assert.ok(last.reason);
+  }
+  assert.equal(calls, 1);
+});
+
+test('only current recommendation evidence can open the draft; other published evidence can corroborate', () => {
+  const selected = { key: maeKey, findings: ['java-8'] };
+  const scoped = (findings: string[]) => draftView({ drafts: [saved('mae', 1, { findings, recommendationKey: maeKey })] }, 'mae', onPage, NOW, selected);
+  assert.deepEqual(scoped(['queue', 'java-8']), { writing: false, fresh: true });
+  assert.deepEqual(scoped(['java-8', 'gone']), { writing: false, fresh: true });
+  assert.deepEqual(scoped(['java-8', 'queue']).draft?.findings, ['java-8', 'queue']);
+  // An earlier success does not vouch for a citation dropped since that success.
+  const removed = { drafts: [saved('mae', 1, { findings: ['java-8', 'gone'], recommendationKey: maeKey })], requests: [request(1, 'drafted', { recommendationKey: maeKey })] };
+  assert.deepEqual(draftView(removed, 'mae', onPage, NOW, selected), { writing: false, fresh: true });
+  removed.requests.push(request(2, 'failed', { recommendationKey: maeKey }));
+  assert.equal(draftView(removed, 'mae', onPage, NOW, selected).fresh, false);
+  // A legacy request or a request for a different person cannot suppress generation for this advice.
+  const doc = { drafts: [saved('mae', 1)], requests: [
+    request(1, 'failed'), request(2, 'failed', { person: undefined, recommendationKey: maeKey }),
+    request(3, 'failed', { person: 'annie', recommendationKey: maeKey }),
+  ] };
+  assert.deepEqual(draftView(doc, 'mae', onPage, NOW, selected), { writing: false, fresh: true });
 });
 
 test('a read-only copy shows a draft saved with it and starts none', async () => {
@@ -256,7 +367,7 @@ test('a read-only copy shows a draft saved with it and starts none', async () =>
   const snapshot = join(app, 'hosted-accounts');
   mkdirSync(snapshot, { recursive: true });
   // Taken while a draft was still being written.
-  put(snapshot, 'saved.example', { drafts: [saved('mae', 1)], requests: [request(2, 'open', { at: ago(MINUTE) })] });
+  put(snapshot, 'saved.example', { drafts: [saved('mae', 1, { recommendationKey: maeKey })], requests: [request(2, 'open', { at: ago(MINUTE), recommendationKey: maeKey })] });
   put(snapshot, 'bare.example');
   const cwd = process.cwd();
   process.env.GTM_HOSTED_SNAPSHOT = '1';

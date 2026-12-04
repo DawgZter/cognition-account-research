@@ -1,7 +1,7 @@
 // Rows for each kind of record, and the inspector that opens them.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
+import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type Suggestion, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
 import { OutreachDraft, type DraftCopy } from './outreach-client.tsx';
@@ -1867,10 +1867,14 @@ export const extraRows = (k: string): [string, ReactNode][] =>
 // carries for the person, or the person's general one. An account researched from a domain shows the draft
 // the agent saved for it, and asks the agent for one through its own route (lib/outreach.ts). An account
 // that holds no draft text for the person, and has no agent to write one, offers no button.
-function draftAction(o: { person: string; signals: string[] }): ReactNode {
+//
+// An account can hold a second suggestion, for somebody else (outreaches in lib/model.ts). It is drawn
+// under the first in the same shape, headed “Also consider”: its own person, note, reason, signals and
+// draft. Its button is the plain one, so the recommended person's stays the one that leads.
+function draftAction(o: Suggestion, second: boolean): ReactNode {
   const { account, base, draftBasis, draftParts, evidence, hasDraft, people, sheetHref, signals } = model();
   const p = people[o.person];
-  const who = { person: o.person, name: p.name as string, title: p.title as string, portrait: <Portrait k={o.person} /> };
+  const who = { person: o.person, name: p.name as string, title: p.title as string, portrait: <Portrait k={o.person} />, plain: second };
   if (account.live) return <OutreachDraft {...who} href={base + '/outreach'} />;
   if (!hasDraft(o.person)) return null;
   const from: DraftOrigin = { signal: o.signals.find((key) => signals[key].person === o.person) };
@@ -1886,13 +1890,24 @@ function draftAction(o: { person: string; signals: string[] }): ReactNode {
   return <OutreachDraft {...who} saved={saved} />;
 }
 export function Outreach({ selected }: { selected?: string }) {
-  const { account, outreach, people, sheetHref, signals } = model();
-  const o = outreach();
-  if (!o) return <p className="blank">{account.emptyOutreach ?? 'No recommendation yet.'}</p>;
-  const on = selected === o.person;
-  const action = draftAction(o);
+  const { account, outreaches } = model();
+  const shown = outreaches();
+  if (!shown.length) return <p className="blank">{account.emptyOutreach ?? 'No recommendation yet.'}</p>;
   return (
     <>
+      {shown.map((o, i) => (
+        <Suggested o={o} second={i > 0} selected={selected} key={o.person} />
+      ))}
+    </>
+  );
+}
+function Suggested({ o, second, selected }: { o: Suggestion; second: boolean; selected?: string }) {
+  const { people, sheetHref, signals } = model();
+  const on = selected === o.person;
+  const action = draftAction(o, second);
+  return (
+    <>
+      {second && <h3 className="group">Also consider</h3>}
       <ul className="rows">
         <li className={'row rowlink profile-row' + (on ? ' selected' : '')}>
           <Portrait k={o.person} size={28} />

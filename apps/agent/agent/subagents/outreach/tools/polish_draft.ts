@@ -9,5 +9,5 @@ export default defineTool({
   description: outreachTools.polish_draft.description,
   inputSchema: outreachTools.polish_draft.inputSchema,
   label: { start: () => 'Polishing the saved draft', complete: (_input, output) => ((output as { status?: string } | undefined)?.status === 'candidate' ? 'Rewrite ready to compare' : 'Draft kept as written') },
-  execute: ({ domain, person }, ctx) => polishDraft(domain, person, { signal: ctx.abortSignal }),
+  execute: ({ domain, person, draftId }, ctx) => polishDraft(domain, person, { signal: ctx.abortSignal }, draftId),
 });

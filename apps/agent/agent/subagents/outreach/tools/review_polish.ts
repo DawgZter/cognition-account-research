@@ -8,5 +8,5 @@ export default defineTool({
   description: outreachTools.review_polish.description,
   inputSchema: outreachTools.review_polish.inputSchema,
   label: { start: () => 'Settling the rewrite', complete: (_input, output) => ((output as { status?: string } | undefined)?.status === 'accepted' ? 'Rewrite kept' : 'Draft kept as written') },
-  execute: ({ domain, person, email, linkedin }) => reviewPolish(domain, person, { ...(email ? { email } : {}), ...(linkedin ? { linkedin } : {}) }),
+  execute: ({ domain, person, draftId, email, linkedin }) => reviewPolish(domain, person, { ...(email ? { email } : {}), ...(linkedin ? { linkedin } : {}) }, draftId),
 });

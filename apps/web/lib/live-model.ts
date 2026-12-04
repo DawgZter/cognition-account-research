@@ -43,6 +43,7 @@ import {
   type OrgRow,
   type OrgTreeNode,
   type Finding,
+  type Outreach,
   type SignalSource,
   type Signals,
 } from './live.ts';
@@ -381,13 +382,21 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   ];
   // A section with nothing in it says why, in a few words: research is reading now, it stopped, or it found none.
   const readingSignals = held?.status === 'pending' && active;
-  const basis = account.outreach?.whyNowBasis;
-  const closed = Boolean(basis && held?.findings.some((finding) => finding.id === basis.finding && isResolved(finding)));
-  const whyNow = !closed && reasonStands(basis, nowMs) ? account.outreach?.whyNow : undefined;
-  const outreach =
-    account.outreach && published.has(account.outreach.person) && !outreachWithheld(account.outreach, withheld)
-      ? { person: account.outreach.person, text: account.outreach.message, whyNow, signals: account.outreach.findings.filter((key) => signalRecords[key]) }
-      : null;
+  // A saved suggestion as the page draws it, or null when it is not drawn. Each one is read on its own:
+  // its person has to be published, it is withheld when a finding it rests on is, and its reason to write
+  // now is shown only while its own basis stands. The recommended one and any beside it go through here,
+  // so a second suggestion is held to everything the first is.
+  const shownOutreach = (saved: Outreach | undefined | null) => {
+    if (!saved || !published.has(saved.person) || outreachWithheld(saved, withheld)) return null;
+    const basis = saved.whyNowBasis;
+    const closed = Boolean(basis && held?.findings.some((finding) => finding.id === basis.finding && isResolved(finding)));
+    const whyNow = !closed && reasonStands(basis, nowMs) ? saved.whyNow : undefined;
+    return { person: saved.person, text: saved.message, whyNow, signals: (saved.findings ?? []).filter((key) => signalRecords[key]) };
+  };
+  const outreach = shownOutreach(account.outreach);
+  // The suggestions kept beside it, in the order saved. Which of them the page shows is decided where
+  // the sample's are (outreaches in lib/model.ts).
+  const additionalOutreach = (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : []).map(shownOutreach).filter((entry): entry is NonNullable<ReturnType<typeof shownOutreach>> => entry !== null);
 
   // ---------------------------------------------------------------- Org chart
   const card = (row: OrgRow, tag?: string): TierCard => {
@@ -747,6 +756,8 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       ...(noTopSignal ? { noTopSignal: true } : {}),
       // Who to write to and what about, as the account agent put it together, with the signals it rests on.
       outreach,
+      // Set only when the record keeps a suggestion beside it that stands.
+      ...(additionalOutreach.length ? { additionalOutreach } : {}),
       emptyOutreach: active ? 'Research is still running.' : 'No recommendation yet.',
       runLog,
       live: {

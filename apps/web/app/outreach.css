@@ -7,6 +7,10 @@
   display: flex;
   padding-top: 4px;
 }
+/* The heading of a second suggestion, on the same inset as the person's row and the note around it. */
+.surface .outreach + .group {
+  padding-inline: 14px;
+}
 .draft-dialog {
   width: min(560px, calc(100vw - 32px));
   max-width: none;
