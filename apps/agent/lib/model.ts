@@ -47,16 +47,21 @@ export function modelChoice(env: NodeJS.ProcessEnv = process.env): ModelChoice {
   }
   if (env.ANTHROPIC_API_KEY) return agent('anthropic', DEFAULTS.anthropic);
   if (env.OPENAI_API_KEY) return agent('openai');
-  // A Vercel deployment reaches AI Gateway with the project's own identity, so it needs no key at all.
-  if (env.AI_GATEWAY_API_KEY || env.VERCEL_OIDC_TOKEN || env.VERCEL) return agent('gateway', DEFAULTS.gateway);
+  if (gatewayIdentity(env)) return agent('gateway', DEFAULTS.gateway);
   return { ...SCRIPTED };
 }
 
+// Whether this server can reach AI Gateway: with a key, or as a Vercel deployment, which reaches it with
+// the project's own identity and needs no key at all. A server whose model is asked of OpenAI directly
+// can still have this, and the thread's search uses it (lib/public-search.ts).
+export const gatewayIdentity = (env: NodeJS.ProcessEnv = process.env) => Boolean(env.AI_GATEWAY_API_KEY || env.VERCEL_OIDC_TOKEN || env.VERCEL);
+
 // What an agent.ts sets beside its model so each call carries the choice's settings. Reasoning is Eve's
-// own field. The tier goes as OpenAI's provider option: Eve and the Gateway client send provider options
-// on untouched, and the OpenAI adapter sends this one as service_tier. Gateway's unified
-// `gateway.serviceTier` stays unset: it knows only "flex" and "priority", and when present it replaces
-// the tier asked of the provider.
+// own field. The tier goes as OpenAI's provider option. Through Gateway, Eve and the Gateway client send
+// provider options on untouched, and the OpenAI adapter there sends this one as service_tier. On an
+// OpenAI key, the OpenAI adapter Eve ships takes "ultrafast" by that name and sends it as service_tier
+// itself. Gateway's unified `gateway.serviceTier` stays unset: it knows only "flex" and "priority", and
+// when present it replaces the tier asked of the provider.
 export function modelSettings(choice: ModelChoice): { reasoning?: 'medium'; modelOptions?: { providerOptions: { openai: { serviceTier: 'ultrafast' } } } } {
   return {
     ...(choice.reasoning ? { reasoning: choice.reasoning } : {}),

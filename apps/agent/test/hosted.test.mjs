@@ -83,6 +83,9 @@ test('the store, the people source and the model follow where the server runs', 
   assert.equal(modelChoice({ VERCEL: '1' }).label, 'openai/gpt-6.2-sol via AI Gateway, medium reasoning, ultrafast tier');
   // A model named in the settings is used as named, with nothing added to it.
   assert.equal(modelChoice({ VERCEL: '1', RESEARCH_MODEL: 'anthropic/claude-opus-5.5' }).label, 'anthropic/claude-opus-5.5 via AI Gateway');
+  // Naming OpenAI itself asks OpenAI on its key for the same model and settings, also on a deployment that can reach Gateway.
+  const direct = modelChoice({ VERCEL: '1', RESEARCH_MODEL: 'openai:gpt-6.2-sol', OPENAI_API_KEY: 'test-only' });
+  assert.deepEqual([direct.provider, direct.id, direct.label, direct.reasoning, direct.serviceTier], ['openai', 'gpt-6.2-sol', 'openai/gpt-6.2-sol, medium reasoning, ultrafast tier', 'medium', 'ultrafast']);
   assert.equal(modelChoice({}).mode, 'scripted');
 });
 
