@@ -197,13 +197,29 @@ test('the app answers only in the conversations it is set to, for a mention, a d
   assert.deepEqual([allowedChannels({ VERCEL: '1', SLACK_ALLOWED_CHANNELS: '*' }), channelAllowed('D0REP', { VERCEL: '1', SLACK_ALLOWED_CHANNELS: 'C0PILOT *' })], ['any', true]);
 
   // The Slack channel asks before anything else on each way in. A mention and a direct message are one
-  // hook, and a click is the other. Neither reads the thread, the store or the domain first.
+  // hook, a message that mentions nobody is a second, and a click is the third. None reads the thread,
+  // the store or the domain first.
   const channel = readFileSync(fileURLToPath(new URL('../agent/channels/slack.ts', import.meta.url)), 'utf8');
   assert.match(channel, /\n  onAppMention: inbound,\n  onDirectMessage: inbound,\n/);
+  assert.match(channel, /\n  onMessage: reply,\n/);
   assert.match(channel, /async function inbound\([^\n]*\{\n  if \(!answersIn\(message\.channelId, [^\n]*\)\) return null;\n/);
+  assert.match(channel, /async function reply\([^\n]*\{\n  if \(!channelAllowed\(message\.channelId\)\) return null;\n/);
   assert.match(channel, /if \(action\.actionId !== ACTION\.research && action\.actionId !== ACTION\.dismiss\) return;\n    if \(!answersIn\(ctx\.slack\.channelId, 'click'\)\) return;\n/);
   // No other hook takes a message, and none starts research without Slack's id for the click.
-  assert.doesNotMatch(channel, /\bon(Message|MessageEdited|Event|Shortcut|SlashCommand)\b\s*[:(]/);
+  assert.doesNotMatch(channel, /\bon(MessageEdited|Event|Shortcut|SlashCommand)\b\s*[:(]/);
+  assert.equal(channel.match(/\bonMessage\b\s*[:(]/g).length, 1);
+  // The hook for a message that mentions nobody reads the thread's record and hands the message to the
+  // agent as a quiet turn. It posts no card, starts no research and reads no domain out of the message.
+  const hook = channel.slice(channel.indexOf('async function reply('), channel.indexOf('const slack = slackChannel('));
+  assert.ok(hook.length > 0 && hook.includes('overheard(') && hook.includes("status: 'deferred' as const"));
+  assert.doesNotMatch(hook, /openAccount|confirmResearch|startFollower|handoff|domainsIn|tell\(/);
+  // The one tool that path adds posts a card and can start no research either: it has the card's
+  // follower and nothing of the click's.
+  const tool = readFileSync(fileURLToPath(new URL('../agent/tools/open_account_card.ts', import.meta.url)), 'utf8');
+  const ambient = readFileSync(fileURLToPath(new URL('../lib/slack-ambient.ts', import.meta.url)), 'utf8');
+  for (const source of [tool, ambient]) assert.doesNotMatch(source, /confirmResearch\(|startResearch|research-start|admitRun|handoff/);
+  assert.match(tool, /inputSchema: z\.object\(\{ domain: domainInput \}\),/);
+  assert.match(tool, /openCardFromTurn\(botCall\(\), ctx\.session\.auth\.current, domain, /);
   assert.ok(channel.includes('confirmResearch(client(ctx), { ...place, action: clickId }, domain,'));
   assert.equal(channel.match(/\bconfirmResearch\(/g).length, 1);
 });

@@ -20,6 +20,8 @@ const research = await import('../lib/research.ts');
 const { requestFor, researchKey, startResearch } = await import('../lib/research-start.ts');
 const { ACTION, STALLED_MS, accountUrl, fingerprint, progress, proposal, report, shownDate, stalled } = await import('../lib/slack-report.ts');
 const { confirmResearch, dismissOffer, domainsIn, followFor, openAccount, readThread, syncAccount, threadAccount, threadKey } = await import('../lib/slack-account.ts');
+const { MESSAGE_TS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, openCardFromTurn, overheard } = await import('../lib/slack-ambient.ts');
+const { modelChoice } = await import('../lib/model.ts');
 const { botCall, slackApiBase } = await import('../lib/slack-api.ts');
 
 // The moment the tests run. A card sent through Slack is read on the real day, so what the fixtures hold
@@ -662,6 +664,227 @@ test('outside a request the card is written with the bot token, and nothing is s
   assert.equal(slackApiBase({ LAB_MOCK_PORT: '4999', VERCEL: '1' }), 'https://slack.com/api/');
 });
 
+test('a message that mentions nobody is heard in the channel and in a thread, unless an app wrote it or it is addressed to someone', async () => {
+  const slack = slackRecorder();
+  const domain = 'reply.example';
+  // The thread as a mention leaves it, and as every thread opened before the app heard such messages
+  // was left: a card, the thread's record, and no session of the agent's, because the card was the whole
+  // answer to the mention.
+  const { at, key, click } = await card(slack, domain);
+  const before = JSON.stringify(await readThread(key));
+  const sent = slack.calls.length;
+  let stamp = 0;
+  const reply = (extra = {}) => ({ channelId: at.channelId, threadTs: at.threadTs, ts: `1765250500.${String(++stamp).padStart(6, '0')}`, text: 'Why is Ada the right person to reach out to?', byPerson: true, ...extra });
+  // The account a heard message comes with, or why it was not heard.
+  const outcome = async (extra) => {
+    const heard = await overheard(reply(extra));
+    return heard.hear ? (heard.thread?.domain ?? 'no account') : heard.reason;
+  };
+
+  // A reply in the account's thread is heard, and comes with the thread's record, which names the domain.
+  const heard = await overheard(reply());
+  assert.equal(heard.hear, true);
+  assert.deepEqual([heard.thread.domain, heard.thread.messageTs, heard.thread.mentionTs, heard.thread.state], [domain, click.messageTs, at.threadTs, 'open']);
+  // A link or an address in the question is not a mention of anyone.
+  assert.equal(await outcome({ text: 'Is <mailto:ada@reply.example|ada@reply.example> right? See <https://reply.example/blog|their blog>.' }), domain);
+
+  // A message in the channel itself is heard too, and so is a reply in a thread nobody opened an account
+  // in, here or in another conversation. Neither comes with an account. Whether either is for the agent
+  // is the agent's to decide: nothing here reads what the message says.
+  assert.equal(await outcome({ threadTs: '1765250600.000001', ts: '1765250600.000001', text: 'can you research ramp.com?' }), 'no account');
+  assert.equal(await outcome({ threadTs: '1765250600.000002', ts: '1765250600.000002', text: 'lunch?' }), 'no account');
+  assert.equal(await outcome({ threadTs: '1765250700.000001' }), 'no account');
+  assert.equal(await outcome({ channelId: 'C0ELSEWHERE' }), 'no account');
+  // The app's own card and answers come back as messages. They are never heard.
+  assert.equal(await outcome({ byPerson: false }), 'not a person');
+  // A message that mentions the app is delivered as a mention as well, and that delivery is the one
+  // answered. A message to a colleague, a group or everyone is talk between people. None gets a turn.
+  for (const text of ['<@U0LABBOT> why Ada?', '<@U0COLLEAGUE> can you take this one?', 'thanks <@U0COLLEAGUE|sam>', '<!here> who has this account?', '<!channel> heads up', '<!subteam^S0SALES|@sales> yours?']) assert.equal(await outcome({ text }), 'addressed', text);
+
+  // The card's other states. While a run fills the record the thread is still the account's, and so is a
+  // card that was taken up from a click and has no mention on record.
+  const set = (change) => store.updateDocument('slack-threads/' + key, (current) => ({ ...current, ...change }));
+  await set({ state: 'following', follower: 'follower-1', runId: 'run-1' });
+  assert.equal(await outcome(), domain);
+  await set({ state: 'open', follower: undefined, runId: undefined, mentionTs: '' });
+  assert.equal(await outcome(), domain);
+  // A claim whose card was never posted holds no account, and neither does an offer the rep turned down.
+  await set({ messageTs: undefined });
+  assert.equal(await outcome(), 'no account');
+  await store.updateDocument('slack-threads/' + key, () => JSON.parse(before));
+  const declined = await card(slack, 'declined.example');
+  assert.deepEqual(await dismissOffer(slack.call, declined.click, 'declined.example'), { dismissed: true });
+  assert.equal(await outcome({ threadTs: declined.at.threadTs }), 'no account');
+
+  // Hearing read the thread and did nothing else: nothing was sent to Slack for the first thread, its
+  // record is as it was, and no account was made, so nothing was researched or looked up.
+  assert.equal(slack.calls.filter((call) => call.thread_ts === at.threadTs || call.ts === click.messageTs).length, sent);
+  assert.equal(JSON.stringify(await readThread(key)), before);
+  assert.deepEqual([await store.readAccount(domain), await store.readAccount('declined.example')], [null, null]);
+});
+
+test('a message that asks for a company without a mention gets the card a mention gets, and research still waits for the click', async () => {
+  const allowed = process.env.SLACK_ALLOWED_CHANNELS;
+  delete process.env.SLACK_ALLOWED_CHANNELS;
+  try {
+    const slack = slackRecorder();
+    const posts = () => slack.calls.filter((call) => call.operation === 'chat.postMessage').length;
+    const follows = [];
+    const follow = async (key, follower) => void follows.push([key, follower]);
+    const domain = 'ambient.example';
+    // The turn as the channel hands it to the agent: what Eve records of the Slack message that started
+    // it, and that message's own ts beside it. The tool takes the place to post from these alone.
+    const turn = (at, messageTs = at.threadTs) => heardAuth({ authenticator: 'slack-webhook', principalId: 'slack:T0EXAMPLE:U0REP', principalType: 'user', attributes: { channel_id: at.channelId, thread_ts: at.threadTs, team_id: at.teamId, user_id: 'U0REP' } }, messageTs);
+    const root = place();
+    assert.deepEqual([turn(root).attributes[MESSAGE_TS], turn(root).attributes.thread_ts, turn(root).principalId], [root.threadTs, root.threadTs, 'slack:T0EXAMPLE:U0REP']);
+
+    // "research ambient.example", written in the channel with no mention. The card is the offer, posted
+    // in the thread under that message, and the call ends the turn.
+    const opened = await openCardFromTurn(slack.call, turn(root), domain, follow);
+    assert.deepEqual([opened.opened, posts(), slack.calls.length], [true, 1, 1]);
+    const offer = slack.last();
+    assert.deepEqual([offer.operation, offer.channel, offer.thread_ts, ids(offer)], ['chat.postMessage', root.channelId, root.threadTs, [ACTION.research, ACTION.dismiss]]);
+    // The thread is bound to the account exactly as a mention binds it.
+    const key = threadKey(root.channelId, root.threadTs);
+    const thread = await readThread(key);
+    assert.deepEqual([thread.domain, thread.mentionTs, thread.askedBy, thread.teamId, thread.state, typeof thread.messageTs], [domain, root.threadTs, 'U0REP', 'T0EXAMPLE', 'open', 'string']);
+    // Nothing was researched and nothing follows: there is no account record until a rep confirms.
+    assert.deepEqual([await store.readAccount(domain), follows.length], [null, 0]);
+
+    // Asked again in the thread, and for another company there: no second card, and the thread keeps
+    // its account. The agent is told what to say instead.
+    const again = await openCardFromTurn(slack.call, turn(root, '1765250800.000001'), domain, follow);
+    assert.equal(again.opened, false);
+    assert.match(again.note, /already shows the card for ambient\.example/);
+    const other = await openCardFromTurn(slack.call, turn(root, '1765250800.000002'), 'other.example', follow);
+    assert.equal(other.opened, false);
+    assert.match(other.note, /already belongs to ambient\.example, and a thread holds one account/);
+    assert.deepEqual([posts(), (await readThread(key)).domain, await store.readAccount('other.example')], [1, domain, null]);
+
+    // The button on that card is what starts research, as on any card.
+    const account = session('wrun_ambient');
+    const started = await confirmResearch(slack.call, { ...root, messageTs: thread.messageTs, userId: 'U0REP', action: 'ambient-click-1' }, domain, account.deliver);
+    assert.deepEqual([started.ok, started.started, account.delivered.map((delivery) => delivery.message)], [true, true, [requestFor(domain, 'first')]]);
+
+    // Asked as a reply in a thread that has no account: the card lands in that thread and binds it, and
+    // the reply is the message on record.
+    const side = place();
+    const inThread = await openCardFromTurn(slack.call, turn(side, '1765250801.000001'), 'side.example', follow);
+    assert.deepEqual([inThread.opened, slack.calls.findLast((call) => call.operation === 'chat.postMessage').thread_ts], [true, side.threadTs]);
+    assert.deepEqual([(await threadAccount(side.channelId, side.threadTs)).domain, (await threadAccount(side.channelId, side.threadTs)).mentionTs], ['side.example', '1765250801.000001']);
+
+    // A run someone else started is already filling the record, so the card is followed from the start.
+    await admit('running.example');
+    const live = place();
+    assert.equal((await openCardFromTurn(slack.call, turn(live), 'running.example', follow)).opened, true);
+    const followed = await readThread(threadKey(live.channelId, live.threadTs));
+    assert.equal(followed.state, 'following');
+    assert.deepEqual(follows, [[followed.key, followed.follower]]);
+
+    // A turn that no Slack message started has nowhere to post, and nothing is posted for it.
+    const before = slack.calls.length;
+    const elsewhere = place();
+    for (const auth of [null, undefined, { authenticator: 'vercel-oidc', attributes: { channel_id: elsewhere.channelId, thread_ts: elsewhere.threadTs } }, { authenticator: 'slack-webhook', attributes: { channel_id: elsewhere.channelId } }, { authenticator: 'slack-webhook', attributes: { thread_ts: elsewhere.threadTs } }]) {
+      const refused = await openCardFromTurn(slack.call, auth, 'nowhere.example', follow);
+      assert.deepEqual([refused.opened, /Nothing was posted/.test(refused.note)], [false, true]);
+    }
+    // Nor in a conversation this server is not set to answer in.
+    process.env.SLACK_ALLOWED_CHANNELS = 'C0ELSEWHERE';
+    assert.equal((await openCardFromTurn(slack.call, turn(elsewhere), 'nowhere.example', follow)).opened, false);
+    delete process.env.SLACK_ALLOWED_CHANNELS;
+    assert.deepEqual([slack.calls.length, await readThread(threadKey(elsewhere.channelId, elsewhere.threadTs)), await store.readAccount('nowhere.example')], [before, null, null]);
+
+    // A card Slack will not take leaves the thread without an account, and the agent is told to say so
+    // with the account page.
+    const refusing = slackRecorder(() => ({ ok: false, error: 'channel_not_found' }));
+    const lost = place();
+    const failed = await openCardFromTurn(refusing.call, turn(lost), 'lost-card.example', follow);
+    assert.equal(failed.opened, false);
+    assert.ok(failed.note.includes(accountUrl('lost-card.example')));
+    assert.equal(await threadAccount(lost.channelId, lost.threadTs), null);
+    assert.equal(follows.length, 1);
+  } finally {
+    if (allowed === undefined) delete process.env.SLACK_ALLOWED_CHANNELS;
+    else process.env.SLACK_ALLOWED_CHANNELS = allowed;
+  }
+});
+
+test('a question in a thread searches fast and saves nothing, and research searches as it did', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const read = (...path) => readFileSync(join(root, ...path), 'utf8');
+
+  // What the agent is told with each thread question, and in its instructions: the record first, then a
+  // quick search for what the record does not hold, kept apart from the record in the answer.
+  const slack = read('agent', 'channels', 'slack.ts');
+  assert.match(slack, /answer from what it returns whenever it holds the answer/);
+  assert.match(slack, /you may look it up with web_search\. Pass mode "turbo" where the tool takes a mode: the fast search is the default for a question in a thread/);
+  assert.match(slack, /never state a search result as a finding/);
+  assert.match(slack, /the research and enrichment tools will refuse, and a search saves nothing to the account/);
+  // Drafts are the agent's reply in the thread, and nothing leaves it.
+  assert.match(slack, /give the drafts in your reply in this thread\. Nothing is sent to anyone outside it: the rep reviews and sends/);
+  const guide = read('agent', 'instructions.md');
+  assert.match(guide, /Pass `mode: "turbo"` where the tool takes a mode\. That is the fast search, and it is the default for a question in a thread/);
+  assert.match(guide, /A search result is a lead and never a finding/);
+  assert.match(guide, /A search saves nothing to the account and changes no finding, recommendation or draft/);
+  assert.match(guide, /Outside a Slack thread, do not call `web_search`/);
+
+  // A message that mentions nobody reaches the agent as a quiet turn. It is told to decide who the
+  // message is for before anything else, and that unclear means not for it: nothing is called, searched,
+  // delegated or written, and the turn ends with no_reply.
+  assert.match(slack, /\n    status: 'deferred' as const,\n/);
+  // Each turn in a thread carries the replies since the agent last answered, so a message is read beside
+  // the talk between people before it, also the messages that got no turn.
+  assert.match(slack, /\n  threadContext: \{ since: 'last-agent-reply' \},\n/);
+  assert.match(slack, /guidance: UNMENTIONED \+ ' ' \+ \(account \? inThread\(account\.domain\) : WITHOUT_ACCOUNT\),/);
+  assert.match(UNMENTIONED, /^This Slack message reached you without a mention\./);
+  assert.match(UNMENTIONED, /Before you call any tool or write anything, decide .* whether it is meant for you\./);
+  assert.match(UNMENTIONED, /It is meant for you only when that is clear:/);
+  assert.match(UNMENTIONED, /A name without a mention still names a person\. Being in a thread you answered in, or being about a company, does not make a message yours\./);
+  assert.match(UNMENTIONED, /If it is not meant for you, or you cannot tell, take no action because of it: no tool, no search, no delegation and no text\./);
+  assert.match(UNMENTIONED, /If you were in the middle of work in this conversation, carry on with that work as before\. Otherwise call no_reply and do nothing else\./);
+  assert.doesNotMatch(UNMENTIONED + WITHOUT_ACCOUNT + slack, /When you cannot tell, answer/);
+  // Where the thread has no account, a clear request for a company gets its card and nothing more.
+  assert.match(WITHOUT_ACCOUNT, /clearly asks you to research, look into or open one company and gives its website domain, call open_account_card with that domain and nothing else/);
+  assert.match(WITHOUT_ACCOUNT, /It researches nothing\. Research starts only when the rep presses the button on the card, so never say research has started\./);
+  assert.match(WITHOUT_ACCOUNT, /Never guess a domain\./);
+  assert.match(WITHOUT_ACCOUNT, /call no research tool, delegate to nobody and do not search the web/);
+  // The guidance is authored text: nothing in it is built from a message.
+  const authored = read('lib', 'slack-ambient.ts').split(' Opening a card from a turn\n');
+  assert.equal(authored.length, 2);
+  assert.doesNotMatch(authored[0], /\$\{/);
+  assert.match(read('agent', 'tools', 'no_reply.ts'), /^import \{ noReply \} from 'eve\/tools\/no_reply';\n[\s\S]*\nexport default noReply;\n$/);
+  assert.match(guide, /If it is not meant for you, or you cannot tell, call `no_reply` before any other tool and write nothing/);
+  assert.match(guide, /`no_reply` is for that case alone/);
+  // The card tool is hidden and ends the turn, so a card that is the whole answer leaves no status behind.
+  const tool = read('agent', 'tools', 'open_account_card.ts');
+  assert.match(tool, /\n  availableInSubagents: false,\n  label: false,\n/);
+  assert.match(tool, /\n  endsTurn: \(output\) => output\.opened,\n/);
+  assert.match(guide, /`open_account_card`/);
+
+  // The search is Eve's own tool with Parallel behind it, for the account agent as for the specialist and
+  // its scouts. Eve 1.6.1 takes a provider there and nothing else, and builds Gateway's parallelSearch
+  // with no settings, so the mode is asked for with each call. The installed Gateway client knows the
+  // mode. If either line fails after an upgrade, read how Eve builds the tool now: once it takes a
+  // mode, the mode belongs in agent/tools/web_search.ts.
+  const search = /\nexport default webSearch\(\{ provider: 'parallel' \}\);\s*$/;
+  for (const file of [['agent', 'tools'], ['agent', 'subagents', 'signals', 'tools'], ['agent', 'subagents', 'signals', 'subagents', 'scout', 'tools']]) assert.match(read(...file, 'web_search.ts'), search, file.join('/'));
+  assert.match(read('node_modules', '@ai-sdk', 'gateway', 'dist', 'index.d.ts'), /parallelSearchModes: readonly \["turbo", /);
+  assert.match(read('node_modules', 'eve', 'dist', 'src', 'harness', 'provider-tools.js'), /\.tools\.parallelSearch\(\)/);
+
+  // Research is not told to search fast, and keeps its rule: a result is a lead until the page is read.
+  const signals = read('agent', 'subagents', 'signals', 'instructions.md');
+  const scout = read('agent', 'subagents', 'signals', 'subagents', 'scout', 'instructions.md');
+  for (const text of [signals, scout, read('agent', 'subagents', 'buying_group', 'instructions.md')]) assert.doesNotMatch(text, /turbo/i);
+  assert.match(signals, /Search with `web_search` to find addresses\. A search result is a lead, not a source\./);
+  assert.match(scout, /Use `web_search` to find addresses\. A search result is a lead\. Read it with `read_source` before you report it\./);
+
+  // The thread's agent and the drafting specialist run the model they ran before: GPT-6.2 Sol at medium
+  // reasoning on the Ultrafast tier, which is what a deployment chooses with nothing else set.
+  const choice = modelChoice({ VERCEL: '1' });
+  assert.deepEqual([choice.provider, choice.id, choice.reasoning, choice.serviceTier], ['gateway', 'openai/gpt-6.2-sol', 'medium', 'ultrafast']);
+  for (const file of [['agent', 'agent.ts'], ['agent', 'subagents', 'outreach', 'agent.ts']]) assert.match(read(...file), /\n  \.\.\.agentModel\(\),\n/, file.join('/'));
+});
+
 test('Slack and the account page start research through one function and reach one session', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const read = (...path) => readFileSync(join(root, ...path), 'utf8');
@@ -687,8 +910,9 @@ test('Slack and the account page start research through one function and reach o
   assert.deepEqual(imports('lib/slack-report.ts'), ['./roles.ts', './signals.ts', './store.ts', 'node:crypto']);
   assert.deepEqual(imports('lib/slack-account.ts'), ['./domain.ts', './research-start.ts', './slack-report.ts', './store.ts', 'node:crypto', 'node:timers/promises']);
   assert.deepEqual(imports('lib/slack-follow.ts'), ['./slack-account.ts', './slack-api.ts']);
-  // Only the Slack channel starts a follower.
-  assert.deepEqual(naming(/\bstartFollower\(/), ['agent/channels/slack.ts', 'lib/slack-follow-start.ts']);
+  // Only what posts a card starts a follower: the Slack channel, and the tool that opens a card for a
+  // message that asked without a mention.
+  assert.deepEqual(naming(/\bstartFollower\(/), ['agent/channels/slack.ts', 'agent/tools/open_account_card.ts', 'lib/slack-follow-start.ts']);
 });
 
 // Last, so it reads every card the tests above drew or handed to Slack: offers, open runs, settled

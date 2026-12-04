@@ -7,6 +7,9 @@
 //   confirmResearch  the rep pressed Research or Refresh. Start the run the account page would start.
 //   syncAccount      the record may have changed. Draw it again and update the message if it differs.
 //
+// A card is opened for a mention by the channel, and for a message that asked without one by the agent's
+// own tool (lib/slack-ambient.ts). Both call openAccount, so a thread is bound to its account one way.
+//
 // A click starts research at most once. Slack can deliver one click twice, and the second delivery can
 // arrive after the run it started has closed, when the account would otherwise admit a refresh. So the
 // card remembers the clicks it has taken, by Slack's id for each, and a click on a message that is not

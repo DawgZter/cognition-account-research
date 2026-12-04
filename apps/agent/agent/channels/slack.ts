@@ -9,16 +9,24 @@
 //   3. The card is rewritten in place as the record fills: the company, each person as they are
 //      published, the first finding as soon as it is saved, then the recommended first contact. A durable
 //      follower does that from the record (lib/slack-follow.ts), so it outlives this request.
-//   4. A later mention in the thread is a question about that account. It goes to the agent with the
-//      account named, and the agent answers from the saved record.
+//   4. A later message in the thread is a question about that account, with a mention of the app or
+//      without one. It goes to the agent with the account named. The agent answers from the saved
+//      record, and may make a quick web search for what the record does not hold.
 //
 // Steps 1 to 3 run no model: the card is drawn from the record by lib/slack-report.ts and by nothing
 // else. Nothing here looks anything up, and nothing here is a sample: a domain with no record shows that
 // it has none.
 //
+// A message that mentions nobody is heard too, in the channel itself and in any thread, and who it is
+// for is the agent's own call (lib/slack-ambient.ts). It reaches the agent as a quiet turn, with no
+// status in the thread. A message that is clearly put to the agent is answered as a mention would be,
+// and one that clearly asks for a company gets that account's card from the agent's own tool. Talk
+// between people, and anything unclear, ends with no_reply and leaves nothing in the thread. Research
+// still starts only from the card's button.
+//
 // All of it happens only in the conversations SLACK_ALLOWED_CHANNELS names (lib/slack-account.ts). A
-// mention, a direct message and a click each pass the same check before anything else is read, and one
-// that fails it gets no card, no turn and no reply.
+// mention, a direct message, a reply and a click each pass the same check before anything else is read,
+// and one that fails it gets no card, no turn and no reply.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RouteHandlerArgs } from 'eve/channels';
 import { defaultSlackAuth, slackChannel, type SlackChannelState, type SlackHandle, type SlackInboundMessageContext, type SlackMentionResult, type SlackMessage, type SlackThread } from 'eve/channels/slack';
@@ -26,6 +34,7 @@ import { normalizeDomain } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
 import { researchKey } from '../../lib/research-start.ts';
 import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, threadAccount, type SlackCall } from '../../lib/slack-account.ts';
+import { UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard } from '../../lib/slack-ambient.ts';
 import { mockPort, slackApiBase } from '../../lib/slack-api.ts';
 import { startFollower } from '../../lib/slack-follow-start.ts';
 import { ACTION, accountUrl } from '../../lib/slack-report.ts';
@@ -62,9 +71,10 @@ const tell = async (ctx: Speaker, userId: string | undefined, text: string) => {
 const inThread = (domain: string) =>
   [
     `This Slack thread is about one account: the company at domain ${domain}. Its account page is ${accountUrl(domain)}, and a card in this thread already shows the saved record.`,
-    `Call review_account for ${domain} before you say anything about the account, and answer only from what it returns. If the record holds nothing on what was asked, say that.`,
-    'This message opens no research run, so the research tools will refuse. If the rep asks for research or a refresh, tell them to press “Refresh” on the card.',
-    `If the rep asks for an email, a LinkedIn note or drafts, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe.`,
+    `Call review_account for ${domain} before you say anything about the account, and answer from what it returns whenever it holds the answer.`,
+    'When the rep asks for something the record does not hold and a public page could answer it, you may look it up with web_search. Pass mode "turbo" where the tool takes a mode: the fast search is the default for a question in a thread, and one or two searches are enough. Say which part of your answer is the saved record and which is a quick search, give the address of each page you rely on, and never state a search result as a finding. If neither holds the answer, say that.',
+    'This message opens no research run, so the research and enrichment tools will refuse, and a search saves nothing to the account. If the rep asks for research or a refresh, tell them to press “Refresh” on the card.',
+    `If the rep asks for an email, a LinkedIn note or drafts, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe, and give the drafts in your reply in this thread. Nothing is sent to anyone outside it: the rep reviews and sends.`,
     'Another company needs its own thread: the rep mentions you with that domain in the channel.',
     'Answer in a few short sentences of plain text, with no headings and no tables.',
   ].join(' ');
@@ -116,14 +126,46 @@ async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): 
   return null;
 }
 
+// A message that mentions nobody, in the channel itself or in a thread. Most are people talking to each
+// other, so what is not heard is dropped in silence, also outside the configured conversations: a line
+// in the log for each would be a line for everything anyone writes.
+//
+// What is heard goes to the agent as a quiet turn, and the agent decides who it is for before it does
+// anything (lib/slack-ambient.ts). Nothing is decided here by reading the message, and nothing here
+// posts a card or says a word: a message the agent leaves alone leaves nothing in the thread.
+async function reply(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<SlackMentionResult> {
+  if (!channelAllowed(message.channelId)) return null;
+  // An edit never repeats a turn or opens a card. A message that mentions the app is delivered as a
+  // mention too, and that delivery is the one answered.
+  if (ctx.edit || ctx.isBotMentioned()) return null;
+  // Without a model nothing can judge who a message is for, so this server hears none of them.
+  if (modelChoice().mode === 'scripted') return null;
+  const heard = await overheard({ channelId: message.channelId, threadTs: message.threadTs, ts: message.ts, text: message.text, byPerson: Boolean(message.author && !message.author.isBot) });
+  const auth = heard.hear ? defaultSlackAuth(message, ctx) : null;
+  if (!heard.hear || !auth) return null;
+  const account = heard.thread;
+  return {
+    auth: heardAuth(auth, message.ts),
+    status: 'deferred' as const,
+    title: account ? 'Account thread · ' + account.domain : 'Unmentioned message · ' + message.channelId,
+    guidance: UNMENTIONED + ' ' + (account ? inThread(account.domain) : WITHOUT_ACCOUNT),
+  };
+}
+
 const slack = slackChannel({
   // The transport override is only used by the loopback integration test.
   ...(mockPort() ? { api: { apiBaseUrl: slackApiBase() } } : {}),
   // Eve sets the thread status for a mention or a direct message while the hook decides.
   // Outside the configured conversations the status is skipped too.
   renderers: [{ received: (message, _channel, next) => (channelAllowed(message.channelId) ? next() : undefined) }],
+  // The thread's replies since the agent last answered go with each turn, as in the Adapt GTM agent. A
+  // message that mentions a colleague gets no turn, so without this the agent would read the answer to
+  // it with nothing before it, and could take talk between people for a reply to itself.
+  threadContext: { since: 'last-agent-reply' },
   onAppMention: inbound,
   onDirectMessage: inbound,
+  // Every other message a person writes. Eve never hands this hook a message that mentions the app.
+  onMessage: reply,
   async onInteraction(action, ctx) {
     // "Open account" is a link. Slack still reports the click, and there is nothing to do with it.
     if (action.actionId !== ACTION.research && action.actionId !== ACTION.dismiss) return;

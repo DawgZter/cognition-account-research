@@ -186,6 +186,33 @@ test('a mention with a domain becomes one card, and Research on it runs the acco
   const note = await until(() => requests.find((request) => request.method === 'chat.postEphemeral' && String(request.text).includes('/accounts/example.com')), 'The question in the thread got no answer');
   assert.equal(note.user, user);
 
+  // Messages that mention nobody, as Slack sends them: plain messages, in the account's thread, in the
+  // channel itself and in a thread with no account. Who such a message is for is the agent's to judge,
+  // and this server has no model to judge with. So it hears none of them: nothing is posted, to the
+  // thread or to the person, and no card is opened, whatever the message asks for. With a model, each
+  // would go to the agent as a quiet turn (test/slack-account.test.mjs holds what is heard and what the
+  // agent's card tool does).
+  //
+  // Among them is the mention above as Slack delivers it a second time, as a plain message, which must
+  // never be answered twice, and the app's own reply coming back.
+  const said = (text, seconds, extra = {}) => ({ type: 'message', channel_type: 'channel', user, team, channel, text, ts: at(seconds), event_ts: at(seconds), ...extra });
+  const sentToSlack = () => requests.filter((request) => request.method === 'chat.postMessage' || request.method === 'chat.postEphemeral').length;
+  const quiet = sentToSlack();
+  for (const unanswered of [
+    { ...question, type: 'message', channel_type: 'channel' },
+    said('Here is what the record holds.', 32, { thread_ts: root, user: bot, bot_id: 'B0LABBOT', app_id: 'A0EXAMPLE' }),
+    said('<@U0COLLEAGUE> can you take this one?', 34, { thread_ts: root }),
+    said('why is she the right person to start with?', 35, { thread_ts: root }),
+    said('can you research example.org?', 36),
+    said('and who should I start with there?', 38, { thread_ts: at(36) }),
+    said('lunch?', 40),
+  ])
+    assert.ok((await send(event(unanswered))).ok);
+  await sleep(2500);
+  assert.equal(sentToSlack(), quiet, 'a message that mentions nobody was answered by a server with no model');
+  assert.equal(cards().length, 1);
+  assert.equal(existsSync(join(store, 'example.org.json')), false);
+
   // A mention that names no company opens nothing.
   const before = requests.filter((request) => request.method === 'chat.postEphemeral').length;
   const hello = { type: 'app_mention', user, team, channel, text: `<@${bot}> hello`, ts: at(60), event_ts: at(60) };
