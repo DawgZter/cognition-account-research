@@ -1186,8 +1186,21 @@ test('a thread’s public search is one forced Parallel turbo call with a receip
     assert.doesNotMatch(JSON.stringify(result) + lines[0], /example\.dev|Slow down/, reason);
   }
 
-  // A model that is not reached through AI Gateway has no search here, and no step is made for it.
-  for (const other of [{ ANTHROPIC_API_KEY: 'test-only' }, { RESEARCH_MODEL: 'scripted' }, {}]) {
+  // A server that asks its model of OpenAI directly keeps this search, where it can also reach AI
+  // Gateway. The step alone goes through Gateway: the same model under Gateway's id for it, at the same
+  // reasoning and on the same tier, and the receipt still says Parallel in turbo mode.
+  const direct = { RESEARCH_MODEL: 'openai:gpt-6.2-sol', OPENAI_API_KEY: 'test-only' };
+  assert.deepEqual([modelChoice(direct).provider, modelChoice(direct).id], ['openai', 'gpt-6.2-sol']);
+  for (const reached of [{ ...direct, VERCEL: '1' }, { ...direct, AI_GATEWAY_API_KEY: 'test-only' }, { ...direct, VERCEL_OIDC_TOKEN: 'test-only' }, { RESEARCH_MODEL: 'openai:openai/gpt-6.2-sol', VERCEL: '1' }]) {
+    const { result, asked, lines: logged } = await search({ calls: [call], results: [settled({ search_id: 'search_10', results: [page] })] }, { env: reached });
+    assert.deepEqual([result.searched, result.receipt, receiptOf(logged)], [true, { backend: 'parallel', mode: 'turbo', ok: true, results: 1 }, { backend: 'parallel', mode: 'turbo', ok: true, results: 1 }]);
+    assert.deepEqual(asked.map((ask) => [ask.model, ask.reasoning, ask.providerOptions]), [['openai/gpt-6.2-sol', 'medium', { openai: { serviceTier: 'ultrafast' } }]]);
+  }
+
+  // A server with no model the Gateway can be asked for has no search here, and no step is made for it:
+  // an OpenAI key with no way to reach Gateway, an OpenAI key that names no model, another provider's
+  // key, and no model at all.
+  for (const other of [direct, { OPENAI_API_KEY: 'test-only', VERCEL: '1' }, { ANTHROPIC_API_KEY: 'test-only' }, { ANTHROPIC_API_KEY: 'test-only', VERCEL: '1' }, { RESEARCH_MODEL: 'scripted' }, {}]) {
     const { result, asked } = await search({ calls: [call], results: [] }, { env: other });
     assert.deepEqual([result.searched, result.reason, asked.length], [false, 'unavailable', 0]);
   }

@@ -75,7 +75,7 @@ Names only. `GET /eve/v1/research` reports which are in effect.
 
 | Setting | Effect |
 | --- | --- |
-| `RESEARCH_MODEL` | `scripted`, `anthropic[:id]`, `openai[:id]`, `chatgpt[:id]` or an AI Gateway model id. Unset, the first of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and AI Gateway decides, and none of them means the scripted pass. |
+| `RESEARCH_MODEL` | `scripted`, `anthropic[:id]`, `openai[:id]`, `chatgpt[:id]` or an AI Gateway model id. `openai:gpt-6.2-sol` asks OpenAI directly, on `OPENAI_API_KEY`, for the research model at the same reasoning and service tier. Unset, the first of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and AI Gateway decides, and none of them means the scripted pass. |
 | `DEEPLINE_BIN` | The binary run as the Deepline CLI, such as `test/fixtures/deepline-stub.mjs`. Unset, a local server uses the installed `deepline` and its sign-in. |
 | `DEEPLINE_API_KEY`, `COMPANY_PROFILE_PLAY`, `COMPANY_PEOPLE_PLAY`, `COMPANY_PHOTOS_PLAY`, `PROFILE_PHOTO_PLAY` | Deployed servers only. They run saved Deepline plays by name and never upload play code. |
 | `ACCOUNT_STORE_DIR` | The local store. Default `work/accounts`. |
@@ -156,12 +156,13 @@ Every such message costs one model call, also the ones that end in `no_reply`, a
 | | |
 | --- | --- |
 | What runs | Parallel's `turbo` search through AI Gateway, with the project's own identity. The Gateway runs a search only inside a model call, and Deepline has no Parallel tool, so the tool makes one small step with the agent's own model, at its own reasoning and service tier: one tool, `gateway.tools.parallelSearch({ mode: 'turbo' })`, and a tool choice that forces it. |
+| On an OpenAI key | The same search. With `RESEARCH_MODEL=openai:gpt-6.2-sol` every other model call goes to OpenAI on the key, and this one step still goes through AI Gateway, asked of the same model under Gateway's id for it (`openai/gpt-6.2-sol`) at the same reasoning and service tier. It needs a server that can reach Gateway: a Vercel deployment, or `AI_GATEWAY_API_KEY`. |
 | What is used | The tool's own output. A result's `url` is kept only when it is an http or https address, and no address is built or taken from text. Nothing the step's model writes is used. |
-| When it counts as a search | Only when the step holds a call to that tool and that call's own result carries Parallel's `search_id`, a list of results and no error. A step with no call, a call with no result of its own, a result that carries an error whatever else it holds, a failed request and a model not reached through AI Gateway all answer `searched: false` with the reason. |
+| When it counts as a search | Only when the step holds a call to that tool and that call's own result carries Parallel's `search_id`, a list of results and no error. A step with no call, a call with no result of its own, a result that carries an error whatever else it holds, a failed request and a server with no model Gateway can be asked for all answer `searched: false` with the reason. That last one is an OpenAI key with no way to reach Gateway or with no model named, another provider's key, or no model. |
 | The receipt | `public-search {"backend":"parallel","mode":"turbo","ok":true,"results":3}`: one log line for each use, and the same four fields in the tool's result. Never the question, a query, an address or an excerpt. `mode` is what the call asked for. |
 | What the agent may say | That it searched, only after `searched: true` in that turn, and then only links that are a result's `url`. This part is the agent's instruction and the tool's own note, not a check on what it writes: nothing reads the reply. A reply that claims a search can be held against the session's tool calls and the log. |
 
-A search saves nothing to the account. The signals specialist and its scouts keep Eve's `web_search` and publish only what `read_source` has read. `ai`, which the tool imports, is a dependency of this app at the version Eve's peer dependency already locked.
+A search saves nothing to the account. The signals specialist and its scouts keep Eve's `web_search` and publish only what `read_source` has read. Eve chooses that search from the model: Parallel for a model reached through AI Gateway, and OpenAI's own web search for a model on an OpenAI key, where `provider: 'parallel'` does not apply. `ai`, which the tool imports, is a dependency of this app at the version Eve's peer dependency already locked.
 
 The card is drawn from the account record and from nothing else (`lib/slack-report.ts`), and it holds only what a rep acts on:
 

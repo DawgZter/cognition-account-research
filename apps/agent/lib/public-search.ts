@@ -12,10 +12,16 @@
 // Gateway runs a search only inside a model call and has no address that takes a search by itself, and
 // Deepline has no Parallel tool. So one small model step is made for it: the agent's own model, at its
 // own reasoning and service tier, with one tool, Gateway's parallelSearch set to turbo, and a tool choice
-// that forces that tool. Nothing the step's
-// model writes is used. What comes back is read from the tool's own output:
+// that forces that tool.
 //
-//   searched   only when the step holds a call to that tool and that call's own result carries Parallel's
+// A server may ask its model of OpenAI directly, with a key (RESEARCH_MODEL "openai:gpt-6.2-sol"). The
+// search is still Parallel's and still turbo. Only this one step goes through Gateway, asked of the same
+// model under Gateway's id for it ("openai/gpt-6.2-sol"), at the same reasoning and service tier, and
+// only on a server that can reach Gateway. Every other call the agent makes stays on the key.
+//
+// Nothing the step's model writes is used. What comes back is read from the tool's own output:
+//
+//   searched  only when the step holds a call to that tool and that call's own result carries Parallel's
 //              id for the search, a list of results and no error. A step without a call, a call without
 //              its result, a tool error and a failed request are all "did not run".
 //   links      each is a result's own `url`, kept only when it is an http or https address. No address is
@@ -30,7 +36,7 @@
 // The signals specialist and its scouts keep Eve's `web_search` and their own rule, that nothing is
 // published until read_source has read the page. None of this touches them.
 import { gateway, generateText } from 'ai';
-import { modelChoice, modelSettings } from './model.ts';
+import { gatewayIdentity, modelChoice, modelSettings, type ModelChoice } from './model.ts';
 
 export const SEARCH_BACKEND = 'parallel';
 export const SEARCH_MODE = 'turbo';
@@ -41,9 +47,10 @@ const TIMEOUT_MS = 20_000;
 
 export type SearchReceipt = { backend: typeof SEARCH_BACKEND; mode: string; ok: boolean; results: number };
 export type SearchResult = { url: string; title?: string; publishDate?: string; excerpt: string };
-// Why no search ran. `unavailable`: this server's model is not reached through AI Gateway, or the turn is
-// not a Slack one. `not_called`: the step came back without the tool having been called. `failed`: the
-// request did not complete. The rest are the Gateway's own codes for a search it could not run.
+// Why no search ran. `unavailable`: this server has no model the Gateway can be asked for (stepModel
+// below), or the turn is not a Slack one. `not_called`: the step came back without the tool having been
+// called. `failed`: the request did not complete. The rest are the Gateway's own codes for a search it
+// could not run.
 const PROVIDER_CODES = ['api_error', 'configuration_error', 'execution_error', 'gateway_rate_limit', 'invalid_input', 'rate_limit', 'timeout', 'unknown', 'unknown_tool'] as const;
 export type SearchRefusal = 'unavailable' | 'not_called' | 'failed' | (typeof PROVIDER_CODES)[number];
 export type PublicSearch = { searched: true; receipt: SearchReceipt; results: SearchResult[]; note: string } | { searched: false; receipt: SearchReceipt; reason: SearchRefusal; note: string };
@@ -97,15 +104,27 @@ export function searchSkipped(reason: SearchRefusal, options: Pick<SearchOptions
   return { searched: false, receipt: kept({ backend: SEARCH_BACKEND, mode: options.mode ?? SEARCH_MODE, ok: false, results: 0 }, options.log ?? console.info), reason, note: DID_NOT_RUN(reason) };
 }
 
+// The Gateway id of the model that makes the step. The Gateway runs the search, so the step is always
+// asked of Gateway. A model the agent already reaches there is asked for by its own id. A named model on
+// an OpenAI key is the same model under Gateway's id for it, on a server that can reach Gateway. Any
+// other model has no search here: no Gateway id is guessed for it.
+function stepModel(choice: ModelChoice, env: NodeJS.ProcessEnv) {
+  if (choice.mode !== 'agent' || !choice.id) return undefined;
+  if (choice.provider === 'gateway') return choice.id;
+  if (choice.provider === 'openai' && gatewayIdentity(env)) return 'openai/' + choice.id.replace(/^openai\//, '');
+  return undefined;
+}
+
 export async function publicSearch(input: SearchInput, options: SearchOptions = {}): Promise<PublicSearch> {
   const log = options.log ?? console.info;
-  const choice = modelChoice(options.env);
-  // The Gateway runs the search, so a model reached any other way has no search here.
-  if (choice.mode !== 'agent' || choice.provider !== 'gateway' || !choice.id) return searchSkipped('unavailable', { log });
+  const env = options.env ?? process.env;
+  const choice = modelChoice(env);
+  const model = stepModel(choice, env);
+  if (!model) return searchSkipped('unavailable', { log });
   let step: Awaited<ReturnType<SearchStep>>;
   try {
     const settings = modelSettings(choice);
-    step = await (options.step ?? viaGateway)({ model: choice.id, reasoning: settings.reasoning, providerOptions: settings.modelOptions?.providerOptions, prompt: JSON.stringify({ request: input.objective, queries: (input.queries ?? []).slice(0, 3) }), signal: options.signal });
+    step = await (options.step ?? viaGateway)({ model, reasoning: settings.reasoning, providerOptions: settings.modelOptions?.providerOptions, prompt: JSON.stringify({ request: input.objective, queries: (input.queries ?? []).slice(0, 3) }), signal: options.signal });
   } catch (error) {
     // The turn itself was stopped: that is not a search that failed.
     if (options.signal?.aborted) throw error;
