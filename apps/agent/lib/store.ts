@@ -432,6 +432,7 @@ export type Account = {
   // before that research existed, and every scripted pass. The page then says they are not collected.
   signals?: Signals;
   outreach?: Outreach;
+  additionalOutreach?: Outreach[];
 };
 
 // ---------------------------------------------------------------- Location

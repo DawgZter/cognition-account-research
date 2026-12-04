@@ -15,6 +15,7 @@
 //   Reading is bounded.  Only https pages on public host names are read, through Eve's own fetch, which
 //     checks every address it is sent to. GitHub and X are asked at their own fixed hosts. A run has an
 //     allowance of reads, and nothing is read outside an open run.
+import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
 // When a finding stops standing and which one leads: the rule the page reads a saved finding by too.
@@ -1246,15 +1247,31 @@ const REASON_WITHHELD =
 // One thing withholds the whole recommendation, and not only its reason: a finding it cites is itself
 // withheld (standingSignals). Its sentences were written from that finding, so only who it named is
 // handed on, with the findings it cites that still stand.
-export function standingOutreach(account: Account, nowMs = Date.now()) {
-  const saved = account.outreach;
+export function savedOutreach(account: Account, person?: string) {
+  return !person || account.outreach?.person === person
+    ? account.outreach
+    : account.additionalOutreach?.find((suggestion) => suggestion.person === person);
+}
+
+// The web popup matches these exact record contents. Republishing identical copy keeps its drafts.
+export const recommendationKey = (r: Outreach) => JSON.stringify([r.person, r.message, r.findings, r.whyNow ?? '', r.whyNowBasis?.until ?? '']);
+// A tool call can pin the version it read without carrying raw copy or an expired reason into the prompt.
+export const recommendationVersion = (key: string) => createHash('sha256').update(key).digest('hex');
+
+type StandingOutreach = Pick<Outreach, 'person' | 'findings'> & Partial<Pick<Outreach, 'message' | 'whyNow' | 'whyNowBasis'>> & {
+  version?: string;
+  messageWithheld?: string;
+  whyNowWithheld?: string;
+};
+export function standingOutreach(account: Account, nowMs = Date.now(), person?: string): StandingOutreach | undefined {
+  const saved = savedOutreach(account, person);
   if (!saved) return undefined;
   const withheld = withheldSignals(account);
   if (outreachWithheld(saved, withheld)) return { person: saved.person, messageWithheld: OUTREACH_WITHHELD, findings: saved.findings.filter((id) => !withheld.findings.includes(id)) };
   const basis = saved.whyNowBasis;
   const closed = Boolean(basis && account.signals?.findings.some((finding) => finding.id === basis.finding && resolved(finding)));
   const stands = Boolean(saved.whyNow && reasonStands(basis, nowMs) && !closed);
-  return { person: saved.person, message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
+  return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
 }
 
 // ---------------------------------------------------------------- Recommended outreach

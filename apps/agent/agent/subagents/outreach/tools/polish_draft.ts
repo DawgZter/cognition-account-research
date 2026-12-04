@@ -12,5 +12,5 @@ export default defineTool({
   description: outreachTools.polish_draft.description,
   inputSchema: outreachTools.polish_draft.inputSchema,
   label: { start: () => 'Asking Prose again', complete: (_input, output) => ASKED[(output as { processing?: keyof typeof ASKED } | undefined)?.processing ?? 'kept'] ?? 'Prose asked' },
-  execute: ({ domain, person }, ctx) => polishDraft(domain, person, { signal: ctx.abortSignal }),
+  execute: ({ domain, person, draftId }, ctx) => polishDraft(domain, person, { signal: ctx.abortSignal }, undefined, draftId),
 });
