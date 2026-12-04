@@ -1,14 +1,12 @@
 ---
 title: Competitive landscape: where Devin wins, loses and coexists
-snapshot: 2026-12-08 (facts corrected 2026-12-09; see competitive-landscape-by-product.md §21)
-relation-to-repo: Complements docs/competitive-landscape.md in DawgZter/cognition-gtm-research. That doc is about account evidence (how to read a prospect's tool stack). This file is about vendor facts and positioning. Where they disagree, the newest dated source wins.
-freshness: This market moves weekly. Re-verify anything older than 30 days before putting it in outreach. Rebrands in the last 90 days: Cursor → Grok Build (2026-11-30); Windsurf → Devin Desktop (2026-06-02).
-sources: Exa deep-research run (ultra), 2026-12-08, plus primary vendor pages cited inline. "Live" = an undated page checked 2026-12-08.
+snapshot: 2026-12-08
+sources: Exa and primary vendor pages. Undated pages marked "live" were checked on 2026-12-08.
 ---
 
-# Competitive landscape (snapshot 8 Dec 2026)
+# Competitive landscape
 
-> **Per-product deep dive:** `competitive-landscape-by-product.md` (9 Dec 2026). It has a competitor table per Devin product, a top-10 watchlist, X/HN sentiment, detection signals and landmines. Use it when a signal points at one job (review, on-call, pentest, modernization, QA, game dev).
+Use these battlecards to compare vendors. The [product guide](competitive-landscape-by-product.md) covers individual workflows and the [account evidence guide](../../../../docs/competitive-landscape.md) shows how to interpret a prospect’s tool use. Recheck vendor claims older than 30 days before using them in outreach.
 
 ## 0. How Eve should use competition
 - **Never trash a competitor in outreach.** Most target accounts already run Copilot, Claude Code, Grok Build/Cursor or Codex. Cognition's own position is "agent lab, model-agnostic, 'Switzerland of AI'". Devin Desktop even runs Claude Agent, Codex and OpenCode via ACP ([2026-06-02](https://devin.ai/blog/windsurf-is-now-devin-desktop)).
@@ -35,7 +33,7 @@ sources: Exa deep-research run (ultra), 2026-12-08, plus primary vendor pages ci
 | Cursor | $4B annualized | Jun 2026 | Forbes |
 | Claude Code | >$2.5B run-rate | Feb 2026 | Anthropic |
 | Codex | ~$1B annualized | end-Jan 2026 | WIRED, single source |
-| Replit | ~$1B run-rate | Nov 2026 | interview |
+| Replit | Over $250M ARR | Aug 2026 | Inc., 2026-08-11 |
 | Lovable | >$600M annualized | Sep 2026 | TechCrunch |
 | CodeRabbit | $100M ARR | Nov 2026 | CodeRabbit |
 
@@ -81,7 +79,7 @@ sources: Exa deep-research run (ultra), 2026-12-08, plus primary vendor pages ci
 - **What it is:** cloud agent plus CLI/IDE/app, now with computer use, automations and PR review. Enterprise distribution includes Amazon Bedrock (2026-06-01).
 - **Price:** bundled with ChatGPT paid plans; Business $20/seat/month (annual, 2-seat minimum); Pro $100/$200/$500.
 - **Recent:** Codex Cloud added browser/desktop VMs with SSH (2026-12-01) ([OpenAI community](https://community.openai.com/t/icymi-codex-cloud-gets-a-browser-and-desktop/1423525)); GPT-6.2 Astra/Sol (2026-11-17).
-- **Scale:** ~$1B annualized (WIRED, Jan 2026; single source).
+- **Scale:** ~$1B annualized by the end of January 2026 (WIRED, published 2026-03-11).
 - **Its edge:** ChatGPT Enterprise footprint; model owner. Codex had a 77.9% PR merge rate in Pinna et al.
 - **Devin angle:** same complementary framing. Devin offers "Sign in with ChatGPT" (2026-09-29) and runs GPT models.
 
@@ -105,7 +103,7 @@ sources: Exa deep-research run (ultra), 2026-12-08, plus primary vendor pages ci
 - Devin runs Gemini 4 models and is on the Google Cloud marketplace.
 
 ### Amazon (Q Developer → Kiro; AWS Transform)
-- **Q Developer:** new Free-tier IDE sign-ups ended 2026-05-15 (corrected 2026-12-09: this was not a stop to all new subscriptions). IDE plugins and paid subscriptions reach **end of support 2027-04-30** ([AWS](https://aws.amazon.com/blogs/devops/amazon-q-developer-end-of-support-announcement/)). Q Developer for GitHub stopped new installs 2026-11-18, with support ending 2027-01-30 (re:Invent-period coverage; re-verify). Q installs are a displacement opportunity.
+- **Q Developer:** new Free-tier IDE sign-ups ended 2026-05-15. IDE plugins and paid subscriptions reach **end of support 2027-04-30** ([AWS](https://aws.amazon.com/blogs/devops/amazon-q-developer-end-of-support-announcement/)). Q Developer for GitHub stopped new installs 2026-11-18, with support ending 2027-01-30 (re:Invent-period coverage; re-verify). Q installs are a displacement opportunity.
 - **NEW: Shared Kiro Crew for Teams** (2026-11-30): a shared persistent agent workspace with team memory, skills, schedules, budgets and its own identity, deployable on customer infrastructure. It is a **direct Devin Bots competitor** ([kiro.dev](https://kiro.dev/blog/crew-for-teams/)). Also Amazon Ergo open-weights model (2026-12-01) and AWS Continuum continuous pentest GA (2026-12-01).
 - **Kiro:**
   - Spec-driven IDE/CLI. Kiro Web adds cloud execution.
@@ -121,16 +119,16 @@ sources: Exa deep-research run (ultra), 2026-12-08, plus primary vendor pages ci
 - **Magic.dev:** research-stage; no GA product verified.
 - **Tabnine:** acquired by Tricentis (2026-07-30); private and air-gapped deployment.
 - **JetBrains Junie:** GA June 2026; strong in JetBrains-centric shops.
-- **OpenHands, Hone, OpenRouter-based internal platforms:** see the repo's docs/competitive-landscape.md for the account-evidence treatment.
+- **OpenHands, Hone, OpenRouter-based internal platforms:** see the [account evidence guide](../../../../docs/competitive-landscape.md).
 - **Ona (ex-Gitpod)** is now part of OpenAI Codex (acquisition closed 2026-08-10). Treat it as Codex.
 - **Capy** (YC F24) markets directly against Devin, Bots and Devin Review: Captains, $0 seats, Lite $20 / Pro $100 / Max $200 per org. Rated M-H in startups and mid-market.
 - **OpenAI dots** and **Claude Duet** are the labs' always-on agents and compete with Bots.
-- **Long tail:** about 430 tools are in `competitor-roster.md`, with a summary in `competitive-landscape-by-product.md` §16a.
+- **Long tail:** the [competitor roster](competitor-roster.md) lists tools by category, with a summary in `competitive-landscape-by-product.md` §16a.
 - **Internal agent platforms:** big banks and tech companies building their own. Wedge: Devin API, Plugins/Skills governance, Outposts.
 
 ## 3. Adjacent competitors (different job)
 - **App builders: Replit, Lovable, Bolt.** These build new apps from prompts. Little overlap with Devin's enterprise "existing codebase" job. Overlap is growing with Devin Apps (internal tools, 2026-11-13).
-  - Replit: $9B valuation (2026-03-11); ARR over $250M (Inc., 2026-08-11). Corrected 2026-12-09: the ~$1B year-end run-rate is a **target**, not achieved revenue. Replit Missions launched 2026-11-17.
+  - Replit: $9B valuation (2026-03-11); ARR over $250M (Inc., 2026-08-11). The ~$1B year-end run-rate was a target. Replit Missions launched 2026-11-17.
   - Lovable: $13.3B valuation, >$600M annualized; Deutsche Telekom deployment.
 - **AI code review: CodeRabbit, Qodo, Greptile, Bugbot.** These compete with Devin Review.
   - CodeRabbit: $1.5B valuation, $100M ARR (2026-11-12); v2 usage-based pricing launched 2026-12-07 (same day as Red Teaming).
@@ -170,7 +168,7 @@ sources: Exa deep-research run (ultra), 2026-12-08, plus primary vendor pages ci
 | Factory same-model test | Droid 65.2% vs Devin 59.6% | Competitor-run | [factory.com](https://factory.com/news/frontier-harness) (2026-10-29) |
 | Cognition Security Swarm eval | Devin 72% recall vs Claude Security 68%, Codex 48%, Cursor 26% | Cognition-run | [cognition.ai](https://cognition.ai/blog/introducing-devin-security-swarm) (2026-07-01) |
 | SWE-bench Verified | OpenAI stopped evaluating on it (2026-02-23) due to contamination | Don't cite SWE-bench Verified numbers | [OpenAI](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/) |
-| Social anecdote (repo doc) | Moyai claims Devin spend $101,872 vs $21,700 for an alternative (X, 2026-10-07) | Single-customer anecdote; cost objection signal | see repo docs/competitive-landscape.md |
+| Social anecdote (repo doc) | Moyai claims Devin spend $101,872 vs $21,700 for an alternative (X, 2026-10-07) | Single-customer anecdote; cost objection signal | [Moyai founder’s account](https://x.com/ishaan_jaff/status/2107667620044636297) |
 
 ## 6. Objection → response map (fact-based)
 

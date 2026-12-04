@@ -6,7 +6,7 @@ metadata:
 ---
 <!-- Snapshot 2026-12-09. The condensed playbook. The research it is condensed from is kept whole under knowledge/competition and is read a part at a time with the competitive_reference tool. -->
 
-# Competition: condensed playbook (snapshot 9 Dec 2026)
+# Competition playbook
 
 ## 0. How to read this
 
@@ -167,7 +167,7 @@ All of it, with links, is in `landscape/5`.
 - **Vendor-run, in both directions:** Factory's test puts Droid ahead of Devin (2026-10-29). Cognition's Security Swarm eval puts Devin ahead (2026-07-01). Say who ran each.
 - **SWE-bench Verified:** OpenAI stopped evaluating on it (2026-02-23) over contamination. Do not cite its numbers.
 
-## 9. Facts that changed recently (do not use the earlier version)
+## 9. Product availability and claim qualifications
 
 - Amazon Q Developer: 2026-05-15 ended **Free-tier IDE sign-ups** only, not all new subscriptions.
 - Replit's ~$1B run-rate is a **target**. Reported ARR was over $250M (2026-08).
@@ -176,4 +176,4 @@ All of it, with links, is in `landscape/5`.
 - Ona (ex-Gitpod) is no longer independent: OpenAI closed the acquisition 2026-08-10.
 - Terminal-Bench is at version 4.1. The top submission is Copilot Fusion at 71.2% (a vendor submission).
 - The claim that Artificial Analysis "runs models through Devin's harness" was retracted by its author. Do not repeat it.
-- Everything corrected against earlier claims is listed in `by-product/21`.
+- For licensing, availability and benchmark details, see `by-product/21`.
