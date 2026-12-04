@@ -50,8 +50,12 @@ export function parseDate(text: string) {
   };
 }
 export const shortDate = (text: string) => text.replace(/ \d{4}$/, '');
-// A contact field holds the value that was found, or the state of its lookup in words.
-export const lookupStates = ['Pending lookup', 'Not found', 'Not looked up', 'Lookup failed'];
+// A contact field holds the value that was found, or the state of its lookup in words. A lookup still to
+// settle is either running now or waiting: `Looking up` is one a run has started and not finished, and
+// `Pending lookup` is one nothing has started yet. Only the first is drawn as busy. The rest are outcomes.
+export const LOOKING_UP = 'Looking up';
+export const PENDING = 'Pending lookup';
+export const lookupStates = [LOOKING_UP, PENDING, 'Not found', 'Not looked up', 'Lookup failed'];
 export const found = (value: string) => Boolean(value) && !lookupStates.includes(value);
 export const initials = (name: string) =>
   name
@@ -106,17 +110,16 @@ export type SearchEntry = {
 // them. `person` is set on a card for someone in the account's people, whose inspector the card opens.
 export type TierCard = { id: string; name: string; title: string; photo?: string; tag?: string; person?: string };
 export type TierBand = { label: string; cards: TierCard[] };
-// `meta` says what puts people in the group, such as a confirmed current position.
-export type TierGroup = { name: string; count: number; bands: TierBand[]; meta?: string };
+// A group's name says what puts people in it, such as a department or a confirmed place on the staff.
+export type TierGroup = { name: string; count: number; bands: TierBand[] };
 // The reporting lines a provider states for an account researched from a domain, as a tree to draw. A card
 // is one position on the provider's chart. `kids` are the positions that report to it, in the order they
 // are drawn, and nothing but the provider's own statement puts one there. `person` is set, as on any card,
 // for someone in the account's people. `vacant` marks a position the provider lists with nobody named in it.
 export type TreeCard = TierCard & { kids: string[]; vacant?: boolean };
 export type ReportingTree = {
-  // Who states the lines and when they were read, beside the chart's title, and the fuller line the
-  // Org chart tab shows: how many positions, and how many are people already on the account.
-  source: string;
+  // Who states the lines and when they were read, in one short line on the Org chart tab. It also carries
+  // the reason when a refresh could not read the chart again.
   note: string;
   // Every position that hangs from a top, by id.
   nodes: Record<string, TreeCard>;
@@ -139,7 +142,7 @@ export type TierChart = {
   // False while the chart is being read or when no provider returned one. `blank` then says which.
   available: boolean;
   blank: string;
-  // Where the rows came from and what they do not say, shown beside the filters.
+  // Set only when the rows are not the whole list: how many are shown of how many the provider counts.
   note?: string;
   // Departments, each its own panel and filter. Otherwise `groups` is one list under `title`.
   grouped: boolean;
@@ -148,9 +151,8 @@ export type TierChart = {
   groups: TierGroup[];
   // People of the account the chart does not place.
   unplaced: { title: string; cards: TierCard[] };
-  // The overview's slice of the chart, and what its rows are grouped by.
+  // The overview's slice of the chart.
   preview: (TierBand & { more?: { count: number; group: string } })[];
-  previewMeta?: string;
   // The reporting lines a provider states, when one was read. They are drawn as a tree above the rows,
   // and on the overview in place of the slice. The rows stay as they are: the tree moves nobody.
   tree?: ReportingTree;
@@ -245,8 +247,9 @@ export function createModel(data: Dataset) {
   // What is known about a found value: whether it was verified, and a note such as the provider it came from.
   // The sample's found values are all verified. A researched account says so field by field.
   const contactNote = (k: string, field: 'email' | 'phone'): { verified: boolean; note?: string } => people[k].contact?.[field] ?? { verified: found(people[k][field]) };
-  // What the header and the buying group call their contact progress.
-  const contactLabel: string = account.contactLabel ?? 'Finding contacts';
+  // Whether a lookup for one of the buying group's contact fields is running now. The contact meter moves
+  // and is named as work in progress only then. At rest it is a count of what was found.
+  const contactBusy = (): boolean => contactFields().includes(LOOKING_UP);
   // Outreach is drafted only from text the account holds for the person, and signed by its rep.
   const hasDraft = (k: string) => Boolean(people[k].draft && account.rep);
 
@@ -330,8 +333,9 @@ export function createModel(data: Dataset) {
   const orgSource: string | undefined = account.openSeat?.evidence;
 
   // ---------------------------------------------------------------- Enrichment
-  // Contact lookups still running, by person. These are the fields a refresh animates.
-  const pendingLookups = (): [string, string[]][] =>
+  // Contact lookups still to settle, by person: the ones running now and the ones waiting. `activeLookups`
+  // is only the ones running now, which are the fields a page shows as busy.
+  const lookupsIn = (states: string[]): [string, string[]][] =>
     Object.keys(people)
       .map((k): [string, string[]] => [
         k,
@@ -339,10 +343,12 @@ export function createModel(data: Dataset) {
           ['Email', people[k].email],
           ['Phone', people[k].phone],
         ]
-          .filter(([, value]) => value === 'Pending lookup')
+          .filter(([, value]) => states.includes(value))
           .map(([label]) => label),
       ])
       .filter(([, fields]) => fields.length > 0);
+  const pendingLookups = () => lookupsIn([LOOKING_UP, PENDING]);
+  const activeLookups = () => lookupsIn([LOOKING_UP]);
   const matchPeople = (term: string, filter: string) => {
     const needle = term.toLowerCase().trim();
     return Object.keys(people).filter(
@@ -591,7 +597,7 @@ export function createModel(data: Dataset) {
     contactCount,
     contactGaps,
     contactNote,
-    contactLabel,
+    contactBusy,
     hasDraft,
     signalKeys,
     fallsDue,
@@ -611,6 +617,7 @@ export function createModel(data: Dataset) {
     orgKeys,
     orgSource,
     pendingLookups,
+    activeLookups,
     matchPeople,
     confirmedTools,
     unverifiedTools,

@@ -65,7 +65,8 @@ export type LiveAccount = {
   createdAt: string;
   updatedAt: string;
   identity: { status: 'pending' | 'resolved' | 'unresolved' | 'error'; source: string; checkedAt?: string; detail?: string; name?: string; description?: string; summary?: string; descriptionSource?: string; describedAt?: string; linkedinUrl?: string; industry?: string; headcount?: number; hq?: string; hqCountry?: string; foundedYear?: number; totalFundingUsd?: number; fundingStage?: string; lastFundingDate?: string };
-  run: { id: string; kind: 'first' | 'refresh'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; mode: 'agent' | 'scripted'; model: string; sessionId?: string; startedAt: string; updatedAt: string; finishedAt?: string; error?: string; summary?: string; steps: Step[] };
+  // `tried` lists the contact fields this run has started a lookup for, as "<person key>:<field>".
+  run: { id: string; kind: 'first' | 'refresh'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; mode: 'agent' | 'scripted'; model: string; sessionId?: string; startedAt: string; updatedAt: string; finishedAt?: string; error?: string; summary?: string; steps: Step[]; tried?: string[] };
   history: { id: string; kind: string; status: string; mode: string; model: string; startedAt: string; finishedAt?: string; error?: string }[];
   people: Record<string, LivePerson>;
   searches: { at: string; question: string; roles: string[]; found: number; newPeople: number; missReason?: string; error?: string }[];
@@ -407,6 +408,16 @@ export function liveState(account: LiveAccount, nowMs = Date.now()) {
 }
 // A field still marked pending after the run ended was never looked up.
 export const fieldState = (account: LiveAccount, field: Field): Field['status'] => (field.status === 'pending' && !isActive(account) ? 'skipped' : field.status);
+// A contact lookup the open run has started and not yet settled. The agent lists a field in `run.tried`
+// just before it asks the provider, and stamps the field with the time its answer is saved. So a field
+// listed for this run that carries no stamp from it is being looked up now. Nothing else is: a field still
+// marked pending is waiting its turn and may never get one, and a field an earlier run settled keeps that
+// outcome until this run reaches it.
+export function lookingUp(account: LiveAccount, key: string, name: 'email' | 'phone', nowMs = Date.now()) {
+  const field = account.people[key]?.[name];
+  if (!field || !isActive(account, nowMs) || !account.run.tried?.includes(key + ':' + name)) return false;
+  return !(field.checkedAt && field.checkedAt >= account.run.startedAt);
+}
 export function contactProgress(account: LiveAccount) {
   const fields = buyingGroup(account).flatMap((person) => [person.email, person.phone]);
   return { total: fields.length, found: fields.filter((f) => f.status === 'found').length, pending: isActive(account) ? fields.filter((f) => f.status === 'pending').length : 0 };
@@ -529,8 +540,6 @@ export function reportingTree(account: LiveAccount): TreeShape | null {
     depth: (id) => depths.get(id) ?? 0,
   };
 }
-// Where a tree came from, in the words the page puts beside it.
-export const treeSource = (tree: OrgTree) => (tree.origin === 'file' ? `${tree.source}, from a saved response read ${day(tree.checkedAt)}` : `${tree.source}, read ${day(tree.checkedAt)}`);
 // What the people index says about a row working at the company now. A list read since the index was
 // asked for positions says so on each row. An older saved list does not, and nothing is assumed for it.
 export function employmentOf(account: LiveAccount, row: OrgRow): Employment {
@@ -589,7 +598,8 @@ export function contactOutcomes(account: LiveAccount): { email: FieldOutcome; ph
     for (const person of people) {
       const state = fieldState(account, person[name]);
       if (state === 'found' && person[name].value) count.found++;
-      else if (state === 'pending') count.pending++;
+      // A field a refresh is looking up again is open until the new answer is saved.
+      else if (state === 'pending' || lookingUp(account, person.key, name)) count.pending++;
       else if (state === 'error') count.failed++;
       else if (state === 'skipped') count.notLookedUp++;
       else count.missing++;

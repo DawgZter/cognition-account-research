@@ -85,6 +85,12 @@ const record: any = {
 const base = '/accounts/northwind.example';
 const data = fromLive(record);
 const m = createModel(data);
+// The model of a record with one thing about it changed.
+const changed = (from: any, change: (account: any) => void) => {
+  const account = structuredClone(from);
+  change(account);
+  return createModel(fromLive(account));
+};
 
 test('a researched account is drawn from its own record, at its own addresses', () => {
   assert.equal(m.base, base);
@@ -112,10 +118,12 @@ test('a researched account is drawn from its own record, at its own addresses', 
   assert.equal(m.contactFields().filter(found).length + ' of ' + m.contactFields().length, '2 of 4');
   assert.deepEqual(m.contactGaps(), ['annie']);
   assert.equal(m.contactCount('mae'), '2 of 2 work fields');
-  // Only a value the provider validated is called verified. The rest says how it was found.
-  assert.deepEqual(m.contactNote('mae', 'email'), { verified: true, note: 'person to email' });
-  assert.deepEqual(m.contactNote('mae', 'phone'), { verified: false, note: 'Not validated · person to phone · mobile' });
-  assert.equal(m.contactNote('annie', 'email').verified, false);
+  // Only a value the provider validated is called verified. Under a value is what a rep should know before
+  // using it, and under a miss the reason for it. Neither names the provider or the play that answered.
+  assert.deepEqual(m.contactNote('mae', 'email'), { verified: true, note: undefined });
+  assert.deepEqual(m.contactNote('mae', 'phone'), { verified: false, note: 'Not validated · mobile' });
+  assert.deepEqual(m.contactNote('annie', 'email'), { verified: false, note: 'no provider candidates' });
+  assert.deepEqual(m.contactNote('annie', 'phone'), { verified: false, note: undefined });
   // Portraits are the ones saved for this account, served from its own address. No portrait shows initials.
   assert.equal(m.portrait('mae'), base + '/photo/mae?v=20261207100300');
   assert.equal(m.portrait('annie'), null);
@@ -164,15 +172,44 @@ test('the same tabs, records and search work over a researched account', () => {
   }
 });
 
-test('while research runs, lookups read as pending and the page knows to keep reading', () => {
+test('while research runs, only a contact lookup that is out is busy, and the page knows to keep reading', () => {
   const running = structuredClone(record);
   running.run = { ...running.run, status: 'running', finishedAt: undefined, updatedAt: new Date().toISOString() };
   const live = createModel(fromLive(running));
-  assert.deepEqual(live.pendingLookups(), [['annie', ['Phone']]]);
-  assert.deepEqual([live.live?.active, live.live?.reading, live.live?.run.busy, live.contactLabel], [true, true, true, 'Finding contacts']);
+  // The run is open and the page keeps reading. A field nothing has started yet is waiting: it is counted
+  // as still to settle, and it is not work in progress.
+  assert.deepEqual([live.live?.active, live.live?.reading, live.live?.run.busy], [true, true, true]);
   assert.equal(live.runFor('run-2').status.label, 'Running');
-  // Settled, nothing is pending and the progress is named for what it is.
-  assert.deepEqual([m.pendingLookups(), m.contactLabel], [[], 'Contact details']);
+  assert.equal(live.people.annie.phone, 'Pending lookup');
+  assert.deepEqual([live.pendingLookups(), live.activeLookups(), live.contactBusy()], [[['annie', ['Phone']]], [], false]);
+  // The run starts that lookup. The one field is being looked up, and the contact meter is busy with it.
+  const out = structuredClone(running);
+  out.run.tried = ['annie:phone'];
+  const busy = createModel(fromLive(out));
+  assert.equal(busy.people.annie.phone, 'Looking up');
+  assert.ok(!found(busy.people.annie.phone));
+  assert.deepEqual([busy.pendingLookups(), busy.activeLookups(), busy.contactBusy()], [[['annie', ['Phone']]], [['annie', ['Phone']]], true]);
+  assert.equal(busy.contactNote('annie', 'phone').note, undefined);
+  // Its answer is saved. The field shows how the lookup ended and nothing is busy, though the run goes on.
+  const answered = structuredClone(out);
+  answered.people.annie.phone = { status: 'missing', detail: 'No phone number found.', checkedAt: '2026-12-07T10:03:00.000Z' };
+  const after = createModel(fromLive(answered));
+  assert.deepEqual([after.people.annie.phone, after.pendingLookups(), after.contactBusy(), after.live?.run.busy], ['Not found', [], false, true]);
+  // A refresh looks up again a field an earlier run settled: it is busy while that lookup is out. A value
+  // already found stays on the page while it is checked again.
+  const again = structuredClone(running);
+  again.people.annie.email = { status: 'missing', detail: 'no_provider_candidates', checkedAt: '2026-12-01T09:00:30.000Z' };
+  again.run.tried = ['annie:email', 'mae:email'];
+  const retried = createModel(fromLive(again));
+  assert.deepEqual([retried.people.annie.email, retried.contactNote('annie', 'email').note, retried.people.mae.email], ['Looking up', undefined, 'mae@northwind.example']);
+  assert.deepEqual(retried.activeLookups(), [['annie', ['Email']]]);
+  // Settled, nothing is pending or busy, whatever share of the fields was found. That holds for a record
+  // whose run ended with lookups it had started still listed.
+  assert.deepEqual([m.contactFields().filter(found).length, m.pendingLookups(), m.activeLookups(), m.contactBusy()], [2, [], [], false]);
+  const ended = structuredClone(out);
+  ended.run = { ...ended.run, status: 'completed', finishedAt: '2026-12-07T10:05:00.000Z' };
+  const closed = createModel(fromLive(ended));
+  assert.deepEqual([closed.people.annie.phone, closed.pendingLookups(), closed.contactBusy()], ['Not looked up', [], false]);
   // An account with nobody published yet says so in its own words.
   const empty = createModel(fromLive({ ...structuredClone(running), people: {}, recommendation: undefined, coverage: [] }));
   assert.deepEqual([Object.keys(empty.people), empty.contactFields(), empty.account.emptyPeople], [[], [], 'Finding people.']);
@@ -249,7 +286,6 @@ test('a people list leads with the people a second lookup corroborates, and keep
   // so a wrong record cannot put a stranger on the chart's first rows.
   assert.deepEqual(groupsOf(listed), { Staff: ['Mae Jemison'], 'Listed by the index': ['Annie Easley', 'Rex Walls'], 'Other affiliations': ['Ida Rhodes'], 'Unconfirmed matches': ['Joe Bloggs'] });
   assert.deepEqual(chart.groups.map((entry: any) => [entry.name, entry.count]), [['Staff', 1], ['Listed by the index', 2], ['Other affiliations', 1], ['Unconfirmed matches', 1]]);
-  assert.match(chart.groups[1].meta, /No second lookup confirms it/);
   // The index's own function and seniority band and tag each position. An investor shows the position held here.
   const cards = chart.groups.flatMap((entry: any) => entry.bands.flatMap((band: any) => band.cards.map((card: any) => [band.label, card.name, card.tag, card.title])));
   assert.deepEqual(cards, [
@@ -259,16 +295,18 @@ test('a people list leads with the people a second lookup corroborates, and keep
     ['Main position elsewhere', 'Ida Rhodes', 'Affiliated', 'Investor here · General Partner'],
     ['Index match only', 'Joe Bloggs', 'Unconfirmed', 'Operations Lead'],
   ]);
-  // The overview's preview is the corroborated staff only, and says so. Nobody listed by the index alone is in it.
+  // The overview's preview is the corroborated staff only. Nobody listed by the index alone is in it.
   assert.deepEqual(chart.preview.map((band: any) => [band.label, band.cards.map((card: any) => card.name)]), [['Engineering', ['Mae Jemison']]]);
-  assert.equal(chart.previewMeta, '1 corroborated staff by function. No reporting lines.');
-  // The line beside the filters gives the counts, and notes that the index matched more than the company employs.
-  assert.match(chart.note, /Deepline people index, 5 index matches · 1 corroborated staff, 2 listed by the index only, 1 other affiliation, 1 unconfirmed · 7 Dec 2026/);
-  assert.match(chart.note, /The company lookup reports 3 employees, fewer than the index matched/);
-  assert.match(chart.note, /No departments, tiers or reporting lines\.$/);
-  // Each published person says where they stand, with both sources when both speak. No department or tier is given.
+  // Nothing is narrated beside the chart: no line on what the rows are or where they came from, and no
+  // caption under a group's name. A whole list has no count to give either.
+  assert.deepEqual([chart.previewMeta, chart.note, chart.meta, chart.groups.filter((entry: any) => entry.meta)], [undefined, undefined, undefined, []]);
+  // A list that is not whole says how many of the provider's count it shows, and nothing more.
+  assert.equal(changed(list, (a) => (a.orgChart.totalReported = 40)).account.org.note, '5 of 40 people');
+  assert.equal(changed(list, (a) => Object.assign(a.orgChart, { totalReported: undefined, truncated: true })).account.org.note, 'First 5 people');
+  // Each published person says where they stand in a few words. No department or tier is given.
   const rows = (key: string) => Object.fromEntries(listed.people[key].rows.map((row: any) => [row.label, row.value]));
   assert.deepEqual([rows('mae').Employment, rows('mae').Function, rows('annie').Employment], ['On the staff, corroborated', 'Engineering · Vice President', 'Listed by the people index, not corroborated']);
+  assert.deepEqual(listed.people.mae.rows.find((row: any) => row.label === 'Employment'), { label: 'Employment', value: 'On the staff, corroborated' });
   assert.ok(!('Tier' in rows('mae')) && !('Department' in rows('mae')));
   assert.ok(Object.values(listed.people).every((p: any) => !p.manager && !p.reports) && listed.account.reportingNote);
 });
@@ -296,12 +334,11 @@ test('an affiliation wins over a second source, an unsure identity is not corrob
   // else is a match the page cannot confirm. Nobody is assumed to work there.
   const older = standing((a) => a.orgChart.rows.forEach((row: any) => delete row.employment));
   assert.deepEqual(older, { Staff: ['Mae Jemison'], 'Unconfirmed matches': ['Annie Easley', 'Rex Walls', 'Ida Rhodes', 'Joe Bloggs'] });
-  // With nobody corroborated, the overview shows the buying group by title and says why.
+  // With nobody corroborated, the overview shows the buying group by title.
   const none = structuredClone(list);
   none.people.mae.foundBy = [];
   const preview = createModel(fromLive(none)).account.org;
   assert.deepEqual(preview.preview.flatMap((band: any) => band.cards.map((card: any) => card.name)).sort(), ['Annie Easley', 'Mae Jemison']);
-  assert.match(preview.previewMeta, /No one on the people list is corroborated yet/);
   // The ZoomInfo chart is drawn as before: departments, tiers and its own preview.
   assert.deepEqual(m.account.org.groups.map((entry: any) => entry.name), ['C-Suite', 'Engineering & Technical']);
   assert.deepEqual(m.account.org.preview.map((band: any) => band.label), ['C-Suite · Tier 1', 'Engineering & Technical · Tier 1']);
@@ -325,12 +362,9 @@ test('a contract or freelance position is shown as an engagement, not staff, on 
     ['Main position elsewhere', [['Ida Rhodes', 'Investor here · General Partner', 'Affiliated']]],
     ['Contract or freelance', [['Mae Jemison', 'Maintenance Contractor', 'Contract'], ['Annie Easley', 'Head of Developer Productivity', 'Freelance']]],
   ]);
-  assert.match(affiliations.meta, /not a staff role, per the people index/);
-  assert.match(chart.note, /3 other affiliations/);
-  // A published person on a contract says so in their own record, with the type and where it came from.
-  const employment = shown.people.mae.rows.find((row: any) => row.label === 'Employment');
-  assert.equal(employment.value, 'Contract or freelance, not on the staff');
-  assert.match(employment.note, /^The people index gives this position the employment type “Contract”\./);
+  assert.equal(affiliations.count, 3);
+  // A published person on a contract says so in their own record, in those words and no more.
+  assert.deepEqual(shown.people.mae.rows.find((row: any) => row.label === 'Employment'), { label: 'Employment', value: 'Contract or freelance, not on the staff' });
   // Only the stated type decides. The same title on a full-time position stays staff, and a title is never read.
   const fullTime = structuredClone(saved);
   fullTime.orgChart.rows[0].employment.employmentType = 'Full-time';
@@ -345,6 +379,20 @@ test('the overview is the sample’s for every account, with no summary of its o
   // same blocks for all of them: Intent and Agentic tools beside Posts, then the buying group and the org chart.
   assert.deepEqual([listed.account.brief, listed.account.notCollected, m.account.brief, m.account.notCollected], [undefined, undefined, undefined, undefined]);
   assert.deepEqual([sample.account.brief, sample.account.notCollected, sample.tabs.length], [undefined, undefined, 7]);
+  // Nor does a researched account narrate itself. It has no footnote under its pages, and no line on a
+  // person's record about which lookup returned them or their photo. The sample keeps the footnote that
+  // says its data is fictional.
+  assert.deepEqual([listed.account.footnote, m.account.footnote], [undefined, undefined]);
+  assert.match(sample.account.footnote, /^Fictional/);
+  for (const model of [m, listed]) {
+    assert.ok(Object.values(model.people).every((p: any) => p.note === undefined));
+    // Which provider or play answered is kept to the run's log on Activity. Nothing else a page draws
+    // for the account names one: not its header, its chart, or a person's fields and rows.
+    const { runLog, enrichment, ...page } = model.account;
+    const records = Object.values(model.people).map(({ sections, ...rest }: any) => rest);
+    assert.doesNotMatch(JSON.stringify([page, records]), /Deepline|ZoomInfo|crustdata|company-to-contact|person[-_ ]to[-_ ](email|phone)/i);
+    assert.ok(runLog.lookups.length > 0);
+  }
   const overview = readFileSync(resolve(import.meta.dirname, '..', 'app', '[account]', '(account)', 'page.tsx'), 'utf8');
   assert.deepEqual(
     [...overview.matchAll(/<(?:Panel\s+title="([^"]+)"|(OrgPanel)\b)/g)].map((match) => match[1] ?? match[2]),
@@ -395,7 +443,7 @@ test('what the research wrote about a saved account stays with the record it bel
   assert.deepEqual([shown.people.mae.name, shown.people.mae.role, shown.people.mae.roleTone], ['Mae Jemison', 'Champion', 'dark']);
   assert.deepEqual(['p1', 'p2', 'p3', 'annie'].map((key) => [shown.people[key].role, shown.people[key].roleTone]), [['Possible evaluator', ''], ['Possible evaluator', ''], ['Contact', ''], ['', '']]);
   // The run's notes on Activity hold the reasoning and every open question, whole.
-  assert.deepEqual([shown.account.runLog.notes.first.rationale, shown.account.runLog.notes.by], [rationale, 'Written by the agent']);
+  assert.equal(shown.account.runLog.notes.first.rationale, rationale);
   assert.deepEqual(shown.account.runLog.notes.gaps.map((gap: any) => gap.question), saved.gaps.map((gap: any) => gap.question));
   // Emails and phones are separate counts on Activity. A lookup a finished run left pending was never made, and is said to be that.
   assert.deepEqual(shown.account.enrichment, [
@@ -408,7 +456,6 @@ test('what the research wrote about a saved account stays with the record it bel
   saved.recommendation.basis = 'scripted';
   const scripted = createModel(fromLive(saved));
   assert.equal(scripted.people.mae.rows.find((row: any) => row.label === 'First contact').value, 'Suggested by the scripted pass');
-  assert.equal(scripted.account.runLog.notes.by, 'Written by the scripted pass');
   // With every field found there is nothing outstanding to list.
   for (const entry of Object.values(saved.people) as any[]) Object.assign(entry, { email: field('found', 'a@northwind.example'), phone: field('found', '+44 20 7946 0000') });
   assert.deepEqual(createModel(fromLive(saved)).account.enrichment, [['Work emails found', '5 of 5'], ['Phones found', '5 of 5']]);
@@ -444,11 +491,6 @@ treed.orgTree = {
   ],
 };
 const withTree = createModel(fromLive(treed));
-const changed = (from: any, change: (account: any) => void) => {
-  const account = structuredClone(from);
-  change(account);
-  return createModel(fromLive(account));
-};
 
 test('a provider’s reporting lines are drawn as a tree, and everyone already on the account stays as they were', () => {
   const chart = withTree.account.org;
@@ -477,17 +519,17 @@ test('a provider’s reporting lines are drawn as a tree, and everyone already o
   assert.deepEqual([tree.count, tree.inGroup, tree.closed], [9, 1, { overview: [], full: [] }]);
   // The buying group's people the chart does not name are listed as that. Nobody is placed by a guess.
   assert.deepEqual(tree.unplaced.map((card: any) => card.person), ['annie']);
-  // Whose lines they are and when they were read is said beside the tree and beside the roster.
-  assert.equal(tree.source, 'The Org, read 8 Dec 2026');
-  assert.equal(tree.note, 'Reporting lines from The Org, read 8 Dec 2026 · 9 positions · 3 matched by whole name to people on this account · 1 position with a manager The Org did not return · No line is inferred.');
-  assert.match(chart.note, /No departments or tiers\. Reporting lines are The Org’s, drawn above for the positions its chart names\.$/);
+  // Whose lines they are and when they were read is said once, in one short line for the Org chart tab.
+  // The roster beside the tree adds nothing to it.
+  assert.equal(tree.note, 'Reporting lines from The Org · 8 Dec 2026');
+  assert.deepEqual([tree.source, chart.note], [undefined, undefined]);
 
-  // A person's record says who the chart puts them under and who it puts under them, and whose word that is.
-  assert.deepEqual(withTree.people.mae.reportsTo, { name: 'Katherine Johnson', title: 'Founder', person: undefined, source: 'The Org, read 8 Dec 2026' });
+  // A person's record says who the chart puts them under and who it puts under them, by name and title.
+  assert.deepEqual(withTree.people.mae.reportsTo, { name: 'Katherine Johnson', title: 'Founder', person: undefined });
   const reports = withTree.people.mae.rows.find((row: any) => row.label === 'Direct reports');
-  assert.deepEqual([reports.value, reports.note], ['2 positions on The Org’s chart', 'Mary Jackson, Rex Walls']);
-  // Someone the chart does not name has no line, and their record says so.
-  assert.deepEqual([withTree.people.annie.reportsTo, withTree.people.annie.reportingNote], [undefined, 'Not stated. The Org’s chart lists no position under this exact name.']);
+  assert.deepEqual([reports.value, reports.note], ['2 positions', 'Mary Jackson, Rex Walls']);
+  // Someone the chart does not name has no line, and their record says so in a few words.
+  assert.deepEqual([withTree.people.annie.reportsTo, withTree.people.annie.reportingNote], [undefined, 'Not on the org chart']);
   assert.ok(!withTree.people.annie.rows.some((row: any) => row.label === 'Direct reports'));
   // The sample's own manager fields are not borrowed for it, so nothing else reads a tree into these people.
   assert.ok(Object.values(withTree.people).every((p: any) => !p.manager && !p.reports));
@@ -503,46 +545,48 @@ test('a manager in the buying group opens their own record, and what the tree ca
   const at = (account: any, id: string) => account.orgTree.nodes.find((node: any) => node.id === id);
   // Annie is on the chart under Mae. Both are in the buying group, so the line leads from one record to the other.
   const both = changed(treed, (a) => a.orgTree.nodes.push(spot('t-annie', 'Annie Easley', 'Head of Developer Productivity', 't-mae', { personKey: 'annie', rowId: 'annie-e' })));
-  assert.deepEqual(both.people.annie.reportsTo, { name: 'Mae Jemison', title: 'VP Engineering', person: 'mae', source: 'The Org, read 8 Dec 2026' });
+  assert.deepEqual(both.people.annie.reportsTo, { name: 'Mae Jemison', title: 'VP Engineering', person: 'mae' });
   assert.deepEqual([both.account.org.tree.inGroup, both.account.org.tree.unplaced, both.account.org.tree.nodes['t-annie'].person], [2, [], 'annie']);
   // The top of the chart, and a position whose manager was not returned, have no line and say which it is.
   const top = changed(treed, (a) => (at(a, 't-kat').personKey = 'annie'));
-  assert.deepEqual([top.people.annie.reportsTo, top.people.annie.reportingNote], [undefined, 'The Org’s chart states no manager for this position.']);
+  assert.deepEqual([top.people.annie.reportsTo, top.people.annie.reportingNote], [undefined, 'No manager stated']);
   const cut = changed(treed, (a) => (at(a, 't-otto').personKey = 'annie'));
-  assert.deepEqual([cut.people.annie.reportsTo, cut.people.annie.reportingNote], [undefined, 'Not shown. The Org gives this position a manager it did not return with the chart.']);
+  assert.deepEqual([cut.people.annie.reportsTo, cut.people.annie.reportingNote], [undefined, 'Manager not on the chart']);
   // A manager's position with nobody named in it is named by its title.
   const under = changed(treed, (a) => a.orgTree.nodes.push(spot('t-annie', 'Annie Easley', 'Designer', 't-open', { personKey: 'annie' })));
   assert.deepEqual([under.people.annie.reportsTo.name, under.people.annie.reportsTo.title, under.people.annie.reportsTo.person], ['Head of Design (nobody named)', undefined, undefined]);
 
-  // A tree seeded from a saved response says so, and one a later read could not replace says that too.
+  // A tree seeded from a saved response is named the same way, by its source and the day it was read. One
+  // a later read could not replace says why, since that is an error a rep should see.
   const seeded = changed(treed, (a) => Object.assign(a.orgTree, { origin: 'file', file: 'saved-response.json', seededAt: '2026-12-08T10:00:00.000Z', detail: 'Seeded from a saved response of The Org’s org-chart request (saved-response.json). No call was made to read it.' }));
-  assert.equal(seeded.account.org.tree.source, 'The Org, from a saved response read 8 Dec 2026');
-  assert.doesNotMatch(seeded.account.org.tree.note, /Seeded from/);
+  assert.equal(seeded.account.org.tree.note, 'Reporting lines from The Org · 8 Dec 2026');
   const kept = changed(treed, (a) => (a.orgTree.detail = 'The latest read did not replace it: The Org could not be reached, after 3 attempts. The tree shown was read on 2026-12-08.'));
-  assert.match(kept.account.org.tree.note, /The latest read did not replace it: .* The tree shown was read on 2026-12-08\. · No line is inferred\.$/);
+  assert.equal(kept.account.org.tree.note, 'Reporting lines from The Org · 8 Dec 2026 · The latest read did not replace it: The Org could not be reached, after 3 attempts. The tree shown was read on 2026-12-08.');
 
   // With no tree read, or a read that returned none, nothing is drawn and no line is claimed for anyone.
   for (const state of [{ status: 'unavailable', detail: 'The Org has no org chart for northwind.example (its API answered 404).' }, { status: 'error', detail: 'The Org could not be reached, after 3 attempts.' }, { status: 'pending' }]) {
     const none = changed(treed, (a) => (a.orgTree = { provider: 'theorg', source: 'The Org', nodes: [], ...state }));
     assert.equal(none.account.org.tree, undefined, state.status);
-    assert.equal(none.account.reportingNote, 'Not known. No reporting tree is saved for this account.');
+    assert.equal(none.account.reportingNote, 'Not known');
     assert.ok(Object.values(none.people).every((p: any) => !p.reportsTo && !p.reportingNote));
-    assert.match(none.account.org.note, /No departments, tiers or reporting lines\.$/);
+    assert.equal(none.account.org.note, undefined);
     assert.deepEqual(none.searchIndex().filter((entry) => entry.scope === 'org').map((entry) => entry.title).sort(), ['Ida Rhodes', 'Joe Bloggs', 'Rex Walls']);
   }
   // A record saved before any tree existed reads as it always did.
-  assert.deepEqual([listed.account.org.tree, listed.account.reportingNote], [undefined, 'Not known. No provider used here returns reporting lines.']);
+  assert.deepEqual([listed.account.org.tree, listed.account.reportingNote], [undefined, 'Not known']);
 });
 
 test('the tree is drawn over any roster or none, opens to its top when large, and draws no line it was not given', () => {
-  // Over a ZoomInfo chart the departments and tiers stay, and the note says tiers are not the lines.
+  // Over a ZoomInfo chart the departments and tiers stay. The roster says nothing beside its filters unless
+  // it is not the whole list, and then only how many of the provider's count it shows.
   const placed = changed(record, (a) => {
     a.orgTree = structuredClone(treed.orgTree);
     for (const node of a.orgTree.nodes) delete node.rowId;
     a.orgTree.nodes.find((node: any) => node.id === 't-mae').rowId = '2';
   });
   assert.deepEqual(placed.account.org.groups.map((group: any) => [group.name, group.count]), [['C-Suite', 1], ['Engineering & Technical', 2]]);
-  assert.match(placed.account.org.note, /Tiers rank within a department\. They are not reporting lines\. Reporting lines are The Org’s, drawn above for the positions its chart names\.$/);
+  assert.equal(placed.account.org.note, undefined);
+  assert.equal(changed(record, (a) => (a.orgChart.fetched = { limit: 3, reported: 812, pages: 1, returned: 3, unique: 3, repeated: 0, unnamed: 0, order: 'rank' })).account.org.note, '3 of 812 people');
   assert.deepEqual([placed.account.org.tree.nodes['t-mae'].person, placed.account.org.tree.count], ['mae', 9]);
 
   // With no roster at all the tree is still drawn, and the roster's own blank still says why it is missing.

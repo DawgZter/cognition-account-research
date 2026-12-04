@@ -1,7 +1,7 @@
 // Shared, server-rendered building blocks. Class names match app/globals.css.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { found, initials, parseDate } from '../lib/model.ts';
+import { LOOKING_UP, PENDING, found, initials, parseDate } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CopyValue } from './client.tsx';
 import { Glyph, Icon, Line } from './icons.tsx';
@@ -85,10 +85,11 @@ export const Who = ({ k, size = 18, className = 'who', href, children }: { k: st
     <span>{children ?? model().people[k].name}</span>
   </Link>
 );
-// A lookup still to come. The ring and bar animate only while a refresh runs. The words stay for anyone not
-// watching the motion.
-export const Lookup = ({ children = 'Pending lookup' }: { children?: ReactNode }) => (
-  <span className="lookup">
+// A lookup still to settle. One that is waiting is still: a dashed ring and its words. `busy` is a lookup
+// running now, and only then do the ring and bar move. The sample's local replay moves every waiting lookup
+// while it plays. The words stay for anyone not watching the motion.
+export const Lookup = ({ children = PENDING, busy }: { children?: ReactNode; busy?: boolean }) => (
+  <span className={'lookup' + (busy ? ' busy' : '')}>
     <svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
       <circle cx="5" cy="5" r="4" />
     </svg>
@@ -96,7 +97,8 @@ export const Lookup = ({ children = 'Pending lookup' }: { children?: ReactNode }
     <i aria-hidden="true" />
   </span>
 );
-// A found email or phone copies on click. Pending and missing lookups show their state instead.
+// A found email or phone copies on click. A lookup running now or still waiting shows as that, and one that
+// has ended shows how it ended, in plain words.
 export const ContactValue = ({ value, label }: { value: string; label?: string }) =>
   found(value) ? (
     label ? (
@@ -104,7 +106,9 @@ export const ContactValue = ({ value, label }: { value: string; label?: string }
     ) : (
       <span className="mono">{value}</span>
     )
-  ) : value === 'Pending lookup' ? (
+  ) : value === LOOKING_UP ? (
+    <Lookup busy>{LOOKING_UP}</Lookup>
+  ) : value === PENDING ? (
     <Lookup />
   ) : (
     <span className="none">{value}</span>

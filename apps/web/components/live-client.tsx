@@ -86,14 +86,14 @@ const READ_MS = 2500;
 const KICK_MS = 60_000;
 // Checks at rest: soon after the page appears, then less and less often.
 const REST_MS = [1500, 6000, 15_000, 30_000, 60_000, 120_000];
-// `researching` is true while the run itself is open, as opposed to photos arriving after it. Pending
-// lookups animate for as long as it is, the way they do while the sample replays a refresh.
-export function LivePoller({ active, researching, version, stateHref }: { active: boolean; researching: boolean; version: string; stateHref: string }) {
+// An open run does not make the page's lookups move. Each contact field is rendered as busy only while its
+// own lookup is running, from the record. The page-wide mark that moves every waiting lookup belongs to the
+// sample's local replay, so one left behind by a visit to the sample is cleared here.
+export function LivePoller({ active, version, stateHref }: { active: boolean; version: string; stateHref: string }) {
   const router = useRouter();
   useEffect(() => {
-    document.documentElement.toggleAttribute('data-refreshing', researching);
-    return () => document.documentElement.removeAttribute('data-refreshing');
-  }, [researching]);
+    document.documentElement.removeAttribute('data-refreshing');
+  }, []);
   const [kickedAt, setKickedAt] = useState(0);
   useEffect(() => {
     const onStarted = () => setKickedAt(Date.now());

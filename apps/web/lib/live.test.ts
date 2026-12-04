@@ -88,6 +88,21 @@ test('the buying group is the published people, first contact leading', () => {
   assert.equal(live.runState(stalled), 'Research stopped responding');
   assert.equal(live.fieldState(stalled, account.people.grace.phone), 'skipped');
   assert.equal(live.isStalled(account), false);
+  // A contact field is being looked up only when the open run has started its lookup and has not saved the
+  // answer yet. A field that is merely pending is waiting, and so is every other field of the same person.
+  const out = { ...running, run: { ...running.run, tried: ['grace:phone'] } };
+  assert.deepEqual([live.lookingUp(out, 'grace', 'phone'), live.lookingUp(out, 'grace', 'email'), live.lookingUp(out, 'edsger', 'phone'), live.lookingUp(running, 'grace', 'phone')], [true, false, false, false]);
+  assert.equal(live.lookingUp(out, 'nobody', 'phone'), false);
+  // Once the answer is saved, stamped after the run began, the lookup is over, whatever it found.
+  const answered = { ...out, people: { ...out.people, grace: { ...out.people.grace, phone: { status: 'missing', checkedAt: '2026-12-07T10:02:00.000Z' } } } };
+  assert.equal(live.lookingUp(answered, 'grace', 'phone'), false);
+  // A refresh looking up again a field an earlier run settled: the earlier stamp is from before this run.
+  const again = { ...out, people: { ...out.people, grace: { ...out.people.grace, phone: { status: 'missing', checkedAt: '2026-12-01T09:00:00.000Z' } } } };
+  assert.equal(live.lookingUp(again, 'grace', 'phone'), true);
+  assert.deepEqual([live.contactOutcomes(again).phone.pending, live.contactOutcomes(again).phone.missing], [3, 0]);
+  // Nothing is being looked up once the run has ended or stopped saving, whatever it had started.
+  assert.equal(live.lookingUp({ ...account, run: { ...account.run, tried: ['grace:phone'] } }, 'grace', 'phone'), false);
+  assert.equal(live.lookingUp(out, 'grace', 'phone', at + 20 * 60_000), false);
 });
 
 test('the chart groups by department and tier, leadership and engineering first', () => {

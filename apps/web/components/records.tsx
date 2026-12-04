@@ -144,12 +144,12 @@ function TierRows({ bands, href, selected }: { bands: ShownBand[]; href: (key: s
   );
 }
 // The overview's slice of the chart: people in rows by what the account groups them by, the buying group
-// leading. `previewMeta` says what that grouping is. A chart with nobody to show says why instead.
+// leading. Each row's own label says what the grouping is. A chart with nobody to show says why instead.
 function TierPreview({ selected }: { selected?: string }) {
   const { account, sheetHref, to } = model();
   const chart: TierChart = account.org;
   return (
-    <Panel title="Org chart" kind="org" meta={chart.preview.length ? chart.previewMeta : undefined} action={chart.available || chart.preview.length ? <More href={to('org')}>Open</More> : null}>
+    <Panel title="Org chart" kind="org" action={chart.available || chart.preview.length ? <More href={to('org')}>Open</More> : null}>
       {chart.preview.length ? (
         <TierRows bands={chart.preview} href={(key) => sheetHref({ person: key })} selected={selected} />
       ) : (
@@ -195,7 +195,6 @@ function TreePanel({ selected, full, sheet, keep, openHref, groupOnly }: Ctx & {
       title="Org chart"
       // The tab counts the positions the chart holds, or how many of them are the buying group's.
       count={full ? (groupOnly ? tree.inGroup : tree.count) : undefined}
-      meta={full ? undefined : `Reporting lines from ${tree.source}`}
       selected={selected}
       full={full}
       swap={sheet && Boolean(selected)}
@@ -204,7 +203,7 @@ function TreePanel({ selected, full, sheet, keep, openHref, groupOnly }: Ctx & {
       closed={full ? tree.closed.full : tree.closed.overview}
       viewKey={base + (full ? '#tab' : '#overview')}
     >
-      {loose.length > 0 && <TierRows bands={[{ label: 'On the chart with no reporting line', cards: loose }]} href={href} selected={selected} />}
+      {loose.length > 0 && <TierRows bands={[{ label: 'No reporting line', cards: loose }]} href={href} selected={selected} />}
     </ReportingTree>
   );
 }
@@ -226,7 +225,8 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
   const { account, to } = model();
   const chart: TierChart = account.org;
   const href = (key: string) => to('org', key, keep);
-  // The reporting tree, when a provider states one, leads the tab with the line that says whose it is.
+  // The reporting tree, when a provider states one, leads the tab under one short line that says whose
+  // lines they are and when they were read, as the sample's chart names its source.
   // It is the whole company's, so a department filter, which narrows the rows, sets it aside.
   const tree = chart.tree;
   const lines = tree && !dept && (
@@ -235,7 +235,7 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
       <TreePanel selected={selected} full keep={keep} groupOnly={groupOnly} />
       {/* The buying group's people the provider's chart does not name. They are shown as that, with no line. */}
       {tree.unplaced.length > 0 && chart.available && (
-        <Panel title="Reporting line not stated" kind="people" n={tree.unplaced.length} meta="Not named on the chart above">
+        <Panel title="Reporting line not stated" kind="people" n={tree.unplaced.length}>
           <TierRows bands={[{ label: 'Buying group', cards: tree.unplaced }]} href={href} selected={selected} />
         </Panel>
       )}
@@ -286,7 +286,8 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
               </Stay>
             ))}
         </nav>
-        <p className="org-meta">{chart.note}</p>
+        {/* Only a list that is not whole has anything to say here: how many of the provider's count are shown. */}
+        {chart.note && <p className="org-meta">{chart.note}</p>}
       </div>
       {lines}
       {groups.map((group) => (
@@ -294,7 +295,7 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
           title={chart.grouped ? group.name : chart.title}
           kind="org"
           n={chart.grouped ? group.count : group.shown}
-          meta={group.meta ?? chart.meta}
+          meta={chart.meta}
           key={group.name}
           action={chart.grouped && !dept && !groupOnly && group.count > group.shown ? <More href={to('org', null, { dept: group.name })}>All {group.count}</More> : null}
         >
@@ -1002,16 +1003,16 @@ const FactLines = ({ lines, className }: { lines: FactSection['lines']; classNam
   </dl>
 );
 // The manager a provider's chart states for a person of an account researched from a domain: the name and
-// title as that chart gives them, and whose chart it is. A manager who is in the account's people opens
-// their own record: in the inspector when `at` gives its address there, and as a page from a person's page.
-type StatedLine = { name: string; title?: string; person?: string; source: string };
+// title as that chart gives them. Whose chart it is is said once, on the Org chart tab. A manager who is in
+// the account's people opens their own record: in the inspector when `at` gives its address there, and as
+// a page from a person's page.
+type StatedLine = { name: string; title?: string; person?: string };
 export const StatedManager = ({ line, at }: { line: StatedLine; at?: (person: string) => string }) => {
-  const note = [line.title, line.source].filter(Boolean).join(' · ');
-  if (line.person && at) return <SheetWho k={line.person} href={at(line.person)} note={note} />;
+  if (line.person && at) return <SheetWho k={line.person} href={at(line.person)} note={line.title} />;
   return (
     <span className="sheet-stack">
       {line.person ? <Who k={line.person} /> : <span>{line.name}</span>}
-      <span className="quiet">{note}</span>
+      {line.title && <span className="quiet">{line.title}</span>}
     </span>
   );
 };
@@ -1132,7 +1133,6 @@ function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: 
           <FactLines lines={part.lines} className="evidence" />
         </SheetSec>
       ))}
-      {p.note && <p className="sheet-note quiet">{p.note}</p>}
       {more}
     </>
   );
@@ -1705,7 +1705,6 @@ type RunLogData = {
   lookupsBlank: string;
   searches: { key: string; question: string; roles: string; result: string }[];
   notes: {
-    by?: string;
     first: { key: string; name: string; rationale: string } | null;
     coverage: { role: string; label: string; tone: string; people: { key?: string; name: string }[]; note: string }[];
     gaps: { question: string; reason: string }[];
@@ -1778,7 +1777,7 @@ export function RunLog() {
         </Panel>
       )}
       {notes && (
-        <Panel title="Run notes" kind="summary" meta={notes.by}>
+        <Panel title="Run notes" kind="summary">
           <dl className="sheet-fields notes">
             {notes.first && (
               <div>

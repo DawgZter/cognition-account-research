@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { found, has, one, type Model } from '../lib/model.ts';
 import { model, modelIfAny } from '../lib/scope.ts';
-import { AccountSearch, CopyButton, RefreshButton, RefreshStatus, RefreshSync, SearchTrigger, TabBar } from './client.tsx';
+import { AccountSearch, ContactLabel, CopyButton, RefreshButton, RefreshStatus, RefreshSync, SearchTrigger, TabBar } from './client.tsx';
 import { Line, RailGlyph } from './icons.tsx';
 import { LivePoller, LiveRefreshButton } from './live-client.tsx';
 import { Mark, Stay, type Keep } from './parts.tsx';
@@ -59,7 +59,7 @@ export function AppShell({ children, m, home }: { children: ReactNode; m?: Model
           seconds while research runs or org chart photos are still arriving, and now and then at rest to
           learn whether the record has moved on since the page was rendered. */}
       {m && !m.live && <RefreshSync href={m.to('activity', 'replay')} snapshot={m.account.snapshot} />}
-      {m?.live && <LivePoller active={m.live.reading} researching={m.live.active} version={m.live.version} stateHref={m.live.stateHref} />}
+      {m?.live && <LivePoller active={m.live.reading} version={m.live.version} stateHref={m.live.stateHref} />}
     </>
   );
 }
@@ -143,15 +143,19 @@ export const PersonTrail = ({ name, keep }: { name: string; keep?: Keep }) => {
     </>
   );
 };
-// The buying group's contact progress: how many of its work emails and phones are found. It leads to the
-// people still short of one. An account with nobody in the group yet has no progress to show.
+// The buying group's contact coverage: how many of its work emails and phones are found. It leads to the
+// people still short of one. An account with nobody in the group yet has none to show.
+// At rest it is a still count of an outcome, whatever share was found. It is drawn as work in progress
+// only while a lookup for one of those fields is running.
 export function ContactProgress({ className, href, stay }: { className: 'progress' | 'contact-progress'; href: string; stay?: boolean }) {
-  const { contactFields, contactLabel } = model();
+  const { contactBusy, contactFields, live } = model();
   const contact = contactFields();
   if (!contact.length) return null;
   const resolved = contact.filter(found).length;
+  const busy = contactBusy();
+  const contactLabel = <ContactLabel busy={busy} replay={!live} />;
   const bar = (
-    <span className="bar" aria-hidden="true">
+    <span className={'bar' + (busy ? ' busy' : '')} aria-hidden="true">
       <i style={{ width: (resolved / contact.length) * 100 + '%' }} />
     </span>
   );
@@ -250,13 +254,14 @@ export function Chips({ sectionName, total, filter, q, keep }: { sectionName: st
     </nav>
   );
 }
-// What the data under the page is, and how fresh. A researched account's line follows its latest run.
+// What an account has to say about its own data, such as the sample's being fictional. An account with
+// nothing to add has no foot: the header already names it and carries its snapshot or its run's status.
 export const Foot = () => {
   const m = modelIfAny();
-  return m ? (
+  return m?.account.footnote ? (
     <footer className="foot">
       <div className="wrap">
-        {m.account.footnote} · {m.live ? m.live.run.label : 'Snapshot ' + m.account.snapshot}
+        {m.account.footnote} · Snapshot {m.account.snapshot}
       </div>
     </footer>
   ) : null;

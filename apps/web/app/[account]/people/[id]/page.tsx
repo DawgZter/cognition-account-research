@@ -158,7 +158,6 @@ export default async function Person({ params, searchParams }: Props) {
                 </Panel>
               )}
               <FactPanels k={k} />
-              {p.note && <p className="toolbar-note">{p.note}</p>}
             </div>
             <div className="stack rail">
               {/* Work email and work phone: the two fields the buying group's contact progress counts. */}

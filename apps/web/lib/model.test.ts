@@ -224,7 +224,7 @@ test('the org chart orders people top-down and keeps the unplaced apart', () => 
   assert.ok(evidence[orgSource].quote.includes('report to the CTO'));
 });
 
-test('pending lookups list each person once with the fields still running', () => {
+test('pending lookups list each person once with the fields still to settle, and none of them is running', () => {
   assert.deepEqual(pendingLookups(), [
     ['dana', ['Phone']],
     ['priya', ['Email', 'Phone']],
@@ -232,6 +232,10 @@ test('pending lookups list each person once with the fields still running', () =
   ]);
   const everyField = Object.values(people).flatMap((p) => [p.email, p.phone]);
   assert.equal(pendingLookups().flatMap(([, fields]) => fields).length, everyField.filter((v) => v === 'Pending lookup').length);
+  // The sample is a saved snapshot. Its lookups are waiting, so nothing is drawn as work in progress until
+  // its local replay plays, and the contact meter is a still count.
+  assert.deepEqual([sample.activeLookups(), sample.contactBusy()], [[], false]);
+  assert.ok(!found('Looking up') && !found('Pending lookup'));
 });
 
 test('drafts are built from the fixture and never invent an address', () => {

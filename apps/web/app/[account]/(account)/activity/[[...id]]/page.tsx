@@ -21,26 +21,31 @@ export async function generateMetadata({ params }: Props) {
 }
 
 // Where the snapshot came from: each research run with what it recorded, beside what enrichment has filled in
-// and which lookups are still running. An account researched from a domain also keeps a log of its latest
+// and which lookups are still to settle. An account researched from a domain also keeps a log of its latest
 // run, listed under the runs: each lookup as it settled, the role searches, and what the run concluded.
 export default async function Activity({ params, searchParams }: Props) {
   const { m, id } = await load(params);
-  const { account, contactFields, hasRecord, live, pendingLookups, people, portrait, runFor, runKeys, to, unsupported } = m;
+  const { account, activeLookups, contactBusy, contactFields, hasRecord, live, pendingLookups, people, portrait, runFor, runKeys, to, unsupported } = m;
   const { source } = await readSearch(searchParams);
   // The replay is listed while it is open. It is a local view of the snapshot, so it is not kept as a run.
   const keys = runKeys(id);
+  // Lookups still to settle are of two kinds, and only one of them is work in progress: `running` are
+  // the fields a lookup is out for now, and the rest of `waiting` have not been started.
+  const count = (list: [string, string[]][]) => list.reduce((n, [, fields]) => n + fields.length, 0);
   const everyone = Object.keys(people),
     contact = contactFields(),
     resolved = contact.filter(found).length,
     waiting = pendingLookups(),
-    pending = waiting.reduce((n, [, fields]) => n + fields.length, 0);
+    running = new Map(activeLookups()),
+    pending = count(waiting),
+    inFlight = count([...running]);
   const rows: [string, React.ReactNode][] = [];
   if (contact.length)
     rows.push([
       'Buying group contact fields',
-      // The overview's progress, with the same way on to the buying group still short a work email or phone.
+      // The overview's coverage, with the same way on to the buying group still short a work email or phone.
       <>
-        <span className="bar" aria-hidden="true">
+        <span className={'bar' + (contactBusy() ? ' busy' : '')} aria-hidden="true">
           <i style={{ width: (resolved / contact.length) * 100 + '%' }} />
         </span>
         <Link className="link" href={to('people', null, { filter: 'gaps' })}>
@@ -101,14 +106,21 @@ export default async function Activity({ params, searchParams }: Props) {
           <Panel
             title="Enrichment"
             meta={
-              pending ? (
+              // Busy only while a lookup is out. Ones that are waiting are counted without the look of
+              // work in progress. A researched account with none left says nothing here: the rows below
+              // are how its lookups ended, and the run's own status is in the list beside this.
+              inFlight ? (
                 <span className="status">
-                  <i className="dot blue" />
+                  <i className="dot blue pulse" />
+                  {plural(inFlight, 'lookup')} running
+                </span>
+              ) : pending ? (
+                <span className="status">
+                  <i className="dot hollow" />
                   {plural(pending, 'lookup')} pending
                 </span>
-              ) : (
-                // A researched account's enrichment is as settled as its latest run.
-                (live?.run.label ?? 'Complete')
+              ) : live ? undefined : (
+                'Complete'
               )
             }
           >
@@ -133,7 +145,7 @@ export default async function Activity({ params, searchParams }: Props) {
                         </Link>
                         <span className="sub">{people[k].title}</span>
                       </span>
-                      <Lookup>{fields.length > 1 ? 'Email and phone' : fields[0]}</Lookup>
+                      <Lookup busy={running.has(k)}>{fields.length > 1 ? 'Email and phone' : fields[0]}</Lookup>
                     </li>
                   ))}
                 </ul>

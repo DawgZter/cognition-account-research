@@ -461,6 +461,13 @@ export function RefreshButton() {
     </button>
   );
 }
+// What the buying group's contact meter is called. At rest it names what it counts. It is named as work in
+// progress only while a contact lookup is running: `busy` says so for an account researched from a domain,
+// and the sample's local replay does for the sample, which is the only account `replay` is set for.
+export function ContactLabel({ busy, replay }: { busy: boolean; replay: boolean }) {
+  const replaying = useRefreshing();
+  return <>{busy || (replay && replaying) ? 'Finding contacts' : 'Contact details'}</>;
+}
 // `href` is the Activity tab: the snapshot date leads to the research runs behind it.
 // `run` is the state of real research on an account researched from a domain: busy while it runs, then how
 // it ended. Without it the status follows the sample's local replay.
@@ -475,7 +482,8 @@ export function RefreshStatus({ snapshot, href, run }: { snapshot: string; href?
           <path d="M7 1.8a5.2 5.2 0 0 1 5.2 5.2" />
         </svg>
         <b>{run ? 'Researching' : 'Refreshing'}</b>
-        <span>{run ? 'Findings appear as they are saved' : 'Showing ' + snapshot}</span>
+        {/* A replay says which snapshot is on the page. Real research needs no more than its name. */}
+        {!run && <span>Showing {snapshot}</span>}
       </>
     );
     // Research in progress can be followed on Activity. A replay has no run to open until it ends.

@@ -559,10 +559,16 @@ time {
   border-radius: 999px;
   background: #eaeaea;
 }
+/* A meter at rest shows an outcome, so its fill is neutral. Blue is for work in progress: a contact lookup
+   running now (.busy), or the sample's local replay. */
 .bar i {
   display: block;
   height: 100%;
   border-radius: inherit;
+  background: var(--ink-3);
+}
+.bar.busy i,
+html[data-refreshing] .bar i {
   background: var(--blue);
 }
 .facts {
@@ -2976,9 +2982,16 @@ noscript {
   position: relative;
   overflow: hidden;
   transform-origin: left;
+}
+/* A meter at rest does not move at all, not even when its page or tab is first shown: it is a settled
+   count, drawn at its width. The fill grows in, and the sheen crosses it, only for a meter whose lookups
+   are running (.busy) or while the sample replays a refresh. */
+.bar.busy i,
+html[data-refreshing] .bar i {
   animation: grow 0.9s var(--ease) 0.2s backwards;
 }
-.bar i::after {
+.bar.busy i::after,
+html[data-refreshing] .bar i::after {
   content: '';
   position: absolute;
   inset: 0;

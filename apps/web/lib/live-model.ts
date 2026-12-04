@@ -5,7 +5,6 @@ import {
   BUNDLED_NOTE,
   HOSTED_NOTE,
   buyingGroup,
-  chartScope,
   contactOutcomes,
   day,
   departments,
@@ -22,8 +21,8 @@ import {
   liveBase,
   liveSearchIndex,
   liveState,
+  lookingUp,
   money,
-  orgPhotos,
   photoSrc,
   portraitOf,
   reportingTree,
@@ -36,7 +35,6 @@ import {
   tierOf,
   time,
   titleGroups,
-  treeSource,
   words,
   type Field,
   type LiveAccount,
@@ -44,7 +42,7 @@ import {
   type OrgRow,
   type OrgTreeNode,
 } from './live.ts';
-import type { Dataset, ReportingTree, TierBand, TierCard, TierChart, TierGroup, TreeCard } from './model.ts';
+import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
 // The Logo Link service needs a public client id. Without one the account shows its monogram.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
@@ -53,7 +51,9 @@ export function markOf(account: LiveAccount): { logo: string } | { letter: strin
   return { letter: initials(displayName(account)).slice(0, 1) };
 }
 
-const fieldWords: Record<string, string> = { pending: 'Pending lookup', missing: 'Not found', skipped: 'Not looked up', error: 'Lookup failed' };
+// A contact field with no value reads as how its lookup stands. These are the words lib/model.ts knows as
+// lookup states. `Looking up` is the only one drawn as busy, and only a lookup in flight gets it.
+const fieldWords: Record<string, string> = { pending: PENDING, missing: 'Not found', skipped: 'Not looked up', error: 'Lookup failed' };
 const clock = (iso?: string) => time(iso).replace(' UTC', '');
 const runName = (kind: string) => (kind === 'refresh' ? 'Refresh' : 'First pass');
 const researcher = (run: { mode: string; model: string }) => (run.mode === 'scripted' ? 'Scripted pass, no model' : run.model);
@@ -98,21 +98,29 @@ export function fromLive(account: LiveAccount): Dataset {
   // The reporting tree a provider states, when one is saved, and the position on it of each published
   // person the agent joined to one by name. Nobody else has a reporting line, and none is worked out here.
   const shape = reportingTree(account);
-  const lineSource = shape?.tree.source ?? '';
   const positionOf = new Map<string, OrgTreeNode>();
   if (shape) for (const node of shape.byId.values()) if (node.personKey && published.has(node.personKey) && !positionOf.has(node.personKey)) positionOf.set(node.personKey, node);
   const positionName = (node: OrgTreeNode) => node.name ?? (node.title ? `${node.title} (nobody named)` : 'A position with nobody named');
 
   // ---------------------------------------------------------------- People
-  const fieldText = (field: Field) => {
+  // A value that was found is shown, also while a refresh checks it again. Otherwise the field says how its
+  // lookup stands: running now, waiting its turn in an open run, or how it ended.
+  const fieldText = (key: string, name: 'email' | 'phone') => {
+    const field: Field = account.people[key][name];
     const state = fieldState(account, field);
-    return state === 'found' && field.value ? field.value : (fieldWords[state] ?? 'Not found');
+    if (state === 'found' && field.value) return field.value;
+    return lookingUp(account, key, name) ? LOOKING_UP : (fieldWords[state] ?? 'Not found');
   };
-  // How a value was found, or what the lookup said. A reason that only repeats the state adds nothing under it.
-  const fieldNote = (field: Field) => {
+  // What a rep needs to know before using a value: whether it was validated, the kind of line, and what the
+  // lookup said about it. For a field with no value, why there is none. A reason that only repeats the state
+  // adds nothing under it, and a lookup still open has no outcome to explain. Which provider answered is in
+  // the run's lookups on Activity.
+  const fieldNote = (key: string, name: 'email' | 'phone') => {
+    const field: Field = account.people[key][name];
     const state = fieldState(account, field);
+    const open = state === 'pending' || lookingUp(account, key, name);
     const reason = field.detail && !field.detail.toLowerCase().startsWith((fieldWords[state] ?? '').toLowerCase() || '\u0000') ? field.detail : undefined;
-    const parts = state === 'found' ? [field.validated ? undefined : 'Not validated', field.source, field.lineType, field.detail] : state === 'pending' ? [] : [field.source, reason];
+    const parts = state === 'found' ? [field.validated ? undefined : 'Not validated', field.lineType, field.detail] : open ? [] : [reason];
     return { verified: state === 'found' && Boolean(field.validated), note: words(parts.filter(Boolean).join(' · ')) || undefined };
   };
   // Only ZoomInfo places a person in a department and tier. A row from a people list places no one.
@@ -141,9 +149,9 @@ export function fromLive(account: LiveAccount): Dataset {
       short: person.relevance ?? '',
       context: person.relevance ?? '',
       photoSrc: photoSrc(account, photo) ?? undefined,
-      email: fieldText(person.email),
-      phone: fieldText(person.phone),
-      contact: { email: fieldNote(person.email), phone: fieldNote(person.phone) },
+      email: fieldText(person.key, 'email'),
+      phone: fieldText(person.key, 'phone'),
+      contact: { email: fieldNote(person.key, 'email'), phone: fieldNote(person.key, 'phone') },
       // No source is saved as a snapshot here, so a profile is the live page it names.
       profiles: [],
       links: person.linkedinUrl ? [{ kind: 'linkedin', label: 'LinkedIn', url: person.linkedinUrl }] : [],
@@ -153,17 +161,10 @@ export function fromLive(account: LiveAccount): Dataset {
       onChart: Boolean(row) || Boolean(position),
       // Who this person reports to, when the provider's chart says: the manager's name and title as the
       // chart gives them, and their own record when they are in the buying group too. Where the chart
-      // says nothing for this person, the note says which kind of nothing.
-      reportsTo: manager ? { name: positionName(manager), title: manager.name ? manager.title || undefined : undefined, person: manager.personKey && published.has(manager.personKey) ? manager.personKey : undefined, source: treeSource(shape!.tree) } : undefined,
-      reportingNote: !shape
-        ? undefined
-        : !position
-          ? `Not stated. ${lineSource}’s chart lists no position under this exact name.`
-          : manager
-            ? undefined
-            : position.managerId
-              ? `Not shown. ${lineSource} gives this position a manager it did not return with the chart.`
-              : `${lineSource}’s chart states no manager for this position.`,
+      // says nothing for this person, a few words say which kind of nothing: the chart does not name
+      // them, it names a manager it did not return, or it gives the position none.
+      reportsTo: manager ? { name: positionName(manager), title: manager.name ? manager.title || undefined : undefined, person: manager.personKey && published.has(manager.personKey) ? manager.personKey : undefined } : undefined,
+      reportingNote: !shape ? undefined : !position ? 'Not on the org chart' : manager ? undefined : position.managerId ? 'Manager not on the chart' : 'No manager stated',
       rows: [
         // Why this person was suggested as the first contact, in the words of whoever suggested them. It is
         // kept here, with the person, and the overview only names them.
@@ -173,26 +174,22 @@ export function fromLive(account: LiveAccount): Dataset {
           note: account.recommendation.rationale,
         },
         role && { label: 'Buying role', value: `${role.label} · ${role.basis === 'evidence' ? 'source cited by the agent' : 'read from the job title'}`, note: role.rationale },
-        // Both sources, when both speak: what the role search returned, then what the index lists.
-        // A position the index types as contract or freelance says so, with the type as the index gives it.
-        employment &&
-          (isContract(account, row!)
-            ? { label: 'Employment', value: 'Contract or freelance, not on the staff', note: `The people index gives this position the employment type “${employment.employmentType}”. ${employment.detail}` }
-            : { label: 'Employment', value: standingWords[standingOf(account, row!)], note: [standingOf(account, row!) === 'corroborated' ? person.evidence.company[0] : '', employment.detail].filter(Boolean).join(' ') }),
+        // Where the person stands at the company, in a few words. A position the index types as contract
+        // or freelance is an engagement, not a place on the staff.
+        employment && { label: 'Employment', value: isContract(account, row!) ? 'Contract or freelance, not on the staff' : standingWords[standingOf(account, row!)] },
         // A people list places no one in a department. It gives the function and seniority of the position instead, when the index states them.
         listed
-          ? { label: 'Function', value: [employment?.function, employment?.seniority].filter(Boolean).join(' · ') || person.team, unknown: 'Not stated by the index' }
+          ? { label: 'Function', value: [employment?.function, employment?.seniority].filter(Boolean).join(' · ') || person.team, unknown: 'Not stated' }
           : { label: 'Department', value: placement?.department ?? person.team, unknown: 'Unknown' },
         !listed && {
           label: 'Tier',
           value: placement && tierOf(placement) != null ? `${tierLabel(placement)} in the department` : undefined,
-          note: placement ? placement.source + (placement.lastUpdated ? ', record updated ' + day(placement.lastUpdated) : '') : undefined,
           unknown: account.orgChart.status === 'available' ? 'Not placed on the org chart' : 'Unknown',
         },
         // The positions the provider's chart puts under this person, named as the chart names them.
         reports.length > 0 && {
           label: 'Direct reports',
-          value: `${plural(reports.length, 'position')} on ${lineSource}’s chart`,
+          value: plural(reports.length, 'position'),
           note: reports.slice(0, 6).map(positionName).join(', ') + (reports.length > 6 ? ` and ${reports.length - 6} more` : ''),
         },
         person.location && { label: 'Location', value: person.location },
@@ -202,7 +199,6 @@ export function fromLive(account: LiveAccount): Dataset {
         { title: 'Role evidence', lines: lines(person.evidence.role) },
         { title: 'Current employment', lines: lines([...person.evidence.company, ...person.evidence.identity]) },
       ].filter((part) => part.lines.length),
-      note: `${person.source} · ${day(person.observedAt)}` + (photo?.status === 'found' && photo.source ? ' · Photo: ' + photo.source : ''),
     };
   }
 
@@ -214,8 +210,10 @@ export function fromLive(account: LiveAccount): Dataset {
   const personCard = (person: LivePerson): TierCard => ({ id: person.key, name: person.name, title: person.title || 'Title not listed', photo: people[person.key].photoSrc, person: person.key });
   const chart = account.orgChart;
   const reading = chart.status === 'pending' || (chart.status === 'not_run' && active);
-  const photos = orgPhotos(account);
-  const photoNote = `Photos ${photos.found} of ${photos.total}` + (photos.running ? ', finding more' : photos.waiting ? `, ${photos.waiting} not looked up yet` : '');
+  // Said beside the roster only when it is not the whole list: how many are shown of how many the provider
+  // counts, or that the provider had more than it was asked for. A whole list needs no line.
+  const counted = listed ? chart.totalReported : (chart.fetched?.reported ?? chart.totalReported);
+  const partial = counted && counted > chart.rows.length ? `${chart.rows.length} of ${counted} people` : chart.truncated ? 'First ' + plural(chart.rows.length, 'person', 'people') : undefined;
   const placed = new Set(chart.rows.map((row) => row.personKey).filter(Boolean));
   const unplaced = group.filter((person) => !placed.has(person.key)).map(personCard);
   const groups = departments(account);
@@ -264,22 +262,11 @@ export function fromLive(account: LiveAccount): Dataset {
     const count = drawn.length + shape.loose.length;
     // Closed to begin with: every position with reports from this level down.
     const closedFrom = (depth: number) => drawn.filter((id) => nodes[id].kids.length > 0 && level.get(id)! >= depth);
-    const joined = [...shape.byId.values()].filter((node) => node.rowId || node.personKey).length;
-    const unlinked = [...shape.byId.values()].filter((node) => node.managerId && !shape.managerOf(node.id)).length;
-    const source = treeSource(shape.tree);
     tree = {
-      source,
-      note:
-        [
-          `Reporting lines from ${source}`,
-          plural(count, 'position'),
-          `${joined} matched by whole name to people on this account`,
-          unlinked ? `${plural(unlinked, 'position')} with a manager ${lineSource} did not return` : '',
-          // A refresh that could not read the chart again says so, with the date of the one shown.
-          shape.tree.origin !== 'file' && shape.tree.detail ? shape.tree.detail : '',
-        ]
-          .filter(Boolean)
-          .join(' · ') + ' · No line is inferred.',
+      // Whose lines these are and when they were read, in one short line for the Org chart tab. A refresh
+      // that could not read the chart again says so there too, since the lines shown are then older than
+      // the run.
+      note: [`Reporting lines from ${shape.tree.source}`, day(shape.tree.checkedAt), shape.tree.origin !== 'file' && shape.tree.detail ? shape.tree.detail : ''].filter(Boolean).join(' · '),
       nodes,
       roots: shape.roots.map((root) => ({ id: root.id, outline: shape.reportsOf(root.id).length > TREE_BRANCHES || shape.depth(root.id) > TREE_LEVELS })),
       loose: shape.loose.map((node) => {
@@ -292,8 +279,6 @@ export function fromLive(account: LiveAccount): Dataset {
       closed: { overview: count > TREE_OPEN.overview ? closedFrom(1) : [], full: count > TREE_OPEN.full ? closedFrom(2) : [] },
     };
   }
-  // What each kind of roster says about reporting lines: that it has none, or whose the ones above it are.
-  const lineNote = tree ? `Reporting lines are ${lineSource}’s, drawn above for the positions its chart names.` : '';
   let org: TierChart;
   if (chart.status !== 'available')
     org = {
@@ -307,7 +292,6 @@ export function fromLive(account: LiveAccount): Dataset {
       groups: group.length ? [{ name: '', count: group.length, bands: byTitle(group) }] : [],
       unplaced: { title: '', cards: [] },
       preview: previewOf(byTitle(group), ''),
-      previewMeta: group.length ? 'The buying group by job title. No org chart has been read.' : undefined,
     };
   else if (listed) {
     // A people list is everyone the index matches to the domain. A match is not an employee, and one
@@ -343,8 +327,9 @@ export function fromLive(account: LiveAccount): Dataset {
     const staffBands = banded(staff);
     const indexBands = banded(indexOnly);
     const listGroups: TierGroup[] = [];
-    if (staff.length) listGroups.push({ name: 'Staff', count: staff.length, bands: staffBands.bands, meta: 'A role search and the people index both place them here · ' + (staffBands.stated ? 'by function, most senior first' : 'by job title') });
-    if (indexOnly.length) listGroups.push({ name: 'Listed by the index', count: indexOnly.length, bands: indexBands.bands, meta: 'One provider lists a main position here. No second lookup confirms it' });
+    // Each group's name says what puts people in it. Nothing more is said beside it.
+    if (staff.length) listGroups.push({ name: 'Staff', count: staff.length, bands: staffBands.bands });
+    if (indexOnly.length) listGroups.push({ name: 'Listed by the index', count: indexOnly.length, bands: indexBands.bands });
     // Two kinds of affiliation, kept apart. Someone whose main position is elsewhere shows the position
     // held here, since that is what ties them to the company. Someone engaged on a contract shows their
     // role, tagged with the employment type exactly as the index gives it.
@@ -358,27 +343,20 @@ export function fromLive(account: LiveAccount): Dataset {
           { label: 'Main position elsewhere', cards: elsewhere.map((row) => ({ ...card(row, 'Affiliated'), title: employment.get(row.id)!.positionTitle ? `${employment.get(row.id)!.positionTitle} here · ${row.title || 'main title not listed'}` : row.title || 'Title not listed' })) },
           { label: 'Contract or freelance', cards: contract.map((row) => card(row, employment.get(row.id)!.employmentType)) },
         ].filter((band) => band.cards.length),
-        meta: 'A position here that is not a staff role, per the people index: investor, board member, adviser, or a contract engagement',
       });
-    if (unconfirmed.length) listGroups.push({ name: 'Unconfirmed matches', count: unconfirmed.length, bands: [{ label: 'Index match only', cards: unconfirmed.map((row) => card(row, 'Unconfirmed')) }], meta: 'Matched by the index. No position confirms they work here' });
-    const total = chart.totalReported && chart.totalReported > chart.rows.length ? `${chart.rows.length} of ${chart.totalReported} index matches` : plural(chart.rows.length, 'index match', 'index matches') + (chart.truncated ? ', and the index may hold more' : '');
-    const counts = [staff.length && `${staff.length} corroborated staff`, indexOnly.length && `${indexOnly.length} listed by the index only`, affiliated.length && plural(affiliated.length, 'other affiliation'), unconfirmed.length && `${unconfirmed.length} unconfirmed`].filter(Boolean).join(', ');
-    // More matches than the company has employees is itself a sign that not every match works there.
-    const over = id.headcount && chart.rows.length > id.headcount ? ` · The company lookup reports ${plural(id.headcount, 'employee')}, fewer than the index matched` : '';
-    const stated = chart.rows.some((row) => employment.get(row.id)!.function);
+    if (unconfirmed.length) listGroups.push({ name: 'Unconfirmed matches', count: unconfirmed.length, bands: [{ label: 'Index match only', cards: unconfirmed.map((row) => card(row, 'Unconfirmed')) }] });
     // With nobody corroborated, the preview is the buying group by title: people the research published.
     const linked = group.filter((person) => placed.has(person.key));
     org = {
       kind: 'tiers',
       available: true,
       blank: '',
-      note: `Deepline people index, ${total} · ${counts} · ${day(chart.checkedAt)} · ${photoNote}${over} · ${stated ? 'Function and seniority are the index’s reading of each position.' : 'Grouped by job title.'} ${tree ? 'No departments or tiers. ' + lineNote : 'No departments, tiers or reporting lines.'}`,
+      note: partial,
       grouped: true,
       title: 'People at the company',
       groups: listGroups,
       unplaced: { title: 'Not in the people list', cards: unplaced },
       preview: staff.length ? previewOf(staffBands.bands, 'Staff') : previewOf(byTitle(linked.length ? linked : group), ''),
-      previewMeta: staff.length ? `${staff.length} corroborated staff ${staffBands.stated ? 'by function' : 'by job title'}. No reporting lines.` : group.length ? 'The buying group by job title. No one on the people list is corroborated yet.' : undefined,
     };
   } else {
     // The overview's slice: the top of the leading department, then the tiers where the buying group sits.
@@ -396,7 +374,7 @@ export function fromLive(account: LiveAccount): Dataset {
       kind: 'tiers',
       available: true,
       blank: '',
-      note: `ZoomInfo, ${chartScope(account)} · ${day(chart.checkedAt)} · ${photoNote} · Tiers rank within a department. ${tree ? 'They are not reporting lines. ' + lineNote : 'No reporting lines.'}`,
+      note: partial,
       grouped: true,
       title: 'Org chart',
       groups: groups.map((department) => ({
@@ -421,7 +399,7 @@ export function fromLive(account: LiveAccount): Dataset {
     date: day(run.startedAt),
     time: clock(run.startedAt),
     finished: run.finishedAt ? `${day(run.finishedAt)}, ${clock(run.finishedAt)}` : undefined,
-    summary: run.status === 'failed' ? run.error || 'The run ended without a result.' : run.summary || (active ? 'Findings appear as they are saved.' : ''),
+    summary: run.status === 'failed' ? run.error || 'The run ended without a result.' : run.summary || '',
     sub: researcher(run),
     type: researcher(run),
     // A read-only copy saved mid-run has nothing running, so its open run reads as unfinished.
@@ -479,7 +457,6 @@ export function fromLive(account: LiveAccount): Dataset {
     notes:
       first || account.coverage.length || account.gaps.length || account.stopReason
         ? {
-            by: account.recommendation ? (account.recommendation.basis === 'scripted' ? 'Written by the scripted pass' : 'Written by the agent') : undefined,
             first: first ? { key: first.key, name: first.name, rationale: account.recommendation!.rationale } : null,
             coverage: account.coverage.map((entry) => ({ role: entry.role, label: coverageLabel[entry.status] ?? entry.status, tone: entry.status === 'limited' ? 'amber' : '', people: entry.people.map(named).filter(Boolean), note: entry.note })),
             gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })),
@@ -542,7 +519,7 @@ export function fromLive(account: LiveAccount): Dataset {
       snapshot,
       timezone: 'UTC',
       mark: markOf(account),
-      footnote: `Researched from ${account.domain}` + (account.bundled ? ' · Saved snapshot bundled with the app' : ''),
+      // No footnote: the header already names the domain and carries the run's status.
       about: `Account research for ${name}, from ${account.domain}.`,
       facts,
       summary: { tools: [] },
@@ -551,8 +528,7 @@ export function fromLive(account: LiveAccount): Dataset {
       // What a person's record says under "Reports to" when the account holds no line for them. Reporting
       // lines come only from the tree a provider states, never from a tier, a title or anything a model
       // writes. With a tree saved, each person's own record says where they stand on it instead.
-      reportingNote: account.orgTree ? 'Not known. No reporting tree is saved for this account.' : 'Not known. No provider used here returns reporting lines.',
-      contactLabel: active ? 'Finding contacts' : 'Contact details',
+      reportingNote: 'Not known',
       emptyPeople: active ? 'Finding people.' : 'No people found.',
       // Each of these keeps its tab and its block on the overview, and says this there in place of rows.
       unsupported: { intent: notCollected('Intent signals'), tools: notCollected('Agentic tools'), posts: notCollected('Posts') },

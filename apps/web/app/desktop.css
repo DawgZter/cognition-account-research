@@ -132,7 +132,8 @@ button.tool:hover {
     transform: rotate(360deg);
   }
 }
-/* A lookup still to come. It reads as words until a refresh is running, then as a moving placeholder. */
+/* A lookup still to settle. One that is waiting reads as words beside a still ring. One that is running now
+   (.busy) is a moving placeholder, and so is every waiting one while the sample replays a refresh. */
 .lookup {
   position: relative;
   display: inline-flex;
@@ -159,6 +160,7 @@ button.tool:hover {
 .c-email .lookup i {
   width: 168px;
 }
+.lookup.busy span,
 html[data-refreshing] .lookup span {
   position: absolute;
   width: 1px;
@@ -166,13 +168,16 @@ html[data-refreshing] .lookup span {
   overflow: hidden;
   clip-path: inset(50%);
 }
+.lookup.busy i,
 html[data-refreshing] .lookup i {
   display: block;
   animation: sweep 1.2s linear infinite;
 }
+.lookup.busy svg,
 html[data-refreshing] .lookup svg {
   animation: spin 2.4s linear infinite;
 }
+.lookup.busy circle,
 html[data-refreshing] .lookup circle {
   stroke: var(--blue);
 }
@@ -1730,6 +1735,8 @@ blockquote.sheet-quote {
 }
 @media (prefers-reduced-motion: reduce) {
   .spinner,
+  .lookup.busy svg,
+  .lookup.busy i,
   html[data-refreshing] .lookup svg,
   html[data-refreshing] .lookup i,
   .search-layer,
