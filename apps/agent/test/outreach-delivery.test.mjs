@@ -102,10 +102,10 @@ function gmail({ address = MAILBOX, thread = null, signature = '', write = () =>
 // The rep's own LinkedIn account. `calls` are the writes it was asked to make and `reads` what it was
 // asked to read. `seat` is what LinkedIn holds, for a test to change: how the account stands to the
 // person (`fails` is a read LinkedIn does not answer), what the two have written, and the post a link names.
-function linkedin({ name = 'Rep Example', accountId = 'acc_rep00001', relation = 'not_connected', write = () => ({ ok: true, id: 'li-1' }) } = {}) {
+function linkedin({ name = 'Rep Example', accountId = 'acc_rep00001', relation = 'not_connected', post = null, write = () => ({ ok: true, id: 'li-1' }) } = {}) {
   const calls = [];
   const reads = [];
-  const seat = { name, accountId, relation, conversation: { state: 'none', messages: [] }, post: null };
+  const seat = { name, accountId, relation, conversation: { state: 'none', messages: [] }, post };
   const member = (slug) => {
     if (seat.relation === 'fails') throw new Error('UniPile 503: unavailable');
     return { providerId: 'provider-' + slug, name: 'Ada Lovelace', relation: seat.relation };
@@ -488,10 +488,13 @@ test('a LinkedIn note goes from the rep’s own account, as an invite once to a 
   assert.deepEqual([off.ok, off.reason], [false, 'off']);
   for (const reason of ['not_configured', 'not_connected', 'error']) assert.equal((await prepareOffer({ domain, channel: 'linkedin' }, REP, PLACE, { ...deps, seat: async () => ({ ok: false, reason }) })).reason, reason);
 
+  // The person is the record's, with the title the record holds for them, at the profile on file. The
+  // words are the saved note. Nothing of it comes from the ask, which named an account and a channel.
   const offer = await offered({ domain, channel: 'linkedin' }, deps);
   assert.deepEqual([offer.to, offer.from, offer.text, offer.subject], [{ name: 'Ada Lovelace', title: 'VP Engineering', address: PROFILE }, { name: 'Rep Example', account: 'acc_rep00001' }, NOTE, undefined]);
-  // Making it read, as the rep's account, how they stand to her. It wrote nothing.
-  assert.deepEqual([offer.kind, offer.relation, offer.draft, account.reads], ['note', 'not_connected', 'ada-lovelace-v1', [['member', 'acc_rep00001', 'ada-linkedin']]]);
+  // With no kind named it is the saved note, of the latest version. How the rep's account stands to her
+  // was read as that account, and making the review wrote nothing.
+  assert.deepEqual([offer.kind, offer.draft, offer.relation, account.reads], ['note', 'ada-lovelace-v1', 'not_connected', [['member', 'acc_rep00001', 'ada-linkedin']]]);
   assert.equal(account.calls.length, 0);
   // An email press on a LinkedIn review is not a press on it.
   assert.equal((await actOnOffer(offer.id, press({ act: 'send' }), deps)).kind, 'closed');
@@ -506,8 +509,10 @@ test('a LinkedIn note goes from the rep’s own account, as an invite once to a 
   const blocked = await actOnOffer(next.id, press({ act: 'invite' }), deps);
   assert.deepEqual([blocked.kind, /An invite to Ada Lovelace was already sent from this LinkedIn account/.test(blocked.why), account.calls.length], ['closed', true, 1]);
 
-  // As a message.
+  // As a message, to someone the rep's account is connected with.
+  account.seat.relation = 'connected';
   const third = await offered({ domain, channel: 'linkedin' }, deps);
+  assert.equal(third.relation, 'connected');
   const messaged = await actOnOffer(third.id, press({ act: 'message' }), deps);
   assert.deepEqual([messaged.kind, messaged.offer.act, account.calls.at(-1)], ['done', 'message', ['message', 'acc_rep00001', 'ada-linkedin', NOTE]]);
 
@@ -542,6 +547,84 @@ test('a LinkedIn note goes from the rep’s own account, as an invite once to a 
   mine.seat.name = 'Somebody Else';
   const swapped = await actOnOffer(shown.id, press({ act: 'invite' }), mineDeps);
   assert.deepEqual([swapped.kind, /is not the one this review showed, so nothing was sent/.test(swapped.why), mine.calls.length], ['closed', true, 0]);
+});
+
+test('on LinkedIn an ask names a kind, a person on the record and at most one post: the words are the saved copy or none, and nobody else is written to', async () => {
+  const domain = 'linkedin-kinds.example';
+  await drafted(domain);
+  const PROFILE = profileOf(domain);
+  const SLUG = 'ada-linkedin-kinds';
+  const ACTIVITY = '7300000000000000001';
+  const LINK = `https://www.linkedin.com/feed/update/urn:li:activity:${ACTIVITY}/`;
+  // The post that link names, as the rep's account sees it: Ada's own.
+  const hers = { id: 'post-1', url: LINK, excerpt: 'We are retiring every Java 8 service.', author: { name: 'Ada Lovelace', slug: SLUG }, canComment: true };
+  const account = linkedin({ post: hers });
+  const deps = { settings: settings(), seat: account.seatOf };
+  const ADA = { name: 'Ada Lovelace', title: 'VP Engineering', address: PROFILE };
+  const refusal = async (ask) => {
+    const prepared = await prepareOffer({ domain, channel: 'linkedin', ...ask }, REP, PLACE, deps);
+    assert.equal(prepared.ok, false, JSON.stringify(ask));
+    return prepared;
+  };
+
+  // Words, a recipient or an address put into an ask are not read, and a link is not read for a note.
+  const stuffed = await offered({ domain, channel: 'linkedin', text: 'Words a model wrote.', message: 'Words a model wrote.', to: { name: 'Mallory', address: 'https://www.linkedin.com/in/mallory' }, address: 'https://www.linkedin.com/in/mallory', post: LINK }, deps);
+  assert.deepEqual([stuffed.kind, stuffed.text, stuffed.to, stuffed.post], ['note', NOTE, ADA, undefined]);
+  assert.equal(account.reads.filter(([name]) => name === 'post').length, 0);
+  // `person` chooses among the published people on the record and nothing else: a stranger, or an
+  // address in its place, is nobody.
+  for (const person of ['Mallory Stranger', 'https://www.linkedin.com/in/mallory']) assert.equal((await refusal({ kind: 'connect', person })).reason, 'no_person', person);
+
+  // An invitation with no note: a person on the record, and no words, no draft and no subject.
+  const connect = await offered({ domain, channel: 'linkedin', kind: 'connect', person: 'Ada' }, deps);
+  assert.deepEqual([connect.kind, connect.person, connect.to, connect.text, connect.draft, connect.subject, connect.relation], ['connect', 'ada-lovelace', ADA, '', undefined, undefined, 'not_connected']);
+  // It can go only as an invitation, and the request is handed no note.
+  assert.equal((await actOnOffer(connect.id, press({ act: 'message' }), deps)).kind, 'closed');
+  assert.equal(account.calls.length, 0);
+  const invited = await actOnOffer(connect.id, press({ act: 'invite' }), deps);
+  assert.deepEqual([invited.kind, invited.offer.act, account.calls], ['done', 'invite', [['invite', 'acc_rep00001', SLUG, undefined]]]);
+  // Nobody already connected, or already holding an invitation, is offered one.
+  account.seat.relation = 'connected';
+  assert.equal((await refusal({ kind: 'connect', person: 'ada-lovelace' })).reason, 'already');
+  account.seat.relation = 'pending';
+  for (const kind of ['connect', 'note']) assert.equal((await refusal({ kind, person: 'ada-lovelace' })).reason, 'pending', kind);
+  account.seat.relation = 'not_connected';
+
+  // A comment needs the address of one LinkedIn post. Anything else is no post, and LinkedIn is not
+  // asked about it.
+  for (const post of [undefined, `https://evil.example/feed/update/urn:li:activity:${ACTIVITY}/`, `https://linkedin.com.evil.example/feed/update/urn:li:activity:${ACTIVITY}/`, PROFILE, 'https://www.linkedin.com/feed/', 'javascript:alert(document.cookie)']) assert.equal((await refusal({ kind: 'comment', post })).reason, 'no_post', String(post));
+  assert.equal(account.reads.filter(([name]) => name === 'post').length, 0);
+  // The post is read as the rep's account, and has to be by the person the copy was written for, open
+  // to their comments, and there.
+  for (const [post, said] of [[{ ...hers, author: { name: 'Mallory', slug: 'mallory' } }, /That post is not by Ada Lovelace/], [{ ...hers, canComment: false }, /does not let the rep’s account comment/], [null, /could not be read/]]) {
+    account.seat.post = post;
+    const refused = await refusal({ kind: 'comment', post: LINK });
+    assert.deepEqual([refused.reason, said.test(refused.note)], ['no_post', true], refused.note);
+  }
+  account.seat.post = hers;
+  // The link as Slack hands it on. The review is of the saved copy under that one post, to nobody new.
+  const comment = await offered({ domain, channel: 'linkedin', kind: 'comment', post: `<${LINK}|her post>` }, deps);
+  assert.deepEqual([comment.kind, comment.text, comment.to, comment.post], ['comment', NOTE, ADA, { activity: ACTIVITY, url: LINK, author: 'Ada Lovelace', excerpt: hers.excerpt }]);
+  assert.deepEqual(account.reads.at(-1), ['post', 'acc_rep00001', { activity: ACTIVITY }]);
+  // It can go only as that comment: the saved words, under that post, held to her as its author.
+  for (const act of ['invite', 'message', 'send']) assert.equal((await actOnOffer(comment.id, press({ act }), deps)).kind, 'closed', act);
+  assert.equal(account.calls.length, 1);
+  const posted = await actOnOffer(comment.id, press({ act: 'comment' }), deps);
+  assert.deepEqual([posted.kind, posted.offer.act, account.calls.at(-1)], ['done', 'comment', ['comment', 'acc_rep00001', { activity: ACTIVITY }, NOTE, SLUG]]);
+  // And once: the same words do not go under the same post again.
+  const again = await actOnOffer((await offered({ domain, channel: 'linkedin', kind: 'comment', post: LINK }, deps)).id, press({ act: 'comment' }), deps);
+  assert.deepEqual([again.kind, /This exact comment was already posted there/.test(again.why), account.calls.length], ['closed', true, 2]);
+
+  // A newer version that has not been through Prose has no copy, so nothing that carries words is put
+  // in a review, whatever its kind. An invitation with no note carries none, so it needs no copy.
+  await outreach.saveDraft(domain, DRAFT, { knowledge });
+  for (const ask of [{}, { kind: 'note' }, { kind: 'comment', post: LINK }]) {
+    const refused = await refusal(ask);
+    assert.deepEqual([refused.reason, /has not been through Prose and its review/.test(refused.note)], ['no_draft', true], JSON.stringify(ask));
+    assert.doesNotMatch(JSON.stringify(refused), /Java 8|Itaú|stood out/);
+  }
+  const wordless = await offered({ domain, channel: 'linkedin', kind: 'connect', person: 'ada-lovelace' }, deps);
+  assert.deepEqual([wordless.text, wordless.draft, account.calls.length], ['', undefined, 2]);
 });
 
 // ---------------------------------------------------------------- In Slack
@@ -818,7 +901,7 @@ test('a rep is shown how their own Gmail and LinkedIn stand, and nobody else is'
   assert.deepEqual([direct.posted, direct.silent], [true, true]);
 });
 
-test('only a signed click reaches the code that sends, and the agent’s tools carry no text, recipient or link', () => {
+test('only a signed click reaches the code that sends, and the agent’s tools carry no text and no recipient, and one link: the post a comment goes under', () => {
   const read = (...path) => readFileSync(join(agentDir, '..', ...path), 'utf8');
   const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
   const files = [...sources(agentDir), ...sources(libDir)];
@@ -830,8 +913,11 @@ test('only a signed click reaches the code that sends, and the agent’s tools c
   assert.deepEqual(naming(/\boutreachClick\(/), ['agent/channels/slack.ts', 'lib/slack-outreach.ts']);
   // The clients that write to Gmail and LinkedIn are made in one place, for one Slack user at a time.
   assert.deepEqual(naming(/\b(gmailClient|unipileClient)\(/), ['lib/gmail.ts', 'lib/outreach-accounts.ts', 'lib/unipile.ts']);
-  assert.deepEqual(naming(/\.(send|saveDraft|invite|message)\((mime|seat\.accountId)/), ['lib/outreach-delivery.ts']);
-  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts']);
+  assert.deepEqual(naming(/\.(send|saveDraft|invite|message|comment)\((mime|seat\.accountId)/), ['lib/outreach-delivery.ts']);
+  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/linkedin-mcp.ts', 'lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts']);
+  // The network reader shares account setup helpers. Keep the sending clients outside its imports.
+  const networkImports = read('lib', 'linkedin-mcp.ts').split('\n').filter((line) => /from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/.test(line));
+  assert.deepEqual(networkImports, ["import { connectSdk, needsSignIn, outreachSettings, subjectOf, type AccountDeps, type Actor } from './outreach-accounts.ts';"]);
   assert.deepEqual(naming(/@vercel\/connect/), ['lib/outreach-accounts.ts']);
 
   // The Slack channel holds a press to the conversations it answers in before anything is read of it,
@@ -846,29 +932,44 @@ test('only a signed click reaches the code that sends, and the agent’s tools c
   assert.doesNotMatch(hooks, /outreachClick|actOnOffer|prepareOffer|reviewFromTurn/);
   assert.match(hooks, /const wanted = ctx\.edit \? null : connectAsk\(message\.text\);\n  const actor = wanted \? turnActor\(auth\) : null;/);
 
-  // The agent's two tools. Each takes what names the thing and nothing that could be sent or shown, reads
-  // the rep from the turn, and is the account agent's alone.
+  // The agent's three tools. Each takes what names the thing and nothing that could be sent or shown,
+  // reads the rep from the turn, and is the account agent's alone.
   const review = read('agent', 'tools', 'review_outreach.ts');
   const connect = read('agent', 'tools', 'connect_account.ts');
+  const relationship = read('agent', 'tools', 'check_relationship.ts');
+  const inputs = (tool) => [...tool.matchAll(/^    (\w+): /gm)].map((match) => match[1]);
   assert.deepEqual(imports('agent', 'tools', 'review_outreach.ts'), ['../../lib/slack-api.ts', '../../lib/slack-outreach.ts', '../../lib/tool-input.ts', 'eve/tools', 'zod']);
   assert.deepEqual(imports('agent', 'tools', 'connect_account.ts'), ['../../lib/slack-api.ts', '../../lib/slack-outreach.ts', 'eve/tools', 'zod']);
-  assert.deepEqual([...review.matchAll(/^    (\w+): /gm)].map((match) => match[1]), ['domain', 'channel', 'kind', 'person', 'post', 'fresh']);
-  // The third reads how the rep stands to a person on LinkedIn. It takes who and nothing else, and writes nothing.
-  const relationship = read('agent', 'tools', 'check_relationship.ts');
   assert.deepEqual(imports('agent', 'tools', 'check_relationship.ts'), ['../../lib/slack-api.ts', '../../lib/slack-outreach.ts', '../../lib/tool-input.ts', 'eve/tools', 'zod']);
-  assert.deepEqual([...relationship.matchAll(/^    (\w+): /gm)].map((match) => match[1]), ['domain', 'person']);
-  assert.match(relationship, /execute: \(ask, ctx\) => relationshipFromTurn\(botCall\(\), ctx\.session\.auth\.current, ask\),/);
-  assert.match(relationship, /\n  availableInSubagents: false,\n  label: false,\n/);
+  // The review takes the account, the channel, which of three things it is, who, and for a comment the
+  // link to the post. `kind` is one of three words. `person` picks among the people on the record
+  // (outreachContact in lib/outreach.ts). `post` is the only address the agent can pass.
+  assert.deepEqual(inputs(review), ['domain', 'channel', 'kind', 'person', 'post', 'fresh']);
+  assert.match(review, /\n    kind: z\.enum\(\['note', 'connect', 'comment'\]\)\.optional\(\)\.describe\(/);
+  assert.match(review, /\n    post: z\.string\(\)\.min\(20\)\.max\(600\)\.optional\(\)\.describe\('With kind “comment” only: the link to the LinkedIn post, or to one comment on it, exactly as the rep gave it\.'\),/);
+  assert.deepEqual(inputs(connect), ['service', 'again']);
+  assert.deepEqual(inputs(relationship), ['domain', 'person']);
+  // None of the three has an input for words that would go out, for who they go to or where, or for who sends.
+  for (const name of [...inputs(review), ...inputs(connect), ...inputs(relationship)]) assert.doesNotMatch(name, /text|body|words|message|note|copy|subject|recipient|address|email|profile|url|link|sender|from|account|^to$/i, name);
   assert.match(read('lib', 'slack-outreach.ts').slice(read('lib', 'slack-outreach.ts').indexOf('export async function relationshipFromTurn')).split('\n// ------')[0], /seat\.client\.conversation\(/);
   assert.doesNotMatch(read('lib', 'slack-outreach.ts'), /\.(invite|message|comment|send|saveDraft)\(/);
-  assert.deepEqual([...connect.matchAll(/^    (\w+): /gm)].map((match) => match[1]), ['service', 'again']);
   assert.match(review, /execute: \(ask, ctx\) => reviewFromTurn\(botCall\(\), ctx\.session\.auth\.current, ask\),/);
   assert.match(connect, /connectFromTurn\(botCall\(\), ctx\.session\.auth\.current, service, Boolean\(again\)\),/);
-  for (const tool of [review, connect]) {
+  assert.match(relationship, /execute: \(ask, ctx\) => relationshipFromTurn\(botCall\(\), ctx\.session\.auth\.current, ask\),/);
+  for (const tool of [review, connect, relationship]) {
     assert.match(tool, /\n  availableInSubagents: false,\n  label: false,\n/);
     assert.match(tool, /\n  endsTurn: \(output\) => output\.silent,\n/);
   }
   for (const dir of [['subagents', 'outreach', 'tools'], ['subagents', 'buying_group', 'tools'], ['subagents', 'signals', 'tools'], ['subagents', 'knowledge', 'tools']]) for (const name of readdirSync(join(agentDir, ...dir))) assert.doesNotMatch(name, /review_outreach|connect_account|check_relationship/, dir.join('/'));
+  // The link is read in one place and for a comment only: it has to parse as the address of one LinkedIn
+  // post before anything is asked of LinkedIn, and it is never a recipient. What the checks on it hold is
+  // in the test of the kinds above.
+  const delivery = read('lib', 'outreach-delivery.ts');
+  assert.equal(delivery.match(/\bask\.post\b/g).length, 1);
+  assert.match(delivery, /\n    if \(kind === 'comment'\) \{\n      const target = linkedinPost\(linkOf\(ask\.post\)\);\n      if \(!target\) return no\('no_post', /);
+  // The words of an offer are the saved copy or none. Nothing else is ever put in `text`.
+  assert.match(delivery, /const words = kind === 'connect' \? '' : \(found\?\.copy\.linkedin \?\? ''\);/);
+  assert.deepEqual([...delivery.matchAll(/\btext: ([^,};\n]+)[,}]/g)].map((match) => match[1].trim()).filter((value) => !/^(string|offer\.text)$/.test(value)), ['copy.body', 'words']);
 
   // What the agent is told: a review, never a send, and only when the rep asks for one.
   const guide = read('agent', 'instructions.md');
@@ -876,11 +977,12 @@ test('only a signed click reaches the code that sends, and the agent’s tools c
   assert.match(guide, /A request to draft is not a request to send\./);
   assert.match(guide, /Never say that anything was sent, saved or delivered/);
   assert.match(guide, /Never write an email address or a sign-in link yourself/);
-  assert.match(channel, /call review_outreach for \$\{domain\}\. It sends nothing: it shows that rep alone exactly what would go/);
-  assert.match(channel, /Never say that anything was sent, and never write an address, a sign-in link or the words of a message yourself\./);
+  assert.match(channel, /call review_outreach for \$\{domain\}\. It sends nothing: it shows that rep alone the exact saved copy, or for a connection with no note the person and no text/);
+  assert.match(channel, /Never say that anything was sent, and never write an address or a sign-in link yourself\./);
+  assert.match(channel, /The words of a message are not yours to write either: they come from outreach\./);
   // Connecting with no note is a review like any other: it needs no saved copy, and is never answered
   // with steps for the rep to do by hand.
-  assert.match(channel, /connecting with someone on LinkedIn with no note, which is kind “connect”: it needs no saved copy, so call it at once, and never answer with steps for the rep to do by hand or say it cannot be done/);
+  assert.match(channel, /connecting with someone on LinkedIn with no note, which is kind “connect”: it carries no words, so it needs no saved copy and nothing of it goes to outreach\. Call it at once, and never answer with steps for the rep to do by hand or say it cannot be done/);
   assert.match(guide, /Never answer such a request with steps to do by hand, and never say it cannot be done from here\./);
   assert.match(guide, /\*\*Connecting with no note\.\*\* .* call `review_outreach` with `linkedin` and kind `connect`\. It needs no saved copy, so call it at once: do not go to `outreach`/);
   assert.match(guide, /“Him”, “her” or “them” is the person this thread has just been discussing/);
