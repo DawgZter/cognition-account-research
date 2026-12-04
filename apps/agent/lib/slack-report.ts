@@ -13,7 +13,7 @@
 // record does not hold is left out. Contact details are never drawn: they stay on the account page.
 import { createHash } from 'node:crypto';
 import { contactOrder } from './roles.ts';
-import { orderedFindings, standingOutreach } from './signals.ts';
+import { leadFinding, standingOutreach } from './signals.ts';
 import type { Account, Finding, Person, Run, SignalSource } from './store.ts';
 
 // The permanent page for an account. Every message for the account links to it.
@@ -150,7 +150,7 @@ function progressBlocks(account: Account, options: ReportOptions): Block[] {
 }
 
 // ---------------------------------------------------------------- The parts of the report
-// The strongest finding: its title, what it adds up to, and one source a rep can open and quote.
+// The finding that leads: its title, what it adds up to, and one source a rep can open and quote.
 function findingBlocks(finding: Finding | undefined): Block[] {
   if (!finding) return [];
   const source = finding.sources[0];
@@ -210,7 +210,9 @@ export function report(account: Account, options: ReportOptions = {}): SlackMess
   const identity = account.identity;
   const resolved = identity.status === 'resolved';
   const name = resolved && identity.name ? identity.name : domain;
-  const finding: Finding | undefined = orderedFindings(account.signals)[0];
+  // The finding that leads today, by the rule the account page reads it by (leadFinding). One that has
+  // run out of days or is resolved stays on the page as a record and is not shown here as the signal.
+  const finding = leadFinding(account.signals, nowMs);
   const first = firstContact(account, nowMs);
   const body = [...findingBlocks(finding), ...(first ? contactBlocks(first) : groupBlocks(account))];
   // A request that was admitted and then failed is refused with the failed run's own error. The outcome

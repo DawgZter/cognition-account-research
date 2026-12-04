@@ -22,7 +22,15 @@ const { ACTION, accountUrl, fingerprint, progress, proposal, report, shownDate }
 const { confirmResearch, dismissOffer, domainsIn, followFor, openAccount, readThread, syncAccount, threadAccount, threadKey } = await import('../lib/slack-account.ts');
 const { botCall, slackApiBase } = await import('../lib/slack-api.ts');
 
-const DEC_9 = Date.parse('2026-12-09T00:00:00Z');
+// The moment the tests run. A card sent through Slack is read on the real day, so what the fixtures hold
+// is dated from it, and a record meant to be current is current whenever this file is run.
+const NOW = Date.now();
+const DAY = 864e5;
+const day = (offset) => new Date(NOW + offset * DAY).toISOString().slice(0, 10);
+// The finding's source is a week old and the finding was judged worth raising for 45 days after it. So it
+// leads today and four weeks on, and three months on it has run out of days.
+const SOURCE_DAY = day(-7);
+const CITED = `<https://github.com/example/platform/issues/12|GitHub · ${shownDate(SOURCE_DAY)}>`;
 const admit = (domain) => research.admitRun(domain, (kind) => store.newRun(kind, 'agent', 'test model'), 900_000);
 const person = (first, last, title, role) => ({
   key: `${first}-${last}`.toLowerCase(),
@@ -45,11 +53,13 @@ const finding = (runId, extra = {}) => ({
   summary: 'Eighteen services are still on SDK v2.',
   kind: 'migration',
   strength: 'strong',
+  state: 'open',
+  usefulDays: 45,
   people: [],
   // Two sources, so a card that cites more than the first one shows it.
   sources: [
-    { url: 'https://github.com/example/platform/issues/12', canonical: 'github.com/example/platform/issues/12', publisher: 'GitHub', date: '2026-10-02', passage: 'We have 18 services left on SDK v2.', author: { name: 'Ada Lovelace' }, relation: 'own_repository', supports: 'The migration is open.', readAt: store.now() },
-    { url: 'https://github.com/example/platform/discussions/40', canonical: 'github.com/example/platform/discussions/40', publisher: 'GitHub', date: '2026-09', passage: 'SDK v2 is retired at the end of the year.', author: { name: 'Charles Babbage' }, relation: 'own_repository', supports: 'The migration has a date.', readAt: store.now() },
+    { url: 'https://github.com/example/platform/issues/12', canonical: 'github.com/example/platform/issues/12', publisher: 'GitHub', date: SOURCE_DAY, passage: 'We have 18 services left on SDK v2.', author: { name: 'Ada Lovelace' }, relation: 'own_repository', supports: 'The migration is open.', readAt: store.now() },
+    { url: 'https://github.com/example/platform/discussions/40', canonical: 'github.com/example/platform/discussions/40', publisher: 'GitHub', date: day(-40), passage: 'SDK v2 is being retired.', author: { name: 'Charles Babbage' }, relation: 'own_repository', supports: 'The migration is planned.', readAt: store.now() },
   ],
   recordedAt: store.now(),
   confirmedAt: store.now(),
@@ -128,7 +138,7 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
 
   // A run that has saved nothing yet: the domain, the parts of the run, and the page.
   let account = await store.readAccount(domain);
-  let message = kept(report(account, { nowMs: DEC_9 }));
+  let message = kept(report(account, { nowMs: NOW }));
   assert.deepEqual(types(message), ['header', 'plan', 'actions']);
   assert.equal(message.blocks[0].text.text, 'render.example');
   assert.equal(message.blocks[1].title, 'Researching');
@@ -148,9 +158,9 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
   await find(domain);
   account = await store.readAccount(domain);
   const before = fingerprint(message);
-  message = kept(report(account, { nowMs: DEC_9 }));
+  message = kept(report(account, { nowMs: NOW }));
   assert.notEqual(fingerprint(message), before);
-  assert.equal(fingerprint(message), fingerprint(report(account, { nowMs: DEC_9 })));
+  assert.equal(fingerprint(message), fingerprint(report(account, { nowMs: NOW })));
   assert.deepEqual(types(message), ['header', 'plan', 'section', 'section', 'actions']);
   assert.equal(message.blocks[0].text.text, 'Render & <Co>');
   // The company's industry, size, place and funding stay on the account page.
@@ -163,7 +173,7 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
   ]);
   // The finding with one source a rep can open. Record text is shown as text: a title cannot notify a
   // channel or open a link.
-  assert.equal(message.blocks[2].text.text, '*SDK migration &lt;!channel&gt; &amp; more*\nEighteen services are still on SDK v2.  <https://github.com/example/platform/issues/12|GitHub · 2 Oct 2026>');
+  assert.equal(message.blocks[2].text.text, '*SDK migration &lt;!channel&gt; &amp; more*\nEighteen services are still on SDK v2.  ' + CITED);
   // The finding's second source, and who wrote it, are on the account page.
   assert.doesNotMatch(words(message), /discussions\/40|Charles Babbage|more source/);
   // Until the record names who to start with, the buying group is one line, without the roles.
@@ -174,7 +184,7 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
   assert.equal(message.text, 'Render & <Co> · Researching\nSDK migration <!channel> & more\n' + url);
 
   // The same record for a workspace whose Slack refuses the progress block.
-  const plain = kept(report(account, { nowMs: DEC_9, plain: true }));
+  const plain = kept(report(account, { nowMs: NOW, plain: true }));
   assert.deepEqual(types(plain), ['header', 'section', 'section', 'section', 'actions']);
   assert.equal(plain.blocks[1].text.text, '*Researching*\n✓  Company · Render &amp; &lt;Co&gt;\n→  Buying group · 1 person\n→  Public signals · 1 finding');
   // Only the progress differs: the finding, the buying group and the controls are the same blocks.
@@ -191,7 +201,7 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
       person: 'ada-lovelace',
       message: 'Ada owns the platform team. Ask how the SDK v3 migration is staffed.',
       whyNow: 'The migration is due this quarter.',
-      whyNowBasis: { finding: 'sdk-migration', url: 'https://github.com/example/platform/issues/12', passage: 'We have 18 services left on SDK v2.', date: '2026-10-02', until: '2027-01-02T00:00:00.000Z' },
+      whyNowBasis: { finding: 'sdk-migration', url: 'https://github.com/example/platform/issues/12', passage: 'We have 18 services left on SDK v2.', date: SOURCE_DAY, until: new Date(NOW + 21 * DAY).toISOString() },
       findings: ['sdk-migration'],
       at: store.now(),
       runId: saved.run.id,
@@ -204,7 +214,7 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
     ['Public signals · 2 findings', 'complete'],
     ['First contact · Ada Lovelace', 'complete'],
   ]);
-  message = kept(report(account, { nowMs: DEC_9 }));
+  message = kept(report(account, { nowMs: NOW }));
   assert.deepEqual(types(message), ['header', 'plan', 'section', 'section', 'actions']);
   // The strongest finding leads, and the one person to start with replaces the list of the group.
   assert.match(message.blocks[2].text.text, /^\*SDK migration/);
@@ -212,19 +222,21 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
   // The rest of the group, the tools and the second finding stay on the account page.
   assert.doesNotMatch(words(message), /Grace Hopper|VP of Engineering|Possible (sponsor|evaluator)|Cursor|Agentic tools|Hiring for developer productivity|Strongest of|discussions\/40/);
   assert.equal(message.text, 'Render & <Co> · Researching\nSDK migration <!channel> & more\nStart with Ada Lovelace, Chief Technology Officer\n' + url);
-  // A reason to write now is shown only until the day its source stops carrying it. Who to start with stays.
-  const lapsed = kept(report(account, { nowMs: Date.parse('2027-02-01T00:00:00Z') }));
+  // A reason to write now is shown only until the day its source stops carrying it, three weeks on here.
+  // Read four weeks on, the finding still leads and who to start with stays.
+  const lapsed = kept(report(account, { nowMs: NOW + 28 * DAY }));
   assert.doesNotMatch(words(lapsed), /Why now/);
+  assert.equal(lapsed.blocks[2].text.text, message.blocks[2].text.text);
   assert.equal(lapsed.blocks[3].text.text, '*Start with Ada Lovelace*  ·  Chief Technology Officer\nAda owns the platform team. Ask how the SDK v3 migration is staffed.');
 
   // The run closes. The progress goes, what there is to act on stays, and a refresh is offered behind
   // Slack's own confirmation, which says when the account was last researched.
   await research.settleRun(domain, 'completed');
   account = await store.readAccount(domain);
-  message = kept(report(account, { nowMs: DEC_9 }));
+  message = kept(report(account, { nowMs: NOW }));
   // Settled, the card is four blocks: the account, the finding, who to start with, and the controls.
   assert.deepEqual(types(message), ['header', 'section', 'section', 'actions']);
-  assert.match(message.blocks[1].text.text, /^\*SDK migration[^\n]*\nEighteen services are still on SDK v2\.  <https:\/\/github\.com\/example\/platform\/issues\/12\|GitHub · 2 Oct 2026>$/);
+  assert.equal(message.blocks[1].text.text, '*SDK migration &lt;!channel&gt; &amp; more*\nEighteen services are still on SDK v2.  ' + CITED);
   assert.match(message.blocks[2].text.text, /^\*Start with Ada Lovelace\*  ·  Chief Technology Officer\n/);
   // No line says when it was researched, how, or how much was found.
   assert.doesNotMatch(words(message), /<!date|\d+ (people|signals|findings)|Scripted|Software|London/);
@@ -233,6 +245,19 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
   assert.deepEqual([refresh.text.text, refresh.value, refresh.confirm.confirm.text], ['Refresh', domain, 'Refresh']);
   assert.equal(refresh.confirm.text.text, `Last researched ${shownDate(account.run.finishedAt.slice(0, 10))}. A refresh rechecks the company, the buying group and public signals, and keeps what is already saved.`);
   assert.equal(message.text, 'Render & <Co> · Researched\nSDK migration <!channel> & more\nStart with Ada Lovelace, Chief Technology Officer\n' + url);
+
+  // The same record read three months on, with nothing saved in between. Both findings have run out of
+  // days, so neither is shown as the account's signal: an old one is a record on the page, and the card
+  // does not offer it as what is happening now. Who to start with and the way to the page are still there.
+  const aged = kept(report(account, { nowMs: NOW + 90 * DAY }));
+  assert.deepEqual(types(aged), ['header', 'section', 'actions']);
+  assert.equal(aged.blocks[0].text.text, 'Render & <Co>');
+  assert.equal(aged.blocks[1].text.text, '*Start with Ada Lovelace*  ·  Chief Technology Officer\nAda owns the platform team. Ask how the SDK v3 migration is staffed.');
+  assert.doesNotMatch(words(aged) + aged.text, /SDK migration|Eighteen services|github\.com|Hiring for developer productivity|Two roles are open|Why now|Nothing to act on/);
+  assert.deepEqual(buttons(aged).map((button) => [button.action_id, button.url ?? button.value]), [[ACTION.open, url], [ACTION.research, domain]]);
+  assert.equal(aged.text, 'Render & <Co> · Researched\nStart with Ada Lovelace, Chief Technology Officer\n' + url);
+  // Nothing was saved to make it so: read today again, the finding leads as before.
+  assert.equal(fingerprint(report(account, { nowMs: NOW })), fingerprint(message));
 
   // A domain no run was ever started for has no page yet, so the offer links to none.
   const offer = kept(proposal('new.example'));
@@ -243,7 +268,7 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
   // A run that failed says so in the body, with the error, and offers another without a second question.
   await admit('failed.example');
   await research.settleRun('failed.example', 'failed', { error: 'The agent session could not start: no queue.' });
-  const failed = kept(report(await store.readAccount('failed.example'), { nowMs: DEC_9 }));
+  const failed = kept(report(await store.readAccount('failed.example'), { nowMs: NOW }));
   assert.deepEqual(types(failed), ['header', 'section', 'actions']);
   assert.equal(failed.blocks[1].text.text, ':warning: *Research failed*\nThe agent session could not start: no queue.');
   assert.deepEqual(buttons(failed).map((button) => [button.action_id, button.text.text, Boolean(button.confirm)]), [[ACTION.open, 'Open account', false], [ACTION.research, 'Research again', false]]);
@@ -253,7 +278,7 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
   await admit('empty.example');
   await resolve('empty.example');
   await research.settleRun('empty.example', 'completed');
-  const empty = kept(report(await store.readAccount('empty.example'), { nowMs: DEC_9 }));
+  const empty = kept(report(await store.readAccount('empty.example'), { nowMs: NOW }));
   assert.deepEqual([types(empty), empty.blocks[1].text.text], [['header', 'section', 'actions'], '*Nothing to act on yet*\nResearch finished without a finding or a contact.']);
 
   // A source's date is shown at the precision the source gives it.
@@ -353,7 +378,7 @@ test('Research starts the run the account page starts, and the card follows the 
   update = slack.last();
   // Settled, it is the account, the finding, the buying group on one line, and the controls.
   assert.deepEqual(types(update), ['header', 'section', 'section', 'actions']);
-  assert.match(update.blocks[1].text.text, /^\*SDK migration[^\n]*\nEighteen services are still on SDK v2\.  <https:\/\/github\.com\/example\/platform\/issues\/12\|GitHub · 2 Oct 2026>$/);
+  assert.equal(update.blocks[1].text.text, '*SDK migration &lt;!channel&gt; &amp; more*\nEighteen services are still on SDK v2.  ' + CITED);
   assert.equal(update.blocks[2].text.text, '*Buying group · 1 person*\nAda Lovelace, Chief Technology Officer');
   assert.deepEqual(ids(update), [ACTION.open, ACTION.research]);
   assert.equal(buttons(update)[0].url, 'https://cognition-gtm-review.vercel.app/accounts/follow.example');
@@ -467,7 +492,7 @@ test('research that cannot start says why on the card and leaves nothing behind'
   assert.equal((await readThread(broken.key)).note, 'The agent session could not start: queue unavailable');
   // A refusal that says something else, as the daily limit does on a later click, is still shown under it.
   const limit = 'This server starts at most 0 research runs in 24 hours and has started 0.';
-  const refusedAgain = kept(report(await store.readAccount('broken.example'), { nowMs: DEC_9, note: limit }));
+  const refusedAgain = kept(report(await store.readAccount('broken.example'), { nowMs: NOW, note: limit }));
   assert.deepEqual(types(refusedAgain), ['header', 'section', 'section', 'actions']);
   assert.deepEqual(refusedAgain.blocks.slice(1, 3).map((block) => block.text.text), [':warning: *Research failed*\nThe agent session could not start: queue unavailable', ':warning: *Research did not start*\n' + limit]);
   assert.match(refusedAgain.text, /^broken\.example · Research failed\nResearch did not start: This server starts at most 0 research runs/);
