@@ -1,6 +1,6 @@
 import { notFound } from 'next/navigation';
 import { More, Panel } from '../../../components/parts.tsx';
-import { NoPosts, NoSignals, NoTools, OrgPanel, OverviewSheet, PeopleRows, PostRow, SignalRow, ToolLine } from '../../../components/records.tsx';
+import { NoSignals, NoTools, OrgPanel, Outreach, OverviewSheet, PeopleRows, SignalRow, ToolLine } from '../../../components/records.tsx';
 import { ContactProgress, readSearch, type Search } from '../../../components/shell.tsx';
 import { has, one, sheetStack, type SheetState } from '../../../lib/model.ts';
 import { accountFor, model, type AccountParams } from '../../../lib/scope.ts';
@@ -23,20 +23,20 @@ async function readSheet(searchParams: Search): Promise<SheetState> {
   return state;
 }
 
-// Every block is the head of one tab, in the same shape: a title, a count, a way to the full list, then rows.
-// A preview is the first three rows in the order the tab itself uses, whatever the account holds. The count
-// beside the title says how many the tab has, and the inspector still steps through all of them.
+// Every block but one is the head of one tab, in the same shape: a title, a count, a way to the full list,
+// then rows. A preview is the first three rows in the order the tab itself uses, whatever the account holds.
+// The count beside the title says how many the tab has, and the inspector still steps through all of them.
+// The one that is not is Recommended outreach: a single person and a short note, with the signals behind it.
 const PREVIEW = 3;
 // The buying group is listed whole while it is the handful the sample has. A longer one shows its head.
 const GROUP_PREVIEW = 8;
 
 export default async function Overview({ params, searchParams }: { params: AccountParams; searchParams: Search }) {
-  const { account, buyingGroup, confirmedTools, intentKeys, overviewPosts, to, unsupported } = await accountFor(params);
+  const { account, buyingGroup, confirmedTools, intentKeys, to, unsupported } = await accountFor(params);
   const state = await readSheet(searchParams);
   const { top } = sheetStack(state);
   // The row behind the open sheet stays marked. While any sheet is open, other rows replace it instead of stacking history.
   const mark = (layer: 'signal' | 'person' | 'post') => (top === layer ? state[layer] : top ? ' ' : undefined);
-  const feed = overviewPosts();
   const signalList = intentKeys(),
     tools = confirmedTools();
   // Every account's overview has the same blocks in the same order. A section nothing is collected for keeps
@@ -47,7 +47,7 @@ export default async function Overview({ params, searchParams }: { params: Accou
     <>
       <div className="overview-grid">
         <div className="stack">
-          <Panel title="Intent" kind="intent" n={counted('intent', signalList.length)} action={signalList.length ? <More href={to('intent')}>All signals</More> : null}>
+          <Panel title="Signals" kind="intent" n={counted('intent', signalList.length)} action={signalList.length ? <More href={to('signals')}>All signals</More> : null}>
             {signalList.length ? (
               <ul className="rows">
                 {signalList.slice(0, PREVIEW).map((k) => (
@@ -70,16 +70,9 @@ export default async function Overview({ params, searchParams }: { params: Accou
             )}
           </Panel>
         </div>
-        <Panel title="Posts and tweets" kind="posts" n={counted('posts', feed.length)} action={<More href={to('posts')}>All posts</More>}>
-          {feed.length ? (
-            <ul className="rows">
-              {feed.slice(0, PREVIEW).map((k) => (
-                <PostRow k={k} compact sheet selected={mark('post')} key={k} />
-              ))}
-            </ul>
-          ) : (
-            <NoPosts />
-          )}
+        {/* Who to write to and what about, with the signals that rests on. What people posted is on Signals. */}
+        <Panel title="Recommended outreach" kind="mail">
+          <Outreach selected={mark('person')} />
         </Panel>
       </div>
       <Panel

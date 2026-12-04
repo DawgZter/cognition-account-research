@@ -58,6 +58,30 @@ A refresh starts a new run with fresh allowances and the same rule. The agent re
 
 There is no HTTP route for the photo pass. `POST /eve/v1/research/photos` was removed: it was described as a resume, but it started a new pass for any saved account with rows waiting, with the server's whole budget and no run to count it on, and nothing in the web app called it. A pass that paused is taken up by the next run in which the agent calls `enrich_roster_photos`, within that run's allowance. Outside research, the only way to look up photos is the operator's own command, `npm run photos` in `apps/agent`, which runs what its flags say and nothing more.
 
+## Signals, agentic tools and the recommended outreach
+
+The account agent starts two specialists in the same step, so they work at the same time: `buying_group` finds people, and `signals` researches what public sources show about the company’s engineering work and which agentic tools its teams use. Each call to a specialist is an Eve task, which is what makes the two run together. The account agent waits for both, reads the record back, and writes the recommended outreach itself.
+
+The signals specialist chooses how to search. For a small company it searches directly. When two or three lanes are independent (repositories, engineering writing, what people said in public) it hands each to a `scout`, a nested agent, in one step. Scouts started in one step run at once, each as its own task, and return the sources they read. A scout has no tool that writes to the page. The specialist puts what they bring back beside its own results, interprets it, and publishes.
+
+Three rules hold in code (`apps/agent/lib/signals.ts`), whatever a model writes:
+
+| Rule | How it is held |
+| --- | --- |
+| A source is one the server read | Before a finding or a tool is saved, each source is confirmed and kept only if the quoted passage is in it. A page is fetched again. A page that needs a sign-in (LinkedIn) is confirmed against a receipt: what a provider search of the same run returned for that address. A source that cannot be confirmed is left out with the reason, and a finding with none left is not published. |
+| What a company sells is not what its engineers use | Every source says how it stands to the company. A product integration or a marketing page supports no level of adoption and is never saved with a tool. Use, a pilot, an evaluation or a decision against need the company’s own engineering voice. A job post supports “mentioned”. A vendor’s customer page or the press supports “reported”. A repository counts as the company’s only when its GitHub organisation is confirmed. |
+| Reading is bounded | Only https pages on public host names are read, through Eve’s own `web_fetch`, which checks every address a redirect leads to. The open fetch tool is switched off for the specialist and its scouts. GitHub’s API and X’s embed service are fixed hosts. A run allows `RESEARCH_MAX_SOURCE_READS` page reads (60) and `RESEARCH_MAX_GITHUB_READS` GitHub requests (30). |
+
+A finding carries every source it rests on: the address, the date the source itself states (never the day it was read), the passage, the author, and who or what the passage supports. The same finding is never listed twice: a second source joins the first. On the page the strongest current finding leads and the rest follow by date. A tool is one record per tool and team.
+
+Search runs through the model’s provider (`web_search`, AI Gateway’s Parallel search by default), so it needs no key. Some sources are optional, and the specialist uses each when its tool is there: `search_linkedin` and `search_job_posts` (Crustdata through Deepline), and `find_x_handles` with `search_x_posts` (xAI, `XAI_API_KEY`). Each of those tools keeps what the provider returned as receipts on the run (`keepReceipts`), which is what lets a LinkedIn post be cited. `GITHUB_TOKEN` is optional and raises GitHub’s request limit.
+
+Cognition’s own guides are mounted for the specialist as skills, from the one copy under `agent/skills` (`lib/signal-guides.ts`): use cases and proof, the ICP fit signals, and the names of competing tools. They are ideas for what to search for. Nothing in them is evidence about an account, and nothing from them is published.
+
+The overview’s Recommended outreach is the account agent’s own reading of both results: one published person and one or two sentences on what to raise with them, with the findings it rests on linked. A reason to write now is recorded only when a dated finding supports it. The person need not be the author of any source. It is a note for the rep. No agent drafts a message.
+
+On the account pages, Intent and Posts are one tab, Signals. Addresses under `/intent` and `/posts` redirect to it.
+
 ## Personas plan the search and prove nothing
 
 The buying-group specialist plans its role searches from Cognition's ICP and persona guide. There is one copy of the guide, `apps/agent/agent/skills/cognition-icp-personas/SKILL.md`. The account agent loads it as a skill, and the specialist, which cannot load its parent's skills, mounts the same file as a skill of its own (`agent/subagents/buying_group/skills/cognition-icp-personas.ts` imports its text at build time). Edit the guide once and both agents read the change.
@@ -69,6 +93,29 @@ A persona is a hypothesis about the account. It is never evidence of authority, 
 Personas stay internal. The specialist says which persona led it to someone in its reply to the account agent, and nowhere a rep reads. A person's Context line on the People list is two short plain sentences, about 15 to 25 words: what the person does, from their title and any source about them, then why a rep would reach out, worded as one question to ask because it is not yet verified. The first-contact rationale adds the one unknown that matters most. This is guidance in the specialist's instructions, its method skill and the tool descriptions. Nothing validates the text, because a source fact can legitimately contain the word (a company called Persona, for one).
 
 The scripted pass, which has no model, writes the same shape from what its lookups returned: the title, the company, and the search question the person matched (`scriptedContext` in `lib/roles.ts`). It states no responsibility the title does not.
+
+## Searching people by what they do
+
+The buying-group specialist has two ways to find people. `find_people` is the role search: Deepline's company-to-contact play, which matches titles at the account's domain. `find_people_semantic` is a search of professional profiles for one sentence about the work, for a responsibility that titles hide or that the company words its own way. The specialist decides when a question warrants it and may ask the same question both ways. It is a second search and never a replacement.
+
+The semantic search is Exa's people search, run as Deepline's atomic `exa_search` tool on the organisation's connected Exa key (`lib/semantic-people.ts`): `category: "people"`, `type: "neural"`, the sentence with the company's name and domain in it, and highlights. It is a tool and not a play, so no play file is added and no saved play has to be deployed, and it is run without `--max-credits`, which the CLI accepts for plays only. One call returns at most ten profiles, and a run sends at most `RESEARCH_MAX_SEMANTIC_SEARCHES` calls (four unless set).
+
+Crustdata's semantic person search was the first choice and is not used. Deepline rejects the `search` and `mode` fields of `crustdata_v3_person_search` before the request reaches Crustdata (`VALIDATION_ERROR`, "Unexpected field"), and no Crustdata key is held outside Deepline. If Deepline starts accepting those fields, the search could be held to the account's domain by an exact filter, which Exa cannot do.
+
+Because Exa cannot be held to a domain, a profile's employer is a name on the profile. That is never taken as employment:
+
+| A returned profile is | When | What the specialist can do |
+| --- | --- | --- |
+| `people` | It is a person already on the account whose record carries evidence of current employment, matched on the LinkedIn profile. | Publish by key. What the profile says of the position is kept as one line of evidence. |
+| `roster` | It is an org chart row that confirms the person works there: any ZoomInfo row, or a people-list row the index marks as current staff. | Publish by the row id, through the same check any row is published under. |
+| `leads` | Nothing scoped to the domain has returned the person, or the row is an investor, an adviser, a contractor or an unconfirmed match. | Nothing yet. A lead is saved on the search and never among the people, so it cannot be published. |
+| `leftOut` | The profile shows no current position at the company. | Nothing. |
+
+A match on the name alone is accepted only when the profile states a current position at the company, exactly one person or row carries the name, and no second profile disagrees. It joins a profile to a row or a person and writes nothing to either.
+
+To confirm a lead, the specialist asks `find_people` for the title shown or reads the org chart, then calls `find_people_semantic` again with the same query. That second call searches nothing: the profiles saved the first time are read against the account as it now stands.
+
+A fit to the search is retrieval evidence and nothing more. The search sets no buying role and adds nothing to `foundBy`, and a person found this way is published with the role their title supports, like anyone else. A search that fails is reported with what Deepline said and may be tried once more. After two failures, or when the search is not available to the server at all (no Exa connection, for one), the run stops asking. A semantic question is never answered by a search on titles or keywords.
 
 ## The research model
 

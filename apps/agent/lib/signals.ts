@@ -1,0 +1,788 @@
+// The signals research: what public sources say about the account's engineering work and the agentic
+// tools its teams use. The signals specialist and its scouts call these through their tools, and the
+// account agent records the recommended outreach here.
+//
+// Three rules hold in code, whatever a model writes:
+//
+//   A source is one this server read.  Nothing is saved on a model's word. Before a finding or a tool
+//     is published, each of its sources is fetched and the quoted passage has to be on the page. A source
+//     that cannot be read, or does not hold the passage, is left out and the caller is told why.
+//
+//   What a company sells is not what its engineers use.  A page about the company's product working
+//     with a tool, and the company's own marketing, can never support that the company has adopted the
+//     tool. A repository counts as the company's only once its organisation is confirmed as the company's.
+//
+//   Reading is bounded.  Only https pages on public host names are read, through Eve's own fetch, which
+//     checks every address it is sent to. GitHub and X are asked at their own fixed hosts. A run has an
+//     allowance of reads, and nothing is read outside an open run.
+import { setTimeout as sleep } from 'node:timers/promises';
+import { normalizeDomain, sameSite } from './domain.ts';
+import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation } from './store.ts';
+
+// ---------------------------------------------------------------- Words
+const slug = (value: string) => value.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const clean = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
+const failure = (error: unknown) => String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 240);
+const rethrowAbort = (error: unknown) => {
+  if ((error as Error)?.name === 'AbortError') throw error;
+};
+const number = (name: string, fallback: number, env: NodeJS.ProcessEnv = process.env) => {
+  const value = Number(env[name]);
+  return env[name] !== undefined && env[name] !== '' && Number.isInteger(value) && value >= 0 ? value : fallback;
+};
+// What one run may read. A page read once in a run is kept for the rest of it on the server that read
+// it, so quoting a page that was just read costs nothing more.
+export const sourceAllowance = (env: NodeJS.ProcessEnv = process.env) => number('RESEARCH_MAX_SOURCE_READS', 60, env);
+export const githubAllowance = (env: NodeJS.ProcessEnv = process.env) => number('RESEARCH_MAX_GITHUB_READS', 30, env);
+
+// The kinds of agentic tool the account page groups by. The same names head its Agentic tools tab.
+export const TOOL_CATEGORIES = ['Cloud agent', 'Coding agent', 'Code review', 'Workflow automation'] as const;
+export const RELATIONS = ['employee_statement', 'company_engineering', 'own_repository', 'job_posting', 'vendor_claim', 'press', 'product_integration', 'marketing'] as const satisfies readonly SourceRelation[];
+// A source in the company's own voice about its own engineering. Only these show that a team uses a tool.
+const FIRST_PARTY: SourceRelation[] = ['employee_statement', 'company_engineering', 'own_repository'];
+// What the company sells. Never evidence of how it works.
+const SELLING: SourceRelation[] = ['product_integration', 'marketing'];
+// The relations each level of adoption can rest on.
+const ADOPTION_BASIS: Record<AgenticTool['adoption'], SourceRelation[]> = {
+  in_use: FIRST_PARTY,
+  pilot: FIRST_PARTY,
+  evaluating: FIRST_PARTY,
+  declined: FIRST_PARTY,
+  mentioned: [...FIRST_PARTY, 'job_posting'],
+  reported: ['vendor_claim', 'press'],
+};
+export const NOT_ADOPTION =
+  'A page about the company’s product working with a tool, or the company’s own marketing, shows what the company sells. It is not evidence that its engineers use the tool, and it is not recorded as that.';
+
+// ---------------------------------------------------------------- Addresses
+const PRIVATE_SUFFIX = ['localhost', 'local', 'localdomain', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'arpa', 'onion'];
+const TRACKING = /^(utm_|ref$|ref_|fbclid$|gclid$|mc_|igshid$|trk$|trackingid$|s$|t$|source$|share)/i;
+export type PublicUrl = { ok: true; url: URL } | { ok: false; error: string };
+// Whether an address is one this server will read: https, a public host name, and nothing else in it.
+// A numeric address, a single-label host and the names networks use for their own machines are refused
+// here. Eve's fetch then checks where the name actually leads, on every redirect.
+export function publicUrl(input: unknown): PublicUrl {
+  const text = typeof input === 'string' ? input.trim() : '';
+  if (!text || text.length > 2000) return { ok: false, error: 'Give the full https address of a public page.' };
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return { ok: false, error: `“${text.slice(0, 120)}” is not an address.` };
+  }
+  if (url.protocol !== 'https:') return { ok: false, error: 'Only https pages are read.' };
+  if (url.username || url.password) return { ok: false, error: 'An address that carries a sign-in is not read.' };
+  if (url.port) return { ok: false, error: 'An address on a port of its own is not read.' };
+  const host = normalizeDomain(url.hostname);
+  if (!host.ok || url.hostname.includes(':') || PRIVATE_SUFFIX.includes(url.hostname.toLowerCase().split('.').at(-1)!)) return { ok: false, error: `“${url.hostname}” is not a public host name.` };
+  return { ok: true, url };
+}
+const hostOf = (url: URL) => url.hostname.toLowerCase().replace(/^(www|mobile|m)\./, '').replace(/^twitter\.com$/, 'x.com');
+// The address sources are compared by: the host and path, without what only tracks a visit.
+export function canonicalUrl(url: URL) {
+  const kept = [...url.searchParams.entries()].filter(([name]) => !TRACKING.test(name)).sort(([a], [b]) => a.localeCompare(b));
+  const query = new URLSearchParams(kept).toString();
+  return hostOf(url) + url.pathname.replace(/\/+$/, '') + (query ? '?' + query : '');
+}
+// Where a source was published, as a reader would name it.
+export function publisherOf(url: URL) {
+  const host = hostOf(url);
+  if (host === 'x.com') return 'X';
+  if (host === 'github.com' || host === 'raw.githubusercontent.com' || host.endsWith('.github.io')) return 'GitHub';
+  if (host.endsWith('linkedin.com')) return 'LinkedIn';
+  if (host === 'youtube.com' || host === 'youtu.be') return 'YouTube';
+  return host;
+}
+const X_STATUS = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d{5,25})(?:\/|$)/;
+const GITHUB_BLOB = /^\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})\/blob\/([^/]+)\/(.+)$/;
+const githubOrgOf = (url: URL) => (hostOf(url) === 'github.com' || hostOf(url) === 'raw.githubusercontent.com' ? url.pathname.split('/')[1]?.toLowerCase() : undefined);
+
+// ---------------------------------------------------------------- Reading
+// How a page is fetched. The tools hand in Eve's own fetch, which refuses private addresses on every
+// redirect. Tests hand in a stand-in. GitHub's API and X's embed service are fixed hosts asked directly.
+export type PageReader = (url: string) => Promise<{ content: string; url?: string; truncated?: boolean }>;
+// Words a provider module read for an address in this run and still holds in memory on this server. It is
+// the same thing a receipt is, before it is saved: the item's own words, with the provider's author and
+// date. A receipt saved on the record is looked for first, since it is there on every server.
+export type HeldPage = { text: string; date?: string; author?: string; provider: string };
+export type SignalDeps = { read: PageReader; http?: typeof fetch; signal?: AbortSignal; held?: (domain: string, runId: string, url: URL) => HeldPage | undefined };
+type Page = { text: string; truncated: boolean; date?: string; author?: string; title?: string };
+
+// What a page says, without the markup around it, for comparing words with words.
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', mdash: '-', ndash: '-', rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"', hellip: '...' };
+const plainText = (text: string) =>
+  text
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&([a-z]+);/gi, (whole, name) => ENTITIES[name.toLowerCase()] ?? whole);
+// Letters and digits only, in order. Two texts that differ in quotes, dashes, emphasis or spacing still match.
+export const wordsOf = (text: string) => plainText(text).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const holdsPassage = (page: string, passage: string) => {
+  const wanted = wordsOf(passage);
+  return wanted.split(' ').length >= 4 && (' ' + wordsOf(page) + ' ').includes(' ' + wanted + ' ');
+};
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+// A date as a source states it: a year, a year and month, or a day. Not one that has not happened yet.
+export function sourceDate(input: unknown, nowMs = Date.now()): string | undefined {
+  const text = clean(input);
+  const match = text.match(/^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?/);
+  if (!match) return undefined;
+  const [year, month, day] = [Number(match[1]), match[2] ? Number(match[2]) : 1, match[3] ? Number(match[3]) : 1];
+  const time = Date.UTC(year, month - 1, day);
+  if (year < 1995 || month < 1 || month > 12 || day < 1 || day > 31 || new Date(time).getUTCMonth() !== month - 1 || time > nowMs + 864e5) return undefined;
+  return match[1] + (match[2] ? '-' + match[2] + (match[3] ? '-' + match[3] : '') : '');
+}
+// A post on X is read from X's own embed service, which returns the post's words, author and date
+// without a sign-in. The page itself is an empty shell to anything that is not a browser.
+async function readX(user: string, id: string, deps: SignalDeps): Promise<Page> {
+  const target = `https://twitter.com/${user}/status/${id}`;
+  const response = await (deps.http ?? fetch)('https://publish.twitter.com/oembed?' + new URLSearchParams({ url: target, omit_script: '1', dnt: '1' }), { signal: deps.signal });
+  if (!response.ok) throw new Error(`X returned ${response.status} for this post. It may be deleted or from a private account.`);
+  const body = (await response.json()) as { html?: string; author_name?: string };
+  const html = clean(body.html);
+  // The embed ends with the post's date as its link text, such as "June 5, 2026".
+  const stated = html.match(/>\s*([A-Z][a-z]+) (\d{1,2}), (\d{4})\s*<\/a>\s*<\/blockquote>/);
+  const month = stated ? MONTHS.indexOf(stated[1].toLowerCase()) + 1 : 0;
+  return {
+    text: plainText(html.replace(/<\/p>[\s\S]*$/, '')),
+    truncated: false,
+    author: clean(body.author_name) || undefined,
+    date: month ? `${stated![3]}-${String(month).padStart(2, '0')}-${stated![2].padStart(2, '0')}` : undefined,
+  };
+}
+// Pages read in a run, kept on the server that read them for as long as a pass lasts.
+const pages = new Map<string, { at: number; page: Page }>();
+const KEPT_MS = 20 * 60_000;
+const remember = (key: string, page: Page) => {
+  for (const [name, entry] of pages) if (Date.now() - entry.at > KEPT_MS || pages.size > 200) pages.delete(name);
+  pages.set(key, { at: Date.now(), page });
+};
+// Takes one read from the run's allowance, or says none is left.
+async function reserve(domain: string, kind: 'sourceReads' | 'githubReads', count = 1) {
+  const max = kind === 'sourceReads' ? sourceAllowance() : githubAllowance();
+  let granted = false;
+  await updateAccount(domain, (a) => {
+    granted = false;
+    const used = a.run.lookups[kind] ?? 0;
+    if (!open(a) || used + count > max) return false;
+    a.run.lookups[kind] = used + count;
+    granted = true;
+  });
+  return granted;
+}
+const open = (account: Account) => account.run.status === 'running' || account.run.status === 'queued';
+async function openRun(domain: string) {
+  const account = await readAccount(domain);
+  if (!account || !open(account)) throw new Error(`No research run is open for ${domain}. A run starts from the account page’s Research or Refresh button, and this one has already finished.`);
+  return account;
+}
+// One page, read once in a run. A page already read by this server in the run is not fetched again and
+// takes nothing from the allowance.
+async function readPage(account: Account, url: URL, deps: SignalDeps): Promise<Page> {
+  const key = account.domain + ' ' + account.run.id + ' ' + canonicalUrl(url);
+  const kept = pages.get(key);
+  if (kept && Date.now() - kept.at < KEPT_MS) return kept.page;
+  if (!(await reserve(account.domain, 'sourceReads'))) throw new Error(`This run allows ${sourceAllowance()} page reads and has used them.`);
+  const host = hostOf(url);
+  const post = host === 'x.com' ? url.pathname.match(X_STATUS) : null;
+  const blob = host === 'github.com' ? url.pathname.match(GITHUB_BLOB) : null;
+  let page: Page;
+  if (post) page = await readX(post[1], post[2], deps);
+  else {
+    // A file on GitHub is read as the file itself. The page around it is an application, not the text.
+    // Any other page is asked for by its address without the part that only names a place on the page.
+    const target = blob ? `https://raw.githubusercontent.com/${blob[1]}/${blob[2]}/${blob[3]}/${blob[4]}` : url.origin + url.pathname + url.search;
+    const read = await deps.read(target);
+    page = { text: read.content ?? '', truncated: Boolean(read.truncated), title: clean(read.content?.match(/^#\s+(.+)$/m)?.[1]) || undefined };
+  }
+  if (!clean(page.text)) throw new Error('The page returned no text.');
+  remember(key, page);
+  return page;
+}
+
+// ---------------------------------------------------------------- The record
+// The signals of an account, begun for the open run on its first write. What earlier runs found stays.
+function ensure(account: Account): Signals {
+  const run = account.run;
+  if (!account.signals) account.signals = { status: 'pending', runId: run.id, startedAt: now(), findings: [], tools: [], orgs: [] };
+  // A new run starts with no receipts: a source is confirmed against what this run's searches returned.
+  else if (account.signals.runId !== run.id) Object.assign(account.signals, { status: 'pending', runId: run.id, startedAt: now(), finishedAt: undefined, detail: undefined, stopReason: undefined, receipts: undefined });
+  return account.signals;
+}
+
+// ---------------------------------------------------------------- Receipts
+// Some public items cannot be read as a page by anyone who is not signed in: a LinkedIn post, comment or
+// job, and at times a post on X. A provider that is signed in can return them: the permalink, the item's
+// own words, its author and its date. A receipt keeps that result on the run, so a source that cites the
+// item can be confirmed against it the way another source is confirmed against its page.
+//
+// A provider tool calls saveReceipts with what the provider returned, before it hands the results to the
+// model. Three things make a receipt worth trusting, and they are the caller's to keep:
+//   - `text` is the item's words from the provider's response, never a model's summary or relay of them
+//   - `url` is the item's own permalink as the provider gave it, not one built from a name or a guess
+//   - `author` and `date` are the provider's fields, left out when it gave none
+// The model then cites the item by that address and quotes from that text, and publish_finding or
+// publish_tool confirms the passage against the receipt. Nothing a model writes can create a receipt.
+const SIGN_IN_HOSTS = ['linkedin.com'];
+const needsSignIn = (url: URL) => SIGN_IN_HOSTS.some((host) => hostOf(url) === host || hostOf(url).endsWith('.' + host));
+const RECEIPTS_KEPT = 150;
+export type ReceiptInput = { url: string; provider: string; kind?: string; text: string; author?: { name?: string; role?: string }; date?: string };
+export async function saveReceipts(domain: string, items: ReceiptInput[]) {
+  const account = await openRun(domain);
+  const skipped: Dropped[] = [];
+  const fresh = new Map<string, SourceReceipt>();
+  for (const item of Array.isArray(items) ? items : []) {
+    const skip = (reason: string) => void skipped.push({ url: clean(item?.url).slice(0, 200), reason });
+    const checked = publicUrl(item?.url);
+    if (!checked.ok) {
+      skip(checked.error);
+      continue;
+    }
+    const text = typeof item.text === 'string' ? item.text.trim().slice(0, 4000) : '';
+    if (wordsOf(text).split(' ').length < 4) {
+      skip('The provider returned no words for this item, so there is nothing to quote from it.');
+      continue;
+    }
+    const name = clean(item.author?.name).slice(0, 120);
+    fresh.set(canonicalUrl(checked.url), {
+      url: checked.url.href,
+      canonical: canonicalUrl(checked.url),
+      provider: clean(item.provider).slice(0, 60) || 'Provider',
+      kind: clean(item.kind).slice(0, 24) || undefined,
+      text,
+      author: name ? { name, role: clean(item.author?.role).slice(0, 120) || undefined } : undefined,
+      date: sourceDate(item.date),
+      at: now(),
+      runId: account.run.id,
+    });
+  }
+  const out: { held: number } = { held: 0 };
+  if (fresh.size)
+    await updateAccount(domain, (a) => {
+      if (!open(a) || a.run.id !== account.run.id) return false;
+      const signals = ensure(a);
+      const merged = new Map((signals.receipts ?? []).filter((receipt) => receipt.runId === a.run.id).map((receipt) => [receipt.canonical, receipt]));
+      for (const [canonical, receipt] of fresh) merged.set(canonical, receipt);
+      // The latest are kept when a run gathers more than a record should carry.
+      signals.receipts = [...merged.values()].slice(-RECEIPTS_KEPT);
+      out.held = signals.receipts.length;
+    });
+  return { saved: fresh.size, held: out.held, ...(skipped.length ? { skipped } : {}) };
+}
+// Saves receipts for what a provider search returned, and hands the result back as it came. A provider
+// tool wraps its search in this, so its sources can be cited from any server that works the run:
+//   execute: async ({ domain, ...query }, ctx) => keepReceipts(domain, 'Crustdata, through Deepline', await search(domain, query))
+// It reads the result as it comes. Each entry of `sources` that carries an address and the item's own
+// words becomes a receipt: `url`, `text` (the words to quote from), and `date`, `kind` and `author` when
+// present. A result with no such list, and a save that fails, leave the search's result as it was: the
+// search is what was asked for, and losing a receipt only means a source may have to be found again.
+export async function keepReceipts<T>(domain: string, provider: string, result: T): Promise<T> {
+  const sources = (result as { sources?: unknown } | null)?.sources;
+  if (!Array.isArray(sources) || !sources.length) return result;
+  const items = sources.flatMap((entry): ReceiptInput[] => {
+    const source = (entry ?? {}) as { url?: unknown; text?: unknown; kind?: unknown; date?: unknown; author?: { name?: unknown; role?: unknown } | null };
+    if (typeof source.url !== 'string' || typeof source.text !== 'string') return [];
+    const author = source.author && typeof source.author.name === 'string' ? { name: source.author.name, role: typeof source.author.role === 'string' ? source.author.role : undefined } : undefined;
+    return [{ url: source.url, provider, text: source.text, kind: typeof source.kind === 'string' ? source.kind : undefined, date: typeof source.date === 'string' ? source.date : undefined, author }];
+  });
+  if (items.length)
+    await saveReceipts(domain, items).catch((error) => {
+      rethrowAbort(error);
+    });
+  return result;
+}
+const sameName = (a: string, b: string) => slug(a) !== '' && slug(a) === slug(b);
+// A name is one person of the account when exactly one person a lookup returned carries it.
+function personFor(account: Account, name: string, key?: string): SignalPerson {
+  if (key && account.people[key]) return { name: account.people[key].name, key };
+  const matches = Object.values(account.people).filter((person) => sameName(person.name, name));
+  return matches.length === 1 ? { name: matches[0].name, key: matches[0].key } : { name: clean(name) };
+}
+const peopleFor = (account: Account, list: PersonInput[] = []) => {
+  const seen = new Set<string>();
+  return list
+    .map((entry) => personFor(account, entry.name, entry.key))
+    .filter((person) => person.name && !seen.has(slug(person.name)) && seen.add(slug(person.name)));
+};
+
+// ---------------------------------------------------------------- Reading for the agent
+// Reads one public page for the agent and hands back its text. The page counts against the run's
+// allowance and is listed on Activity. A page on the company's own site that links to a GitHub
+// organisation confirms that organisation as the company's.
+export async function readSource(domain: string, address: string, deps: SignalDeps) {
+  const account = await openRun(domain);
+  const checked = publicUrl(address);
+  if (!checked.ok) return { read: false as const, error: checked.error };
+  const url = checked.url;
+  const done = await startStep(domain, 'Read ' + canonicalUrl(url).slice(0, 90), publisherOf(url));
+  try {
+    const page = await readPage(account, url, deps);
+    const ownSite = sameSite(url.hostname, domain) || hostOf(url).endsWith('.' + domain);
+    const linked = ownSite ? [...new Set([...page.text.matchAll(/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})(?=[/)\s"'<]|$)/g)].map((match) => match[1].toLowerCase()))].filter((name) => !['orgs', 'sponsors', 'features', 'about', 'login', 'apps', 'marketplace', 'topics'].includes(name)) : [];
+    await updateAccount(domain, (a) => {
+      if (!open(a) || a.run.id !== account.run.id) return false;
+      const signals = ensure(a);
+      for (const name of linked) {
+        const known = signals.orgs.find((org) => org.name.toLowerCase() === name);
+        if (known) known.confirmed ??= 'site';
+        else signals.orgs.push({ name, confirmed: 'site', checkedAt: now() });
+      }
+    });
+    await done('done', `${page.text.length.toLocaleString('en-US')} characters` + (page.truncated ? ', the first part of the page' : ''));
+    return {
+      read: true as const,
+      url: url.href,
+      publisher: publisherOf(url),
+      ...(page.title ? { title: page.title } : {}),
+      ...(page.author ? { author: page.author } : {}),
+      ...(page.date ? { date: page.date } : {}),
+      ...(page.truncated ? { note: 'Only the first part of this page could be read. A passage further down cannot be quoted from it.' } : {}),
+      ...(linked.length ? { githubOrganisations: linked, organisationsNote: 'This page on the company’s own site links to these GitHub organisations, which confirms them as the company’s.' } : {}),
+      text: page.text.slice(0, 24_000),
+    };
+  } catch (error) {
+    rethrowAbort(error);
+    await done('failed', failure(error));
+    return { read: false as const, error: failure(error) };
+  }
+}
+
+// ---------------------------------------------------------------- GitHub
+// Files that set a repository up for a coding agent. Finding one shows the repository is prepared for
+// that tool. It does not say which team uses it, how often, or whether it is still used.
+const AGENT_FILES: Record<string, string> = {
+  'AGENTS.md': 'Agent instructions read by Codex, Devin, Cursor and others',
+  'CLAUDE.md': 'Claude Code',
+  '.claude': 'Claude Code',
+  '.cursorrules': 'Cursor',
+  '.cursor': 'Cursor',
+  '.windsurfrules': 'Windsurf',
+  '.windsurf': 'Windsurf',
+  '.devin': 'Devin',
+  '.codex': 'Codex',
+  '.aider.conf.yml': 'Aider',
+  'GEMINI.md': 'Gemini CLI',
+  '.gemini': 'Gemini CLI',
+  '.goosehints': 'Goose',
+  '.junie': 'Junie',
+  '.kiro': 'Kiro',
+  '.github/copilot-instructions.md': 'GitHub Copilot',
+};
+const ORG_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+export const githubStatus = (env: NodeJS.ProcessEnv = process.env) => (env.GITHUB_TOKEN ? 'GITHUB_TOKEN' : 'no token, so GitHub’s limit for unsigned requests applies');
+async function github(path: string, deps: SignalDeps): Promise<any> {
+  const headers: Record<string, string> = { accept: 'application/vnd.github+json', 'user-agent': 'account-research', 'x-github-api-version': '2022-11-28' };
+  if (process.env.GITHUB_TOKEN) headers.authorization = 'Bearer ' + process.env.GITHUB_TOKEN;
+  for (let attempt = 0; ; attempt++) {
+    const response = await (deps.http ?? fetch)('https://api.github.com' + path, { headers, signal: deps.signal });
+    if (response.ok) return response.json();
+    if (response.status === 404) return null;
+    const limited = response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0');
+    if (limited) throw new Error('GitHub’s request limit is used up for now' + (process.env.GITHUB_TOKEN ? '.' : '. This server sends unsigned requests. Setting GITHUB_TOKEN raises the limit.'));
+    if (response.status < 500 || attempt >= 1) throw new Error(`GitHub returned ${response.status}.`);
+    await sleep(600, undefined, { signal: deps.signal });
+  }
+}
+export type GithubQuery = { org: string; repo?: string };
+// Reads a GitHub organisation's public repositories, or one repository's agent set-up files. The
+// organisation is confirmed as the company's when its profile lists the account's domain. A repository
+// of an organisation that is not confirmed cannot be cited as the company's own.
+export async function readGithub(domain: string, query: GithubQuery, deps: SignalDeps) {
+  const account = await openRun(domain);
+  const org = clean(query.org).replace(/^@/, '');
+  const repo = clean(query.repo);
+  if (!ORG_NAME.test(org) || (repo && !REPO_NAME.test(repo))) return { read: false as const, error: 'Give the organisation’s name as it appears in its GitHub address, and a repository’s name if you want one.' };
+  const wanted = repo ? 3 : 2;
+  if (!(await reserve(domain, 'githubReads', wanted))) return { read: false as const, error: `This run allows ${githubAllowance()} GitHub requests and has used them.` };
+  const done = await startStep(domain, repo ? `Read ${org}/${repo} on GitHub` : `List the public repositories of ${org}`, 'GitHub');
+  try {
+    if (!repo) {
+      const profile = await github(`/orgs/${org}`, deps);
+      if (!profile) {
+        await done('skipped', 'No organisation by that name.');
+        return { read: false as const, error: `GitHub has no organisation named “${org}”.` };
+      }
+      const repos: any[] = (await github(`/orgs/${org}/repos?type=public&sort=pushed&per_page=30`, deps)) ?? [];
+      const website = clean(profile.blog) || undefined;
+      const after = await updateAccount(domain, (a) => {
+        if (!open(a) || a.run.id !== account.run.id) return false;
+        const signals = ensure(a);
+        const known = signals.orgs.find((entry) => entry.name.toLowerCase() === org.toLowerCase());
+        const entry: GithubOrg = { name: clean(profile.login) || org, website, confirmed: website && sameSite(website, domain) ? 'profile' : known?.confirmed, checkedAt: now() };
+        signals.orgs = [...signals.orgs.filter((other) => other !== known), entry];
+      });
+      const confirmed = after.signals?.orgs.find((entry) => entry.name.toLowerCase() === org.toLowerCase())?.confirmed;
+      await done('done', `${repos.length} public ${repos.length === 1 ? 'repository' : 'repositories'}` + (confirmed ? '' : ', not confirmed as the company’s'));
+      return {
+        read: true as const,
+        organisation: clean(profile.login) || org,
+        name: clean(profile.name) || undefined,
+        website,
+        confirmed: Boolean(confirmed),
+        note: confirmed
+          ? confirmed === 'profile'
+            ? `The organisation’s profile lists ${domain} as its website, so its repositories are the company’s.`
+            : `A page on ${domain} links to this organisation, so its repositories are the company’s.`
+          : `Nothing ties this organisation to ${domain} yet: its profile lists ${website ?? 'no website'}. Its repositories cannot be cited as the company’s until a page on ${domain} that links to it is read with read_source.`,
+        repositories: repos
+          .filter((entry) => !entry.fork)
+          .slice(0, 25)
+          .map((entry) => ({ name: entry.name, description: clean(entry.description) || undefined, language: entry.language ?? undefined, pushedAt: clean(entry.pushed_at).slice(0, 10) || undefined, stars: entry.stargazers_count, archived: entry.archived || undefined, url: entry.html_url })),
+      };
+    }
+    const root: any[] | null = await github(`/repos/${org}/${repo}/contents/`, deps);
+    if (!Array.isArray(root)) {
+      await done('skipped', 'No public repository by that name.');
+      return { read: false as const, error: `GitHub has no public repository ${org}/${repo}.` };
+    }
+    const names = new Set(root.map((entry) => String(entry.name)));
+    const inGithub: any[] = names.has('.github') ? ((await github(`/repos/${org}/${repo}/contents/.github`, deps)) ?? []) : [];
+    const found = Object.keys(AGENT_FILES).filter((path) => (path.startsWith('.github/') ? Array.isArray(inGithub) && inGithub.some((entry) => '.github/' + entry.name === path) : names.has(path)));
+    // When each was last changed and by whom, for the two that matter most. Each is one more request.
+    const files: { path: string; setsUp: string; url: string; note?: string; lastChanged?: string; lastChangedBy?: string }[] = [];
+    for (const path of found.slice(0, 6)) {
+      const wanted: boolean = files.length < 2 && (await reserve(domain, 'githubReads'));
+      const dated: unknown = wanted ? await github(`/repos/${org}/${repo}/commits?path=${encodeURIComponent(path)}&per_page=1`, deps).catch(() => null) : null;
+      const commit: { author?: { date?: string; name?: string } } | undefined = Array.isArray(dated) ? dated[0]?.commit : undefined;
+      const isFile = root.find((entry) => entry.name === path)?.type !== 'dir';
+      files.push({
+        path,
+        setsUp: AGENT_FILES[path],
+        url: `https://github.com/${org}/${repo}/${isFile ? 'blob' : 'tree'}/HEAD/${path}`,
+        ...(isFile ? {} : { note: 'A folder. Cite a file inside it, read with read_source.' }),
+        ...(commit ? { lastChanged: clean(commit.author?.date).slice(0, 10), lastChangedBy: clean(commit.author?.name) || undefined } : {}),
+      });
+    }
+    await done('done', files.length ? files.map((file) => file.path).join(', ') : 'No agent set-up files at the top of the repository');
+    return {
+      read: true as const,
+      repository: `${org}/${repo}`,
+      agentFiles: files,
+      note: 'A set-up file shows the repository is prepared for that tool. It does not say which team uses it, how much, or whether it still does. Quote the file itself as the source, with the date it was last changed.',
+      topLevel: [...names].slice(0, 60),
+    };
+  } catch (error) {
+    rethrowAbort(error);
+    await done('failed', failure(error));
+    return { read: false as const, error: failure(error) };
+  }
+}
+
+// ---------------------------------------------------------------- Sources
+export type PersonInput = { name: string; key?: string };
+export type SourceInput = { url: string; title?: string; date?: string; passage: string; author?: { name: string; role?: string }; relation: SourceRelation; supports: string };
+type Dropped = { url: string; reason: string };
+// Reads every source a caller wants to cite and keeps the ones that hold up: the page was read and the
+// quoted passage is on it, and a repository cited as the company's belongs to a confirmed organisation.
+// A page that needs a sign-in is not fetched. It holds up when a receipt of this run holds the passage.
+// For any other page the page itself is what counts, and a receipt stands in only when the page cannot
+// be read or does not show the passage to a signed-out reader.
+async function confirmSources(account: Account, inputs: SourceInput[], deps: SignalDeps): Promise<{ kept: SignalSource[]; dropped: Dropped[] }> {
+  const confirmed: { at: number; source: SignalSource }[] = [];
+  const dropped: Dropped[] = [];
+  const held = (await readAccount(account.domain))?.signals;
+  const confirmedOrgs = new Set((held?.orgs ?? []).filter((org) => org.confirmed).map((org) => org.name.toLowerCase()));
+  const receipts = new Map((held?.receipts ?? []).filter((receipt) => receipt.runId === account.run.id).map((receipt) => [receipt.canonical, receipt]));
+  await Promise.all(
+    inputs.map(async (input, at) => {
+      const drop = (reason: string) => void dropped.push({ url: clean(input.url).slice(0, 200), reason });
+      const checked = publicUrl(input.url);
+      if (!checked.ok) return drop(checked.error);
+      const url = checked.url;
+      const passage = clean(input.passage);
+      if (input.relation === 'own_repository') {
+        const org = githubOrgOf(url);
+        if (!org) return drop('A source cited as the company’s own repository has to be a file on GitHub.');
+        if (!confirmedOrgs.has(org)) return drop(`The GitHub organisation “${org}” is not confirmed as this company’s. Look it up with read_github. It is confirmed when its profile lists ${account.domain}, or when a page on ${account.domain} that links to it has been read.`);
+      }
+      const saved = receipts.get(canonicalUrl(url));
+      const live = saved ? undefined : deps.held?.(account.domain, account.run.id, url);
+      const receipt: Pick<SourceReceipt, 'text' | 'date' | 'author' | 'provider'> | undefined =
+        saved ?? (live && clean(live.text) ? { text: live.text, date: sourceDate(live.date), author: clean(live.author) ? { name: clean(live.author) } : undefined, provider: live.provider } : undefined);
+      const quoted = receipt && holdsPassage(receipt.text, passage) ? receipt : undefined;
+      let page: Page | undefined;
+      if (needsSignIn(url)) {
+        if (!quoted)
+          return drop(
+            receipt
+              ? 'The passage is not in what the provider returned for this item. Quote its own words exactly.'
+              : `${publisherOf(url)} shows this page only to someone signed in, so it cannot be read here. It can be cited when a provider search in this run returned it: use the address and the words that search gave.`,
+          );
+      } else {
+        let problem = '';
+        try {
+          const read = await readPage(account, url, deps);
+          if (holdsPassage(read.text, passage)) page = read;
+          else problem = read.truncated ? 'The passage is not in the part of the page that could be read. Quote words from nearer its start.' : 'The passage is not on the page as quoted. Quote the page’s own words exactly.';
+        } catch (error) {
+          rethrowAbort(error);
+          problem = 'The page could not be read: ' + failure(error);
+        }
+        if (!page && !quoted) return drop(problem);
+      }
+      // What confirmed the passage also states the date and the author, ahead of what the caller gave.
+      const provided = page ? undefined : quoted;
+      const stated = sourceDate(provided?.date ?? page?.date ?? input.date);
+      if (input.date && !provided?.date && !page?.date && !stated) return drop(`“${clean(input.date).slice(0, 40)}” is not a date this source could carry. Give YYYY-MM-DD, YYYY-MM or YYYY as the page states it, or leave the date out.`);
+      const author = clean(provided?.author?.name ?? page?.author ?? input.author?.name);
+      confirmed.push({
+        at,
+        source: {
+          url: url.href,
+          canonical: canonicalUrl(url),
+          title: clean(input.title).slice(0, 160) || page?.title?.slice(0, 160),
+          publisher: publisherOf(url),
+          date: stated,
+          passage: passage.slice(0, 600),
+          author: author ? { ...personFor(account, author), role: clean(provided?.author?.role ?? input.author?.role).slice(0, 120) || undefined } : undefined,
+          relation: input.relation,
+          supports: clean(input.supports).slice(0, 300),
+          readAt: now(),
+          checked: provided ? 'provider' : 'page',
+          provider: provided?.provider,
+        },
+      });
+    }),
+  );
+  // In the order they were given, whichever page answered first.
+  return { kept: confirmed.sort((a, b) => a.at - b.at).map((entry) => entry.source), dropped };
+}
+// One source per page. A page cited again replaces what was kept for it.
+const mergeSources = (before: SignalSource[], fresh: SignalSource[]) => {
+  const merged = new Map(before.map((source) => [source.canonical, source]));
+  for (const source of fresh) merged.set(source.canonical, source);
+  return [...merged.values()].slice(0, 8);
+};
+const refusal = (what: string, dropped: Dropped[]) => new Error(`${what} ${dropped.map((entry) => `${entry.url}: ${entry.reason}`).join(' ')}`.trim());
+// The latest date a record's sources carry.
+export const latestDate = (sources: SignalSource[]) => sources.map((source) => source.date).filter(Boolean).sort().at(-1);
+
+// ---------------------------------------------------------------- Findings
+export type FindingInput = {
+  id?: string;
+  title: string;
+  summary: string;
+  unknown?: string;
+  kind: string;
+  strength: Finding['strength'];
+  date?: string;
+  people?: PersonInput[];
+  team?: string;
+  sources: SourceInput[];
+};
+// Publishes one finding with the sources that hold up. A finding the account already holds is updated,
+// not added twice: the same id, the same title, or one whose sources are all already cited by a finding
+// of the same kind. Sources read again keep the finding's first date and add this run's confirmation.
+export async function publishFinding(domain: string, input: FindingInput, deps: SignalDeps) {
+  const account = await openRun(domain);
+  const done = await startStep(domain, `Check the sources for “${clean(input.title).slice(0, 70)}”`, 'Public sources');
+  let checked: Awaited<ReturnType<typeof confirmSources>>;
+  try {
+    checked = await confirmSources(account, input.sources, deps);
+  } catch (error) {
+    await done('failed', failure(error));
+    throw error;
+  }
+  const { kept, dropped } = checked;
+  await done(kept.length ? 'done' : 'failed', `${kept.length} of ${input.sources.length} ${input.sources.length === 1 ? 'source' : 'sources'} confirmed`);
+  if (!kept.length) throw refusal('Nothing was published: no source could be confirmed.', dropped);
+  // What a company sells is not a finding about its own engineering work.
+  if (kept.every((source) => SELLING.includes(source.relation))) throw new Error('Nothing was published. ' + NOT_ADOPTION + ' Cite a source in the company’s own engineering voice, or leave this out.');
+  const date = sourceDate(input.date, Date.now() + 366 * 864e5);
+  // Set afresh each time the change is applied, as any change that reports to its caller must be.
+  const out: { saved?: Finding; merged?: boolean } = {};
+  await updateAccount(domain, (a) => {
+    if (!open(a) || a.run.id !== account.run.id) throw new Error('The run this finding was researched in has ended.');
+    const signals = ensure(a);
+    const id = slug(input.id || input.title).slice(0, 64);
+    const cited = new Set(kept.map((source) => source.canonical));
+    const known =
+      signals.findings.find((finding) => finding.id === id) ??
+      signals.findings.find((finding) => slug(finding.title) === slug(input.title)) ??
+      signals.findings.find((finding) => finding.kind === clean(input.kind) && [...cited].every((canonical) => finding.sources.some((source) => source.canonical === canonical)));
+    out.merged = Boolean(known);
+    const at = now();
+    const saved: Finding = {
+      id: known?.id ?? id,
+      title: clean(input.title).slice(0, 140),
+      summary: clean(input.summary).slice(0, 420),
+      unknown: clean(input.unknown).slice(0, 240) || undefined,
+      kind: clean(input.kind).slice(0, 32),
+      strength: input.strength,
+      date,
+      people: peopleFor(a, input.people),
+      team: clean(input.team).slice(0, 80) || undefined,
+      sources: mergeSources(known?.sources ?? [], kept),
+      recordedAt: known?.recordedAt ?? at,
+      confirmedAt: at,
+      runId: a.run.id,
+    };
+    signals.findings = [...signals.findings.filter((finding) => finding !== known), saved];
+    out.saved = saved;
+  });
+  return {
+    published: true,
+    id: out.saved!.id,
+    ...(out.merged ? { updated: 'The account already held this finding. It was updated, not added again.' } : {}),
+    sources: out.saved!.sources.length,
+    ...(dropped.length ? { leftOut: dropped } : {}),
+  };
+}
+
+// ---------------------------------------------------------------- Agentic tools
+export type ToolInput = {
+  name: string;
+  vendor?: string;
+  category: (typeof TOOL_CATEGORIES)[number];
+  team: string;
+  adoption: AgenticTool['adoption'];
+  use: string;
+  people?: PersonInput[];
+  questions?: string[];
+  sources: SourceInput[];
+};
+// Publishes one tool at one team. The level of adoption has to rest on a source that can show it: use,
+// a pilot, an evaluation or a decision against need the company's own engineering voice, and a vendor's
+// customer page or the press supports no more than "reported". A source about what the company sells
+// supports nothing here and is never saved with the tool.
+export async function publishTool(domain: string, input: ToolInput, deps: SignalDeps) {
+  const account = await openRun(domain);
+  const name = clean(input.name).slice(0, 60);
+  const team = clean(input.team).slice(0, 80) || 'Not stated';
+  const selling = input.sources.filter((source) => SELLING.includes(source.relation));
+  const usable = input.sources.filter((source) => !SELLING.includes(source.relation));
+  if (!usable.length) throw new Error(`“${name}” was not recorded. ${NOT_ADOPTION}`);
+  const done = await startStep(domain, `Check the sources for ${name} at ${team}`, 'Public sources');
+  let checked: Awaited<ReturnType<typeof confirmSources>>;
+  try {
+    checked = await confirmSources(account, usable, deps);
+  } catch (error) {
+    await done('failed', failure(error));
+    throw error;
+  }
+  const { kept } = checked;
+  const dropped = [...checked.dropped, ...selling.map((source) => ({ url: clean(source.url).slice(0, 200), reason: NOT_ADOPTION }))];
+  await done(kept.length ? 'done' : 'failed', `${kept.length} of ${input.sources.length} ${input.sources.length === 1 ? 'source' : 'sources'} confirmed`);
+  if (!kept.length) throw refusal(`“${name}” was not recorded: no source could be confirmed.`, dropped);
+  const basis = ADOPTION_BASIS[input.adoption];
+  if (!kept.some((source) => basis.includes(source.relation))) {
+    const most = kept.some((source) => source.relation === 'job_posting') ? 'mentioned' : 'reported';
+    throw new Error(
+      `“${name}” was not recorded as ${input.adoption.replace('_', ' ')}. That needs ${input.adoption === 'reported' ? 'a vendor’s or the press’s statement' : input.adoption === 'mentioned' ? 'an employee, the company’s engineering pages, its own repository or its job post' : 'a source in the company’s own engineering voice: an employee, its engineering pages or its own repository'}. The confirmed sources here support “${most}” at most.`,
+    );
+  }
+  const out: { saved?: AgenticTool } = {};
+  await updateAccount(domain, (a) => {
+    if (!open(a) || a.run.id !== account.run.id) throw new Error('The run this tool was researched in has ended.');
+    const signals = ensure(a);
+    const id = `${slug(name)}--${slug(team)}`.slice(0, 96);
+    const known = signals.tools.find((tool) => tool.id === id);
+    const at = now();
+    const saved: AgenticTool = {
+      id,
+      name,
+      vendor: clean(input.vendor).slice(0, 60) || undefined,
+      category: input.category,
+      team,
+      adoption: input.adoption,
+      use: clean(input.use).slice(0, 240),
+      people: peopleFor(a, input.people),
+      questions: (input.questions ?? []).map((question) => clean(question).slice(0, 160)).filter(Boolean).slice(0, 4),
+      sources: mergeSources(known?.sources ?? [], kept),
+      recordedAt: known?.recordedAt ?? at,
+      confirmedAt: at,
+      runId: a.run.id,
+    };
+    signals.tools = [...signals.tools.filter((tool) => tool !== known), saved];
+    out.saved = saved;
+  });
+  const saved = out.saved!;
+  return { published: true, id: saved.id, team: saved.team, adoption: saved.adoption, sources: saved.sources.length, ...(dropped.length ? { leftOut: dropped } : {}) };
+}
+
+// ---------------------------------------------------------------- Outcome and readback
+const STRENGTH = { strong: 0, moderate: 1, weak: 2 } as const;
+const findingDate = (finding: Finding) => finding.date ?? latestDate(finding.sources) ?? '';
+// The strongest current finding first, then the rest by date, the latest first. The research may name
+// the strongest itself. Otherwise it is the best supported, and among equals the most recent.
+export function orderedFindings(signals?: Signals): Finding[] {
+  const findings = signals?.findings ?? [];
+  if (!findings.length) return [];
+  const top = findings.find((finding) => finding.id === signals!.top) ?? [...findings].sort((a, b) => STRENGTH[a.strength] - STRENGTH[b.strength] || findingDate(b).localeCompare(findingDate(a)))[0];
+  return [top, ...findings.filter((finding) => finding !== top).sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title))];
+}
+export type SignalsOutcome = { top?: string; stopReason: string };
+// Records how the signals research ended. It looks nothing up.
+export async function finishSignals(domain: string, outcome: SignalsOutcome) {
+  const account = await updateAccount(domain, (a) => {
+    if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
+    const signals = ensure(a);
+    if (outcome.top && !signals.findings.some((finding) => finding.id === outcome.top)) throw new Error(`“${outcome.top}” is not a published finding. Give the id publish_finding returned, or leave it out.`);
+    Object.assign(signals, { status: 'available', finishedAt: now(), top: outcome.top ?? signals.top, stopReason: clean(outcome.stopReason).slice(0, 400), detail: undefined });
+  });
+  return { recorded: true, ...signalsReadback(account) };
+}
+// Where the signals stand, read from the record. It asks nothing and spends nothing.
+export function signalsReadback(account: Account) {
+  const signals = account.signals;
+  const used = account.run.lookups;
+  const allowance = { pageReads: { allowed: sourceAllowance(), used: used.sourceReads ?? 0 }, githubRequests: { allowed: githubAllowance(), used: used.githubReads ?? 0 } };
+  if (!signals) return { status: 'not_run' as const, findings: [], tools: [], githubOrganisations: [], allowance, note: 'No signals research has been recorded for this account.' };
+  const inRun = (at: string) => at >= account.run.startedAt;
+  return {
+    status: signals.runId === account.run.id ? signals.status : ('from_an_earlier_run' as const),
+    findings: orderedFindings(signals).map((finding, index) => ({
+      id: finding.id,
+      title: finding.title,
+      summary: finding.summary,
+      kind: finding.kind,
+      strength: finding.strength,
+      date: findingDate(finding) || undefined,
+      people: finding.people.map((person) => person.key ?? person.name),
+      team: finding.team,
+      sources: finding.sources.map((source) => ({ url: source.url, date: source.date, relation: source.relation, author: source.author?.name })),
+      strongest: index === 0 || undefined,
+      confirmedInThisRun: inRun(finding.confirmedAt),
+    })),
+    tools: signals.tools.map((tool) => ({ id: tool.id, name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use, sources: tool.sources.length, confirmedInThisRun: inRun(tool.confirmedAt) })),
+    githubOrganisations: signals.orgs.map((org) => ({ name: org.name, confirmed: Boolean(org.confirmed) })),
+    allowance,
+    ...(signals.stopReason ? { stopReason: signals.stopReason } : {}),
+  };
+}
+// A run that ends while the signals research is still open leaves what it published and says it stopped.
+export function settleSignals(account: Account, detail: string) {
+  if (account.signals?.status !== 'pending') return;
+  const held = account.signals.findings.length + account.signals.tools.length > 0;
+  Object.assign(account.signals, { status: held ? 'available' : 'error', finishedAt: now(), detail });
+}
+
+// ---------------------------------------------------------------- Recommended outreach
+export type OutreachInput = { person: string; message: string; whyNow?: string; findings?: string[] };
+const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[\p{Lu}“"‘'(])/u).filter(Boolean).length;
+// Records who the rep should write to and what about. It is the account agent's reading of the verified
+// people and the findings, in one or two sentences, and never a message to send. A reason to write now
+// has to rest on a dated finding. The person need not be the author of any source cited.
+export async function recommendOutreach(domain: string, input: OutreachInput) {
+  const message = clean(input.message);
+  const whyNow = clean(input.whyNow);
+  if (/^(hi|hello|hey|dear)\b|^subject:/i.test(message)) throw new Error('This is a note to the rep about who to contact and why, not a message to send. Say it in one or two plain sentences.');
+  if (sentences(message) > 2) throw new Error('Use one or two sentences.');
+  if (whyNow && sentences(whyNow) > 1) throw new Error('Give the reason to write now in one sentence.');
+  const out: { saved?: Outreach } = {};
+  await updateAccount(domain, (a) => {
+    if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
+    const person = a.people[input.person];
+    if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Recommend someone review_account lists in the buying group, by their key.`);
+    const held = a.signals?.findings ?? [];
+    const cited = [...new Set(input.findings ?? [])];
+    const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
+    if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
+    if (whyNow && !held.some((finding) => cited.includes(finding.id) && findingDate(finding))) throw new Error('A reason to write now needs a dated finding behind it. Cite that finding, or leave whyNow out.');
+    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, findings: cited.slice(0, 4), at: now(), runId: a.run.id };
+  });
+  return { recorded: true, person: out.saved!.person, findings: out.saved!.findings };
+}

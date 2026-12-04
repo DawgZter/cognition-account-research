@@ -66,7 +66,7 @@ Keep the `question` you give `find_people` plain: “Who evaluates developer too
 Work down this ladder, one rung per search, and stop when a rung answers the question.
 
 1. **The persona’s titles**, three to five, in the company’s wording where you have it.
-2. **The same role by responsibility**, when titles returned nobody or only executives: “developer productivity”, “platform engineering”, the phrase the roster uses.
+2. **The same role by responsibility**, when titles returned nobody or only executives: “developer productivity”, “platform engineering”, the phrase the roster uses. When the work has no title of its own here, `find_people_semantic` asks for it as a sentence about the work. What it returns is profiles ranked by fit: only the ones it matches to the account or its org chart can be published, and a fit supports no role.
 3. **An adjacent title** from the guide’s direct-report heuristics, when the leader exists and the person you want would sit near them. This is a search term. It records no reporting line.
 4. **A narrower team**, when too many people matched across divisions: the department or function that owns engineering tooling.
 5. **A different seniority**, when everyone returned is too senior to evaluate or too junior to sponsor. Leave the `seniority` filter off unless the role is itself a management role.

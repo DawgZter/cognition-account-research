@@ -14,7 +14,9 @@ import { enrichPhoto, orgPhotoCounts, orgPhotoPassAlive, orgPhotoWork, portraitA
 import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle, scriptedContext } from './roles.ts';
-import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run } from './store.ts';
+import { placeLead, SEMANTIC_MAX_RESULTS, SEMANTIC_SOURCE, semanticLeads, semanticQuery, semanticSearchAllowance } from './semantic-people.ts';
+import { settleSignals, signalsReadback } from './signals.ts';
+import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run, type SemanticLead } from './store.ts';
 import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgRetry, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { orgChart } from './zoominfo.ts';
 
@@ -49,6 +51,8 @@ function closeRun(account: Account, status: Run['status'], details: { error?: st
   if (account.identity.status === 'pending') Object.assign(account.identity, { status: 'error', detail: ended, checkedAt: now() });
   if (account.orgChart.status === 'pending') Object.assign(account.orgChart, { status: 'error', detail: ended, checkedAt: now() });
   if (account.orgTree?.status === 'pending') Object.assign(account.orgTree, { status: 'error', detail: ended, triedAt: now() });
+  // Signals research that never recorded its outcome keeps what it published and reads as stopped.
+  settleSignals(account, status === 'completed' ? 'The run ended before the signals research recorded its outcome.' : 'The run stopped before the signals research finished.');
   account.history.unshift({ id: run.id, kind: run.kind, status: run.status, mode: run.mode, model: run.model, startedAt: run.startedAt, finishedAt: run.finishedAt, error: run.error });
   account.history = account.history.slice(0, 20);
 }
@@ -328,6 +332,131 @@ export async function findPeople(domain: string, query: PeopleQuery, signal?: Ab
   }
 }
 
+// ---------------------------------------------------------------- People discovery by responsibility
+// A second way to find people, for the agent to choose when a question is about what someone does and
+// titles will not find them: a semantic search of professional profiles for a sentence about the work
+// (lib/semantic-people.ts). It runs beside the role search and replaces none of it.
+//
+// What comes back is a ranking by fit, and a profile's employer is a name on the profile. Neither is
+// taken for more than it is:
+//
+// - Fit supports no buying role. Nothing here sets one, and publishing applies the same rules as ever.
+// - A profile makes no one a person on the account. Each is matched against what the account's own
+//   lookups hold (placeLead): a person the role search returned, or a roster row that confirms employment.
+//   Those can be published, by the key or the row id they already have, through publishPerson and its
+//   checks. The rest are leads. A lead is saved on the search and never among the people, so it cannot be
+//   published, and the result says what would confirm it: the role search or the roster.
+// - It is not a role search, so it adds nothing to `foundBy`.
+//
+// Asking the same thing again in a run searches nothing: the profiles saved the first time are matched
+// against the account as it stands now, which is how a lead that a later lookup confirmed is picked up.
+// A run sends a set number of searches (semanticSearchAllowance), stops asking after two failures, and
+// stops at once when the search is not available to this server. A semantic question is never answered
+// by a search on titles or keywords.
+export type SemanticPeopleQuery = { question: string; query: string; limit?: number };
+const PROFILE_LINE = 'Their LinkedIn profile says of this position: ';
+const SEMANTIC_NOTE =
+  'These profiles were ranked by how well their text fits the search. That is why they were retrieved and no more: a fit supports no buying role, and a person found this way gets only the role their title supports. ' +
+  '`people` are already on the account with their own evidence of employment: publish by `key`. `roster` are org chart rows that confirm the person works here: publish by `orgRowId`. ' +
+  '`leads` are tied to the company only by a name on a profile and cannot be published. To confirm one, ask find_people for the title shown or read the org chart, then call this again with the same query: that call searches nothing and says where each profile now stands.';
+const SEMANTIC_STOP = 'Semantic search is not available for the rest of this run. Do not call it again. Carry on with find_people, and do not give a title search as the answer to a semantic one: if the question still depends on it, record the gap.';
+const SEMANTIC_RETRY = 'The search failed and returned nobody. It can be tried once more in this run. A title search does not answer it.';
+// Where each returned profile stands against the account, as the agent reads it.
+function semanticReadback(account: Account, leads: SemanticLead[]) {
+  const people: (ReturnType<typeof candidate> & { rank: number; matchedBy: string; profileSays?: string })[] = [];
+  const roster: { orgRowId: string; name: string; title: string; employment?: string; rank: number; matchedBy: string; profileSays?: string }[] = [];
+  const unconfirmed: { name: string; statedTitle?: string; statedEmployer?: string; linkedinUrl?: string; rank: number; profileSays?: string; why: string }[] = [];
+  const leftOut: { name: string; why: string }[] = [];
+  for (const lead of leads) {
+    const placed = placeLead(account, lead);
+    const shown = { rank: lead.rank, ...(lead.profileSays ? { profileSays: lead.profileSays } : {}) };
+    if (placed.at === 'person') {
+      if (!people.some((entry) => entry.key === placed.key)) people.push({ ...candidate(account.people[placed.key]), ...shown, matchedBy: placed.by });
+    } else if (placed.at === 'roster') {
+      const row = account.orgChart.rows.find((entry) => entry.id === placed.rowId)!;
+      roster.push({ orgRowId: row.id, name: row.name, title: row.title, employment: row.employment?.detail, ...shown, matchedBy: placed.by });
+    } else if (placed.at === 'lead') unconfirmed.push({ name: lead.name, statedTitle: lead.stated?.title, statedEmployer: lead.stated?.company, linkedinUrl: lead.linkedinUrl, ...shown, why: placed.reason });
+    else leftOut.push({ name: lead.name, why: placed.reason });
+  }
+  return { people, roster, leads: unconfirmed, leftOut };
+}
+// Keeps what a profile says about the position on the person it provably belongs to: the one with that
+// same LinkedIn profile. A match on the name alone writes nothing. Returns the people matched either way.
+function noteProfiles(account: Account, leads: SemanticLead[]) {
+  const keys: string[] = [];
+  for (const lead of leads) {
+    const placed = placeLead(account, lead);
+    if (placed.at !== 'person') continue;
+    if (!keys.includes(placed.key)) keys.push(placed.key);
+    const person = account.people[placed.key];
+    if (placed.by === 'profile' && lead.profileSays) person.evidence.role = [...person.evidence.role.filter((line) => !line.startsWith(PROFILE_LINE)), `${PROFILE_LINE}“${lead.profileSays}”`];
+  }
+  return keys;
+}
+export async function findPeopleSemantic(domain: string, input: SemanticPeopleQuery, signal?: AbortSignal) {
+  const before = await openAccount(domain);
+  const query = semanticQuery(input.query);
+  if (query.length < 12) throw new Error('Describe the work in a sentence: what the person owns or does. A job title belongs in find_people.');
+  const answer = (account: Account, leads: SemanticLead[], note = SEMANTIC_NOTE) => {
+    const placed = semanticReadback(account, leads);
+    return { mode: 'semantic' as const, query, returned: leads.length, found: placed.people.length + placed.roster.length, ...placed, note };
+  };
+  const nothing = (error: string, note: string) => ({ mode: 'semantic' as const, query, returned: 0, found: 0, people: [], roster: [], leads: [], leftOut: [], error, note });
+
+  const asked = before.searches.filter((search) => search.semantic && inRun(before, search.at));
+  const same = asked.find((search) => !search.error && search.semantic!.query.toLowerCase() === query.toLowerCase());
+  if (same) {
+    // Asked already in this run. The profiles it returned are read again against the account as it is now.
+    const leads = same.semantic!.leads ?? [];
+    const account = await updateAccount(domain, (a) => {
+      const saved = a.searches.find((search) => search.at === same.at && search.semantic);
+      if (!saved?.semantic) return false;
+      saved.semantic.keys = noteProfiles(a, leads);
+      const placed = semanticReadback(a, leads);
+      saved.found = placed.people.length + placed.roster.length;
+      if (saved.found) saved.missReason = undefined;
+    });
+    return answer(account, leads, 'This run already ran this search, and nothing was searched again. The profiles it returned were read against the account as it stands now. ' + SEMANTIC_NOTE);
+  }
+  const closed = asked.find((search) => search.semantic!.unavailable);
+  if (closed) return nothing(closed.error ?? 'Semantic search is not available to this server.', SEMANTIC_STOP);
+  const failed = asked.filter((search) => search.error);
+  if (failed.length >= 2) return nothing('Two semantic searches have failed in this run. The last: ' + failed.at(-1)!.error, SEMANTIC_STOP);
+  // One search from the run's allowance, reserved before the provider is asked.
+  const max = semanticSearchAllowance();
+  let granted = false;
+  await updateAccount(domain, (a) => {
+    granted = false;
+    if ((a.run.lookups.semanticSearches ?? 0) >= max) return false;
+    a.run.lookups.semanticSearches = (a.run.lookups.semanticSearches ?? 0) + 1;
+    granted = true;
+  });
+  if (!granted) return nothing(`This run allows ${max} semantic ${max === 1 ? 'search' : 'searches'} and has used ${max === 1 ? 'it' : 'them'}.`, SEMANTIC_STOP);
+
+  const limit = Math.min(SEMANTIC_MAX_RESULTS, Math.max(1, Math.round(input.limit ?? 8)));
+  const done = await startStep(domain, input.question, SEMANTIC_SOURCE);
+  const result = await semanticLeads(query, { name: before.identity.name, domain, linkedinUrl: before.identity.linkedinUrl }, limit, signal);
+  if (result.status !== 'ranked') {
+    const unavailable = result.status === 'unavailable';
+    await updateAccount(domain, (a) => {
+      a.searches.push({ at: now(), question: input.question, roles: [], limit, found: 0, newPeople: 0, error: result.detail, semantic: { query, keys: [], ...(unavailable ? { unavailable: true } : {}) } });
+    });
+    await done(unavailable ? 'skipped' : 'failed', result.detail);
+    return nothing(result.detail, unavailable ? SEMANTIC_STOP : SEMANTIC_RETRY);
+  }
+  const leads = result.leads.slice(0, limit);
+  const account = await updateAccount(domain, (a) => {
+    const keys = noteProfiles(a, leads);
+    const placed = semanticReadback(a, leads);
+    const found = placed.people.length + placed.roster.length;
+    // No person is added here, so nobody is new: a profile is someone already on the account, or a lead.
+    a.searches.push({ at: now(), question: input.question, roles: [], limit, found, newPeople: 0, missReason: found ? undefined : leads.length ? 'no profile returned is confirmed at the company' : 'no profile fit the search', semantic: { query, keys, leads } });
+  });
+  const out = answer(account, leads);
+  await done('done', leads.length ? `${leads.length} ${leads.length === 1 ? 'profile' : 'profiles'} returned, ${out.found} confirmed at the company, ${out.leads.length} not confirmed` : 'No profile fit the search');
+  return out;
+}
+
 // ---------------------------------------------------------------- Publishing
 export type Publication = { key?: string; orgRowId?: string; role?: BuyingRole; relevance: string; team?: string };
 export async function publishPerson(domain: string, entry: Publication) {
@@ -384,7 +513,7 @@ export async function publishPerson(domain: string, entry: Publication) {
       linkOrgRows(a);
     }
     const person = a.people[key];
-    if (!person) throw new Error(`No lookup has returned a person with key “${key}”. Only people returned by find_people or the org chart can be published.`);
+    if (!person) throw new Error(`No lookup has returned a person with key “${key}”. Only people returned by find_people or the org chart can be published. A lead from find_people_semantic is not one until one of those returns them.`);
     // The tree's joins are worked out on the record as it stands at every publication, not only when this
     // one adds a person: a join saved earlier that the people now on the account no longer bear out is
     // withdrawn. Only the tree's positions are touched. No row and no person is changed by it.
@@ -1237,7 +1366,18 @@ export async function reviewAccount(domain: string) {
         ? { status: chart.status, provider: orgSource(chart.provider), rows: chart.rows.length, readInThisRun: since(chart.checkedAt), readAt: chart.checkedAt, filter: chart.filter, truncated: chart.truncated, detail: chart.detail, photos }
         : { status: chart.status, detail: chart.detail },
     reportingTree: { ...treeNote(tree), askedInThisRun: since(tree?.triedAt) },
-    searches: account.searches.filter((search) => since(search.at)).map((search) => ({ question: search.question, found: search.found, newPeople: search.newPeople, ...(search.error ? { error: search.error } : {}) })),
+    searches: account.searches.filter((search) => since(search.at)).map((search) => ({
+      question: search.question,
+      found: search.found,
+      newPeople: search.newPeople,
+      ...(search.error ? { error: search.error } : {}),
+      // A search of profiles by responsibility: the sentence searched, and how many profiles it returned in all.
+      ...(search.semantic ? { semantic: search.semantic.query, profilesReturned: search.semantic.leads?.length ?? 0 } : {}),
+    })),
+    // What public sources show, the strongest current finding first, and the agentic tools by team.
+    signals: signalsReadback(account),
+    // Who the account agent last recommended writing to, and whether that was in this run.
+    outreach: account.outreach ? { person: account.outreach.person, message: account.outreach.message, whyNow: account.outreach.whyNow, findings: account.outreach.findings, recordedInThisRun: account.outreach.runId === run.id } : undefined,
     outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
     outstanding: open ? outstanding : [],
     ...(open ? {} : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),

@@ -41,6 +41,9 @@ import {
   type LivePerson,
   type OrgRow,
   type OrgTreeNode,
+  type Finding,
+  type SignalSource,
+  type Signals,
 } from './live.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
@@ -84,6 +87,54 @@ const standingWords: Record<string, string> = {
   affiliated: 'Affiliated, not on the staff',
   unconfirmed: 'Index match, not confirmed',
 };
+
+// ---------------------------------------------------------------- Signals
+// The kinds of agentic tool the Agentic tools tab groups by. The agent publishes a tool under one of them
+// (apps/agent/lib/signals.ts holds the same list).
+export const TOOL_CATEGORIES = ['Cloud agent', 'Coding agent', 'Code review', 'Workflow automation'];
+// How a source stands to the company, as the pill on its record.
+const relationWords: Record<string, string> = {
+  employee_statement: 'Employee statement',
+  company_engineering: 'Engineering page',
+  own_repository: 'Repository',
+  job_posting: 'Job post',
+  vendor_claim: 'Vendor claim',
+  press: 'Press',
+  product_integration: 'Product integration',
+  marketing: 'Marketing',
+};
+// How far a tool's sources go. Use, a pilot and an evaluation come first, since those are what a rep asks about.
+const adoptionWords: Record<string, string> = { in_use: 'In use', pilot: 'Pilot', evaluating: 'Evaluating', declined: 'Declined', mentioned: 'Mentioned', reported: 'Reported' };
+const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// A date a source states, in the forms the pages read. A day is "5 Jun 2026" and a month "Jun 2026". A
+// year alone is shown as the year. A source that states none says so and is never given the day it was
+// read: that day only places it for anything that needs a point in time, and is not shown as its date.
+function stated(date: string | undefined, readAt: string, fallback: string): { date: string; when?: string; text: string; undated?: true } {
+  const match = date?.match(/^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?/);
+  const month = match?.[2] ? monthNames[Number(match[2]) - 1] : undefined;
+  if (match && month) {
+    const text = (match[3] ? Number(match[3]) + ' ' : '') + month + ' ' + match[1];
+    return { date: text, text };
+  }
+  if (match) return { date: 'Jan ' + match[1], when: match[1], text: match[1] };
+  return { date: day(readAt) || fallback, when: 'Undated', text: 'Not stated', undated: true };
+}
+const sameName = (a: string, b: string) => a.trim().toLowerCase().replace(/\s+/g, ' ') === b.trim().toLowerCase().replace(/\s+/g, ' ');
+const hash = (text: string) => {
+  let value = 5381;
+  for (let i = 0; i < text.length; i++) value = ((value << 5) + value + text.charCodeAt(i)) >>> 0;
+  return value.toString(36);
+};
+const strengthRank: Record<string, number> = { strong: 0, moderate: 1, weak: 2 };
+const findingDate = (finding: Finding) => finding.date ?? finding.sources.map((source) => source.date).filter(Boolean).sort().at(-1) ?? '';
+// The strongest current finding first, then the rest by date, the latest first. The research names the
+// strongest when it finishes. Until then it is the best supported, and among equals the most recent.
+export function orderFindings(signals?: Signals): Finding[] {
+  const findings = signals?.findings ?? [];
+  if (!findings.length) return [];
+  const top = findings.find((finding) => finding.id === signals!.top) ?? [...findings].sort((a, b) => (strengthRank[a.strength] ?? 3) - (strengthRank[b.strength] ?? 3) || findingDate(b).localeCompare(findingDate(a)))[0];
+  return [top, ...findings.filter((finding) => finding !== top).sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title))];
+}
 
 export function fromLive(account: LiveAccount): Dataset {
   const id = account.identity;
@@ -201,6 +252,104 @@ export function fromLive(account: LiveAccount): Dataset {
       ].filter((part) => part.lines.length),
     };
   }
+
+  // ---------------------------------------------------------------- Signals and agentic tools
+  // What the signals research published, in the shapes the Signals and Agentic tools tabs draw. A finding
+  // is a signal, a tool at a team is a tool, and every source either rests on is a record of its own that
+  // opens beside it: the page, its date, the passage and what the passage supports. A record with no
+  // signals research keeps all of this empty and says it is not collected.
+  const held = account.signals;
+  const evidence: Dataset['evidence'] = {};
+  // The person on the account a source or a finding names, when they are one of the people published.
+  const personKeyOf = (person?: { name: string; key?: string }) => {
+    if (!person) return undefined;
+    if (person.key && published.has(person.key)) return person.key;
+    const named = group.filter((entry) => sameName(entry.name, person.name));
+    return named.length === 1 ? named[0].key : undefined;
+  };
+  const readDay = day(run.finishedAt ?? account.updatedAt);
+  // One record per page and passage, so a source two findings share is the same record under both.
+  const cite = (source: SignalSource): string => {
+    const key = 'src-' + hash(source.canonical + '|' + source.passage);
+    if (evidence[key]) return key;
+    const when = stated(source.date, source.readAt, readDay);
+    const author = personKeyOf(source.author);
+    evidence[key] = {
+      source: source.publisher,
+      label: source.title || (source.author ? `${source.author.name} on ${source.publisher}` : source.publisher),
+      path: source.canonical,
+      // A real page, opened in a new tab. Only an https address is ever made a link.
+      url: /^https:\/\/[^\s]+$/.test(source.url) ? source.url : undefined,
+      date: when.date,
+      when: when.when,
+      dateText: when.text,
+      // The author opens their record when they are on the account. Anyone else is named as the source names them.
+      author,
+      byline: author || !source.author ? undefined : [source.author.name, source.author.role].filter(Boolean).join(', '),
+      type: relationWords[source.relation] ?? 'Source',
+      quote: source.passage,
+      context: source.supports,
+    };
+    return key;
+  };
+  const signalRecords: Dataset['signals'] = {};
+  for (const finding of orderFindings(held)) {
+    const when = stated(findingDate(finding) || undefined, finding.confirmedAt, readDay);
+    const linked = [...new Set(finding.people.map(personKeyOf).filter((key): key is string => Boolean(key)))];
+    const others = finding.people.filter((person) => !personKeyOf(person)).map((person) => person.name);
+    signalRecords[finding.id] = {
+      title: finding.title,
+      kind: finding.kind,
+      date: when.date,
+      when: when.when,
+      undated: when.undated,
+      // A deadline with no date of its own is listed by its source's date, which is not when it falls due.
+      due: finding.kind === 'Deadline' && !finding.date ? false : undefined,
+      evidence: finding.sources.map(cite),
+      // Who it is about: the first of them on the account, and everyone else by name or team.
+      person: linked[0],
+      people: linked,
+      about: [...others, finding.team].filter(Boolean).join(' · ') || undefined,
+      team: finding.team,
+      reading: finding.summary,
+      gap: finding.unknown,
+    };
+  }
+  const toolRecords: Dataset['toolsUsed'] = {};
+  const adoptionOrder = Object.keys(adoptionWords);
+  for (const tool of [...(held?.tools ?? [])].sort((a, b) => adoptionOrder.indexOf(a.adoption) - adoptionOrder.indexOf(b.adoption) || a.name.localeCompare(b.name) || a.team.localeCompare(b.team))) {
+    const label = adoptionWords[tool.adoption] ?? 'Mentioned';
+    const scoped = Boolean(tool.team) && tool.team !== 'Not stated';
+    const linked = [...new Set(tool.people.map(personKeyOf).filter((key): key is string => Boolean(key)))];
+    toolRecords[tool.id] = {
+      name: tool.name,
+      category: tool.category,
+      signal: label,
+      status: label,
+      // The team leads the line, since the same tool at another team is another record.
+      summary: [scoped ? tool.team : '', tool.use].filter(Boolean).join(' · '),
+      location: tool.team,
+      team: tool.team,
+      mode: '',
+      details: [
+        ['Team', scoped ? tool.team : null],
+        ['Adoption', label],
+        ['Used for', tool.use],
+        ...(tool.vendor ? [['Vendor', tool.vendor]] : []),
+        ...(tool.people.length ? [['Named', linked.length === 1 && tool.people.length === 1 ? { person: linked[0] } : tool.people.map((person) => person.name).join(', ')]] : []),
+      ],
+      questions: tool.questions ?? [],
+      evidence: tool.sources.map(cite),
+    };
+  }
+  // What the latest run recorded here, for its record on Activity.
+  const signalOutputs: [string, string][] = [
+    ...(held?.findings ?? []).filter((finding) => finding.runId === run.id && signalRecords[finding.id]).map((finding): [string, string] => ['intent', finding.id]),
+    ...(held?.tools ?? []).filter((tool) => tool.runId === run.id).map((tool): [string, string] => ['tools', tool.id]),
+  ];
+  // A section with nothing in it says why, in a few words: research is reading now, it stopped, or it found none.
+  const readingSignals = held?.status === 'pending' && active;
+  const outreach = account.outreach && published.has(account.outreach.person) ? { person: account.outreach.person, text: account.outreach.message, whyNow: account.outreach.whyNow, signals: account.outreach.findings.filter((key) => signalRecords[key]) } : null;
 
   // ---------------------------------------------------------------- Org chart
   const card = (row: OrgRow, tag?: string): TierCard => {
@@ -404,7 +553,7 @@ export function fromLive(account: LiveAccount): Dataset {
     type: researcher(run),
     // A read-only copy saved mid-run has nothing running, so its open run reads as unfinished.
     status: stalled ? { label: 'Stopped responding', dot: 'hollow' } : unfinished(run.status) && !active ? notFinished : (runStatus[run.status] ?? notFinished),
-    outputs: publishedIn(run.startedAt),
+    outputs: [...publishedIn(run.startedAt), ...signalOutputs],
     evidence: [],
     steps: run.steps.map((step) => step.label + (step.status === 'running' ? '' : step.detail ? ': ' + words(step.detail) : '')),
   };
@@ -448,12 +597,24 @@ export function fromLive(account: LiveAccount): Dataset {
       clock: clock(step.at),
     })),
     lookupsBlank: active ? 'Starting the first lookup.' : 'No lookups ran.',
-    searches: searches.map((search) => ({
-      key: search.at + search.question,
-      question: search.question,
-      roles: search.roles.join(' · '),
-      result: search.error ? 'Failed: ' + search.error : search.found ? `${search.found} matched, ${search.newPeople} new` : 'No current match' + (search.missReason ? ` (${words(search.missReason)})` : ''),
-    })),
+    searches: searches.map((search) => {
+      // A search of profiles by responsibility asks for no roles. What it searched for is the sentence,
+      // shown in quotation marks so it reads as that. It adds no one, so its result counts the profiles
+      // the account's own lookups confirmed out of those it returned.
+      const profiles = search.semantic?.leads?.length ?? 0;
+      return {
+        key: search.at + search.question + (search.semantic?.query ?? ''),
+        question: search.question,
+        roles: search.semantic ? `“${search.semantic.query}”` : search.roles.join(' · '),
+        result: search.error
+          ? 'Failed: ' + search.error
+          : search.found
+            ? search.semantic
+              ? `${search.found} of ${profiles} ${profiles === 1 ? 'profile' : 'profiles'} confirmed at the company`
+              : `${search.found} matched, ${search.newPeople} new`
+            : 'No current match' + (search.missReason ? ` (${words(search.missReason)})` : ''),
+      };
+    }),
     notes:
       first || account.coverage.length || account.gaps.length || account.stopReason
         ? {
@@ -531,8 +692,16 @@ export function fromLive(account: LiveAccount): Dataset {
       // writes. With a tree saved, each person's own record says where they stand on it instead.
       reportingNote: 'Not known',
       emptyPeople: active ? 'Finding people.' : 'No people found.',
-      // Each of these keeps its tab and its block on the overview, and says this there in place of rows.
-      unsupported: { intent: notCollected, tools: notCollected, posts: notCollected },
+      // Signals and Agentic tools keep their tab and their block on the overview, and say this there in
+      // place of rows, on a record no run researched them for. Posts are not a section of their own for a
+      // researched account: what people said in public is a source of a signal.
+      unsupported: { ...(held ? {} : { intent: notCollected, tools: notCollected }), posts: notCollected },
+      // Researched and empty: reading now, stopped before it recorded anything, or nothing found.
+      emptySignals: !held ? undefined : readingSignals ? 'Reading public sources.' : held.status === 'error' && held.detail ? held.detail : 'No signals found in public sources.',
+      emptyTools: !held ? undefined : readingSignals ? 'Reading public sources.' : 'No agentic tool found in public sources.',
+      // Who to write to and what about, as the account agent put it together, with the signals it rests on.
+      outreach,
+      emptyOutreach: active ? 'Research is still running.' : 'No recommendation yet.',
       runLog,
       live: {
         domain: account.domain,
@@ -548,12 +717,13 @@ export function fromLive(account: LiveAccount): Dataset {
     people,
     // The buying group is everyone the research published, the recommended first contact leading.
     buyingGroup: group.map((person) => person.key),
-    evidence: {},
-    signals: {},
-    toolsUsed: {},
+    evidence,
+    signals: signalRecords,
+    toolsUsed: toolRecords,
     workflows: {},
     vendorComparisons: {},
-    agenticCategories: [],
+    // The categories head the Agentic tools tab once tools are researched, also the ones nothing was found in.
+    agenticCategories: held ? TOOL_CATEGORIES.map((name) => ({ name })) : [],
     posts: [],
     runs,
     // Everyone else on the org chart is found by search too, and opens where the chart shows them.

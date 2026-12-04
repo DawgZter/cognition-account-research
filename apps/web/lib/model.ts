@@ -30,13 +30,15 @@ export type Dataset = {
 export const plural = (n: number, word: string) => n + ' ' + word + (n === 1 ? '' : 's');
 export const has = (set: Rec, key?: string | null) => typeof key === 'string' && Object.hasOwn(set, key);
 export const one = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) || '';
+// Signals is one tab: what happened at the account and what its people said about it in public. It was two,
+// Intent and Posts, and addresses under either still land on it (see `to` in createModel and the two
+// redirecting routes).
 export const tabs: [string, string][] = [
   ['', 'Overview'],
+  ['signals', 'Signals'],
   ['tools', 'Agentic tools'],
-  ['intent', 'Intent'],
   ['people', 'People'],
   ['org', 'Org chart'],
-  ['posts', 'Posts'],
   ['activity', 'Activity'],
 ];
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -65,7 +67,9 @@ export const initials = (name: string) =>
     .slice(0, 2)
     .join('')
     .toUpperCase();
-export const tabLabel: Rec = { intent: 'Intent', people: 'People', org: 'Org chart', posts: 'Posts', activity: 'Activity', tools: 'Agentic tools' };
+// Records keep the section names they were filed under. A signal is filed under `intent` and a post under
+// `posts`, and both are shown on Signals.
+export const tabLabel: Rec = { signals: 'Signals', intent: 'Signals', people: 'People', org: 'Org chart', posts: 'Signals', activity: 'Activity', tools: 'Agentic tools' };
 // Summary highlights and run records were written against the first preview's section names.
 export const section = (name: string) => (name === 'footprint' ? 'tools' : name);
 export const draftLabel: Record<string, string> = { email: 'Draft email', linkedin: 'LinkedIn note' };
@@ -194,10 +198,15 @@ export function createModel(data: Dataset) {
 
   // ---------------------------------------------------------------- Addresses
   const base: string = account.base ?? '/' + account.slug;
+  // Every address a page links to is built here. Signals and posts share the Signals tab: a signal is the
+  // tab's own record, at /signals/<key>, and a post opens over it, at /signals?post=<key>. Callers still
+  // name the section a record is filed under, `intent` or `posts`, and get its address on Signals.
   function to(section = '', key?: string | null, query: Query = {}) {
+    const post = section === 'posts' && key ? { post: key } : {};
+    const name = section === 'intent' || section === 'posts' ? 'signals' : section;
     const q = new URLSearchParams();
-    for (const [name, value] of Object.entries(query)) if (value) q.set(name, value);
-    const path = base + (section ? '/' + section : '') + (key ? '/' + encodeURIComponent(key) : '');
+    for (const [param, value] of Object.entries({ ...query, ...post })) if (value) q.set(param, value);
+    const path = base + (name ? '/' + name : '') + (key && section !== 'posts' ? '/' + encodeURIComponent(key) : '');
     return path + (q.size ? '?' + q : '');
   }
 
@@ -256,13 +265,24 @@ export function createModel(data: Dataset) {
   // ---------------------------------------------------------------- Signals
   const signalKeys = () => Object.keys(signals);
   // A deadline's date is when it falls due, and is labelled so. Every other signal shows the date it happened.
-  const fallsDue = (k: string) => signals[k].kind === 'Deadline' || parseDate(signals[k].date).time > today;
-  const signalWhen = (k: string) => (fallsDue(k) ? 'Due ' : '') + shortDate(signals[k].date);
+  // A signal can say its date is not a due date (`due: false`), as a deadline listed by its source's date does.
+  const fallsDue = (k: string) => signals[k].due !== false && (signals[k].kind === 'Deadline' || parseDate(signals[k].date).time > today);
+  // A signal can carry the words for its date itself (`when`): a year alone, or that its sources state none.
+  const signalWhen = (k: string) => signals[k].when ?? (fallsDue(k) ? 'Due ' : '') + shortDate(signals[k].date);
   const topKey = () => signalKeys()[0];
+  // A signal with no stated date follows the dated ones.
+  const signalTime = (k: string) => (signals[k].undated ? -Infinity : parseDate(signals[k].date).time);
   const otherKeys = () =>
     signalKeys()
       .slice(1)
-      .sort((a, b) => parseDate(signals[b].date).time - parseDate(signals[a].date).time);
+      .sort((a, b) => signalTime(b) - signalTime(a));
+  // The words for a source's date where it carries its own, such as a year alone or "Undated".
+  const sourceWhen = (k: string): string | undefined => evidence[k].when;
+  // Who to write to and what about, with the signals it rests on. Null when the account holds none.
+  const outreach = (): { person: string; text: string; whyNow?: string; signals: string[] } | null => {
+    const o = account.outreach;
+    return o && has(people, o.person) ? { person: o.person, text: o.text, whyNow: o.whyNow, signals: (o.signals ?? []).filter((key: string) => has(signals, key)) } : null;
+  };
   const relatedSignals = (k: string) =>
     signalKeys().filter((o) => o !== k && signals[o].evidence.some((key: string) => signals[k].evidence.includes(key)));
   // The order signals appear in on the overview, on Intent and in the inspector's stepper: the strongest, then
@@ -390,6 +410,7 @@ export function createModel(data: Dataset) {
   // ---------------------------------------------------------------- Records
   const recordSets = (): Rec => ({
     intent: signals,
+    signals,
     people,
     org: people,
     posts: Object.fromEntries(posts.map((k) => [k, evidence[k]])),
@@ -400,6 +421,7 @@ export function createModel(data: Dataset) {
   function nameFor(section: string, key: string) {
     switch (section) {
       case 'intent':
+      case 'signals':
         return signals[key].title;
       case 'people':
       case 'org':
@@ -604,6 +626,8 @@ export function createModel(data: Dataset) {
     signalWhen,
     topKey,
     otherKeys,
+    sourceWhen,
+    outreach,
     relatedSignals,
     intentKeys,
     postChannel,

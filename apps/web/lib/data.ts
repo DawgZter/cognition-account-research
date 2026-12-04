@@ -40,6 +40,14 @@ export const account = {
   },
   // The chart's top and the order of the branches under it. `null` is where the open seat sits.
   org: { root: 'priya', branches: ['marcus', 'dana', null, 'ingrid'] },
+  // Who to write to and what about, with the signals it rests on. It restates only what those signals'
+  // own sources say. `whyNow` is there because one of them is dated.
+  outreach: {
+    person: 'marcus',
+    text: 'Marcus owns staffing for the Dispatch v1 migration and asked in public how others have staffed one like it. Ask who would need to approve a pilot batch.',
+    whyNow: 'Dispatch v1 retires on June 30.',
+    signals: ['staffing', 'deadline'],
+  },
 };
 
 export const people = {

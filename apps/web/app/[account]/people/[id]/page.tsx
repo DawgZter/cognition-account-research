@@ -42,7 +42,8 @@ export default async function Person({ params, searchParams }: Props) {
   const p = people[k],
     w = has(workflows, p.workflow) ? workflows[p.workflow] : null,
     reports = reportsOf(k);
-  const own = signalKeys().filter((key) => signals[key].person === k || signals[key].evidence.some((ev: string) => evidence[ev].author === k));
+  // The signals that are about this person, and the ones that rest on something they wrote or said.
+  const own = signalKeys().filter((key) => signals[key].person === k || (signals[key].people ?? []).includes(k) || signals[key].evidence.some((ev: string) => evidence[ev].author === k));
   const ownPosts = posts.filter((key) => evidence[key].author === k);
   // A manager a provider states for this person is shown as stated. An account with no line for them says
   // so. Otherwise everyone but the top of the chart has a line, confirmed or not.

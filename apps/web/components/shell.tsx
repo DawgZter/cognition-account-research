@@ -113,8 +113,8 @@ export function TopBar({ trail }: { trail?: ReactNode }) {
 // The tab bar runs in the browser. It gets its labels, addresses and counts here, so it never loads the account's data.
 // Every account has the same tabs. A section nothing is collected for says so on its own tab.
 export function AccountTabs() {
-  const { account, base, people, posts, signalKeys, tabs, to } = model();
-  const counts: Record<string, number> = { intent: signalKeys().length, people: Object.keys(people).length, posts: posts.length };
+  const { account, base, people, signalKeys, tabs, to } = model();
+  const counts: Record<string, number> = { signals: signalKeys().length, people: Object.keys(people).length };
   return (
     <TabBar
       home={base}

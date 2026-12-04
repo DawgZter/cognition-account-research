@@ -58,7 +58,27 @@ export type Person = {
   photo?: Photo;
   org?: OrgPlacement;
 };
-export type Search = { at: string; question: string; roles: string[]; seniority?: string[]; limit: number; found: number; newPeople: number; missReason?: string; error?: string };
+// One profile a semantic people search returned, as the search provider's record of the profile states
+// it. `stated` is that record's word for a current position at a company with the account's name or
+// company page. It is an association and never proof that the person works at the account: a lead is
+// not a person on the account until a lookup scoped to the account's domain returns them.
+export type SemanticLead = {
+  // Place in the provider's ranking, from 1. Fit to the search and nothing else.
+  rank: number;
+  name: string;
+  firstName: string;
+  lastName: string;
+  linkedinUrl?: string;
+  location?: string;
+  headline?: string;
+  stated?: { title?: string; company: string; since?: string; by: 'company page' | 'company name' };
+  // What the profile says about that position, as written there.
+  profileSays?: string;
+};
+// `semantic` is present on a search of profiles by responsibility, which asks for no roles: the sentence
+// searched, the profiles it returned, the people on the account they were matched to, and `unavailable`
+// when this run could not have a semantic search at all, so it does not ask again.
+export type Search = { at: string; question: string; roles: string[]; seniority?: string[]; limit: number; found: number; newPeople: number; missReason?: string; error?: string; semantic?: { query: string; keys: string[]; leads?: SemanticLead[]; unavailable?: boolean } };
 export type OrgRow = {
   id: string;
   name: string;
@@ -189,7 +209,9 @@ export type Run = {
   claimedAt?: string;
   // Paid lookups started in this run, counted against the run's allowances: contact fields and portraits
   // for the buying group, and the batches and follow-up lookups of an org chart photo pass launched for it.
-  lookups: { email: number; phone: number; photo?: number; orgPhotoBatches?: number; orgPhotoGaps?: number };
+  // `sourceReads` and `githubReads` count the public pages and GitHub requests the signals research made.
+  // `semanticSearches` counts the semantic people searches the run sent to the provider.
+  lookups: { email: number; phone: number; photo?: number; orgPhotoBatches?: number; orgPhotoGaps?: number; sourceReads?: number; githubReads?: number; semanticSearches?: number };
   // The contact fields a lookup was started for in this run, as "<person key>:<field>", so none is bought twice.
   tried?: string[];
   // Held while one server reads the reporting tree for this run, so every other server working the run
@@ -200,6 +222,133 @@ export type Run = {
 };
 export type Coverage = { role: string; status: 'covered' | 'searched' | 'waiting' | 'limited'; people: string[]; note: string };
 export type Gap = { at: string; question: string; reason: string };
+
+// ---------------------------------------------------------------- Signals
+// What the signals research found in public sources (lib/signals.ts). Everything here was read by this
+// server in a run: a source is kept only when the page was fetched and the quoted passage is on it, or,
+// for a page a signed-out reader cannot open, when a provider's own result for that page holds it (a
+// receipt, below).
+//
+// How a source stands to the account decides what it can support. Only the first four can show that the
+// company itself uses a tool. A page about the company's product working with a tool, or the company's
+// own marketing, says what it sells and nothing about how its engineers work.
+//   employee_statement   a named person at the company, in their own words: a post, a talk, an interview
+//   company_engineering  the company's engineering blog, docs, changelog or handbook
+//   own_repository       a file or commit in a repository of an organisation confirmed as the company's
+//   job_posting          the company's own job description
+//   vendor_claim         a tool vendor naming the company as a customer. The vendor's claim, dated
+//   press                a third party reporting on the company
+//   product_integration  the company's product integrates with, supports or resells the tool
+//   marketing            the company's marketing or sales page
+export type SourceRelation = 'employee_statement' | 'company_engineering' | 'own_repository' | 'job_posting' | 'vendor_claim' | 'press' | 'product_integration' | 'marketing';
+export type SignalSource = {
+  // The page a rep opens, and the same address in the form sources are compared by.
+  url: string;
+  canonical: string;
+  title?: string;
+  // Where it was published, as a reader would name it: "GitHub", "X", "LinkedIn", or the site's host.
+  publisher: string;
+  // When the source was published or last changed, as far as the source says: YYYY, YYYY-MM or YYYY-MM-DD.
+  // Absent when the page gives no date. The day it was read is `readAt`, and never stands in for this.
+  date?: string;
+  // The words on the page this source is cited for, as they were found there.
+  passage: string;
+  // Who wrote or said it, when the page names them. `key` is set when that name is one person on the account.
+  author?: { name: string; role?: string; key?: string };
+  relation: SourceRelation;
+  // Who or what the passage supports, in one plain sentence.
+  supports: string;
+  readAt: string;
+  // How the passage was confirmed: "page" when this server read the page itself, "provider" when the
+  // page needs a sign-in and a provider's result for it holds the passage. `provider` names that provider.
+  // Absent on sources saved before receipts existed, which were all read as pages.
+  checked?: 'page' | 'provider';
+  provider?: string;
+};
+// What a provider returned for one public item, kept so the item can be cited when its page cannot be
+// read without a sign-in: a LinkedIn post, comment or job, or a post on X. A receipt is written by the
+// server from the provider's response and never from anything a model wrote. It holds the permalink, the
+// item's own words, and the author and date when the provider gave them. It serves the run it was
+// written in: a refresh searches again.
+export type SourceReceipt = {
+  url: string;
+  canonical: string;
+  provider: string;
+  // What the item is, in the provider's terms: "post", "comment", "job".
+  kind?: string;
+  text: string;
+  author?: { name: string; role?: string };
+  // YYYY-MM-DD, YYYY-MM or YYYY, as the provider states it.
+  date?: string;
+  at: string;
+  runId: string;
+};
+export type SignalPerson = { name: string; key?: string };
+export type Finding = {
+  id: string;
+  title: string;
+  // What the sources add up to, in one or two sentences a rep reads. `unknown` is what they leave open.
+  summary: string;
+  unknown?: string;
+  kind: string;
+  strength: 'strong' | 'moderate' | 'weak';
+  // When it happened or falls due, when the sources say. Otherwise the latest dated source stands for it.
+  date?: string;
+  people: SignalPerson[];
+  team?: string;
+  sources: SignalSource[];
+  recordedAt: string;
+  // The last run that read its sources again, and when.
+  confirmedAt: string;
+  runId: string;
+};
+// One tool at one team. The same tool at two teams is two records, because adoption is a fact about a
+// team: a pilot in one group says nothing about the group beside it.
+export type AgenticTool = {
+  id: string;
+  name: string;
+  vendor?: string;
+  category: string;
+  // The team the sources name, or "Company-wide" only when a source says so. "Not stated" otherwise.
+  team: string;
+  //   in_use      a first-party source shows current use
+  //   pilot       a bounded trial with a stated scope
+  //   evaluating  the company says it is assessing the tool
+  //   mentioned   named by an employee or a job post, with no statement of use
+  //   reported    only a vendor or the press says so
+  //   declined    a first-party source says it was tried and dropped, or ruled out
+  adoption: 'in_use' | 'pilot' | 'evaluating' | 'mentioned' | 'reported' | 'declined';
+  use: string;
+  people: SignalPerson[];
+  questions: string[];
+  sources: SignalSource[];
+  recordedAt: string;
+  confirmedAt: string;
+  runId: string;
+};
+// A GitHub organisation looked up for the account. `confirmed` says what ties it to the company: its
+// profile lists the account's domain, or a page on the company's own site links to it.
+export type GithubOrg = { name: string; website?: string; confirmed?: 'profile' | 'site'; checkedAt: string };
+export type Signals = {
+  status: 'pending' | 'available' | 'error';
+  // The run that last worked on them, and when it recorded its outcome.
+  runId: string;
+  startedAt: string;
+  finishedAt?: string;
+  detail?: string;
+  findings: Finding[];
+  tools: AgenticTool[];
+  orgs: GithubOrg[];
+  // Provider results of the open run that a source can be confirmed against. Absent until one is saved.
+  receipts?: SourceReceipt[];
+  // The finding the research names as the strongest current one. The rest are read by date.
+  top?: string;
+  stopReason?: string;
+};
+// Who to write to and what about, as the account agent put it together from the verified people and the
+// findings. One person, one or two sentences, and the findings they rest on. `whyNow` is present only
+// when a cited finding dates the reason. Nothing here is a draft: the rep writes the message.
+export type Outreach = { person: string; message: string; whyNow?: string; findings: string[]; at: string; runId: string };
 export type Identity = {
   status: 'pending' | 'resolved' | 'unresolved' | 'error';
   source: string;
@@ -242,6 +391,10 @@ export type Account = {
   coverage: Coverage[];
   gaps: Gap[];
   stopReason?: string;
+  // Absent on an account no run has researched public signals for, which includes every record saved
+  // before that research existed, and every scripted pass. The page then says they are not collected.
+  signals?: Signals;
+  outreach?: Outreach;
 };
 
 // ---------------------------------------------------------------- Location

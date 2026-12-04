@@ -341,10 +341,17 @@ export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx 
         </span>
         {k === topKey() && <TopTag />}
       </span>
+      {/* Who the signal is about: a person on the account, or the team or the people its sources name. */}
       {owner && (
         <span className="c-owner">
-          <Portrait k={s.person} size={20} />
-          <span>{people[s.person].name}</span>
+          {s.person ? (
+            <>
+              <Portrait k={s.person} size={20} />
+              <span>{people[s.person].name}</span>
+            </>
+          ) : (
+            <span className="quiet">{s.about}</span>
+          )}
         </span>
       )}
       <span className="c-meta">
@@ -371,8 +378,9 @@ export const SignalHead = ({ owner }: { owner?: boolean }) => (
   </div>
 );
 // A section with nothing in it says which it is: nothing recorded, or nothing collected for this account.
-export const NoSignals = () => <p className="blank">{model().unsupported('intent') ?? 'No intent signals recorded.'}</p>;
-export const NoTools = () => <p className="blank">{model().unsupported('tools') ?? 'No confirmed tool'}</p>;
+// An account that researches a section and holds nothing in it says why in its own words.
+export const NoSignals = () => <p className="blank">{model().unsupported('intent') ?? model().account.emptySignals ?? 'No signals recorded.'}</p>;
+export const NoTools = () => <p className="blank">{model().unsupported('tools') ?? model().account.emptyTools ?? 'No confirmed tool'}</p>;
 export const NoPosts = () => <p className="blank">{model().unsupported('posts') ?? 'No posts recorded.'}</p>;
 
 // ---------------------------------------------------------------- Posts
@@ -794,7 +802,7 @@ const Unknown = ({ children = 'Unknown' }: { children?: string }) => <span class
 const TopTag = () => <Pill tone="blue">Top signal</Pill>;
 // Sources as a list of cards. Each opens as the next layer of the inspector.
 const SourceCards = ({ keys, href }: { keys: string[]; href: (key: string) => string }) => {
-  const { evidence, sourceName } = model();
+  const { evidence, sourceName, sourceWhen } = model();
   return (
     <ul className="sheet-card">
       {keys.map((key) => (
@@ -805,7 +813,7 @@ const SourceCards = ({ keys, href }: { keys: string[]; href: (key: string) => st
               {sourceName(key)}
             </Stay>
             <span className="grow" />
-            <When date={evidence[key].date} />
+            <When date={evidence[key].date} label={sourceWhen(key)} />
           </div>
           <p className="post-text">{evidence[key].context || evidence[key].quote}</p>
         </li>
@@ -855,6 +863,8 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
   const onRelated = view === 'related' && n > 0;
   const upcoming = fallsDue(k);
   const w = has(workflows, s.workflow) ? workflows[s.workflow] : null;
+  // The team the signal names, or its owner's. A signal with no owner names its team under About.
+  const team: string = s.person ? s.team || people[s.person].team || '' : '';
   const tabs = (
     <nav className="sheet-tabs" aria-label="Signal views">
       <Stay href={nav.at(k)} replace aria-current={onRelated ? undefined : 'page'}>
@@ -880,7 +890,7 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
         </h2>
         <div className="sheet-actions">
           <OpenSource href={nav.source(k, first)} />
-          {hasDraft(s.person) && (
+          {s.person && hasDraft(s.person) && (
             <Link className="btn lg" href={draftHref(s.person, { signal: k })}>
               {draftLabel[draftChannel(s.person)]}
             </Link>
@@ -891,17 +901,21 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
       {!onRelated && (
         <SheetFields
           rows={[
-            [upcoming ? 'Due' : 'Date', <When date={s.date} label={shortDate(s.date)} key="d" />],
+            [upcoming ? 'Due' : 'Date', <When date={s.date} label={s.when ?? shortDate(s.date)} key="d" />],
             ['Source', <SourceLink k={first} href={nav.source(k, first)} key="s" />],
-            [
-              'Owner',
-              nav.person ? (
-                <SheetWho k={s.person} href={nav.person(k, s.person)} note={firstSentence(people[s.person].short)} key="o" />
-              ) : (
-                <SheetWho k={s.person} href={to('people', s.person)} page note={firstSentence(people[s.person].short)} key="o" />
-              ),
-            ],
-            ['Team', people[s.person].team],
+            // Who the signal is about. A person on the account opens their record. A signal about a team,
+            // or about people the account does not hold, names them as its sources do.
+            s.person
+              ? [
+                  'Owner',
+                  nav.person ? (
+                    <SheetWho k={s.person} href={nav.person(k, s.person)} note={firstSentence(people[s.person].short)} key="o" />
+                  ) : (
+                    <SheetWho k={s.person} href={to('people', s.person)} page note={firstSentence(people[s.person].short)} key="o" />
+                  ),
+                ]
+              : s.about && ['About', s.about],
+            team && ['Team', team],
             w && [
               'Workflow',
               <span className="sheet-who" key="w">
@@ -912,7 +926,7 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
               </span>,
             ],
             ['Reading', s.reading],
-            ['Unconfirmed', s.gap],
+            s.gap && ['Unconfirmed', s.gap],
             ['In snapshot', account.snapshot],
           ]}
         />
@@ -920,6 +934,12 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
       {!onRelated && (
         <SheetSec title="Excerpt">
           <blockquote className="sheet-quote">“{evidence[first].quote}”</blockquote>
+        </SheetSec>
+      )}
+      {/* A signal that rests on several sources lists them all here when it has no Related view to list them in. */}
+      {!onRelated && n === 0 && s.evidence.length > 1 && (
+        <SheetSec title="Sources" n={s.evidence.length}>
+          <SourceCards keys={s.evidence} href={(key) => nav.source(k, key)} />
         </SheetSec>
       )}
       {n > 0 && (
@@ -938,10 +958,14 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
                 <Stay className="stretch rel-title" href={nav.at(o)} swap>
                   {signals[o].title}
                 </Stay>
-                <div className="rel-who">
-                  <Portrait k={signals[o].person} size={18} />
-                  {people[signals[o].person].name}
-                </div>
+                {signals[o].person ? (
+                  <div className="rel-who">
+                    <Portrait k={signals[o].person} size={18} />
+                    {people[signals[o].person].name}
+                  </div>
+                ) : signals[o].about ? (
+                  <div className="rel-who">{signals[o].about}</div>
+                ) : null}
               </li>
             ))}
             {cited.map((key: string) => (
@@ -1254,7 +1278,7 @@ function OverviewPost({ state }: { state: SheetState }) {
         more={
           <p className="sheet-note">
             <Link className="link" href={to('posts', k)}>
-              Open in Posts
+              Open in Signals
             </Link>
           </p>
         }
@@ -1279,7 +1303,9 @@ export function PostSheet({ k, keep, keys }: Ctx & { k: string; keys?: string[] 
 }
 
 // ------------------------------------------------ Source
-// A source is a saved snapshot. Its path is shown as text because the fixture has no live page behind it.
+// A source is the record of one page: where it is, when it was published, the passage it is cited for and
+// what that passage supports. The sample's sources are saved snapshots, so their path is shown as text. A
+// source read from the web for a researched account has a page behind it, and links to it.
 type Use = { href: string; label: string; where: string; page?: boolean };
 function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: Use[] }) {
   const { evidence, sourceName } = model();
@@ -1291,14 +1317,26 @@ function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: U
           <Pill>{s.type}</Pill>
         </div>
         <h2 id="sheet-title">{sourceName(k)}</h2>
+        {s.url && (
+          <div className="sheet-actions">
+            <a className="btn primary lg" href={s.url} target="_blank" rel="noreferrer">
+              Open page
+              <Line name="out" size={14} />
+            </a>
+          </div>
+        )}
       </div>
       <SheetFields
         rows={[
-          s.author && ['Author', author],
+          // An author on the account opens their record. Anyone else is named as the source names them.
+          s.author ? ['Author', author] : s.byline && ['Author', s.byline],
           ['Source', <span className="with-icon" key="s"><SourceIcon k={k} size={14} />{s.source}</span>],
-          ['Date', s.date],
-          ['Saved from', <span className="mono wrap-any" key="p">{s.path}</span>],
-          s.context && ['Notes', s.context],
+          // A source that states no date says so. It is never given the day it was read.
+          ['Date', s.dateText ?? s.date],
+          s.url
+            ? ['Page', <a className="link wrap-any" href={s.url} target="_blank" rel="noreferrer" key="p">{s.path}</a>]
+            : ['Saved from', <span className="mono wrap-any" key="p">{s.path}</span>],
+          s.context && [s.url ? 'Supports' : 'Notes', s.context],
         ]}
       />
       <SheetSec title="Excerpt">
@@ -1324,7 +1362,7 @@ function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: U
           </ul>
         </SheetSec>
       )}
-      <p className="sheet-note quiet">Saved snapshot. The fixture has no live page to open.</p>
+      {!s.url && <p className="sheet-note quiet">Saved snapshot. The fixture has no live page to open.</p>}
     </>
   );
 }
@@ -1333,13 +1371,13 @@ function OverviewSource({ state }: { state: SheetState }) {
   const k = state.evidence!,
     s = evidence[k];
   const uses: Use[] = [
-    ...(posts.includes(k) && state.post !== k ? [{ href: sheetHref({ post: k }), label: 'Post by ' + people[s.author].name, where: 'Posts' }] : []),
+    ...(posts.includes(k) && state.post !== k ? [{ href: sheetHref({ post: k }), label: 'Post by ' + people[s.author].name, where: tabLabel.posts }] : []),
     ...signalKeys()
       .filter((key) => signals[key].evidence.includes(k) && state.signal !== key)
-      .map((key) => ({ href: sheetHref({ signal: key }), label: signals[key].title, where: 'Intent' })),
+      .map((key) => ({ href: sheetHref({ signal: key }), label: signals[key].title, where: tabLabel.intent })),
     ...Object.entries(toolsUsed)
       .filter(([, t]) => t.evidence.includes(k))
-      .map(([key, t]) => ({ href: to('tools', key), label: t.name, where: 'Agentic tools' })),
+      .map(([key, t]) => ({ href: to('tools', key), label: t.name, where: tabLabel.tools })),
   ];
   return (
     <Sheet {...overviewFrame(state)} focusKey={'source:' + k}>
@@ -1352,9 +1390,12 @@ function OverviewSource({ state }: { state: SheetState }) {
 export function SourceSheet({ k, closeHref, back }: { k: string; closeHref: string; back?: Back }) {
   const { evidence, people, posts, signalKeys, signals, to, toolsUsed } = model();
   const s = evidence[k];
+  // The record this source is layered on is not listed among its uses: a signal by its address, and a
+  // post, which opens over its list, by the post its address names.
   const under = back?.href.split('?')[0];
+  const underPost = new URLSearchParams(back?.href.split('?')[1] ?? '').get('post');
   const uses: Use[] = [
-    ...(posts.includes(k) ? [{ href: to('posts', k), label: 'Post by ' + people[s.author].name, where: tabLabel.posts }] : []),
+    ...(posts.includes(k) && underPost !== k ? [{ href: to('posts', k), label: 'Post by ' + people[s.author].name, where: tabLabel.posts }] : []),
     ...signalKeys()
       .filter((key) => signals[key].evidence.includes(k))
       .map((key) => ({ href: to('intent', key), label: signals[key].title, where: tabLabel.intent })),
@@ -1374,7 +1415,7 @@ export function SourceSheet({ k, closeHref, back }: { k: string; closeHref: stri
 // ------------------------------------------------ Tools, workflows and vendors
 const toolTone = (k: string) => (model().toolsUsed[k].signal === 'Pilot' ? 'amber' : k === 'devin' ? 'blue' : '');
 export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: string[] }) {
-  const { evidence, people, to, toolsUsed, workflows } = model();
+  const { evidence, hasRecord, people, to, toolsUsed, workflows } = model();
   const t = toolsUsed[k],
     first = t.evidence[0],
     post = t.feedbackPost && evidence[t.feedbackPost];
@@ -1436,7 +1477,7 @@ export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: stri
       <SheetSec title="Open questions" n={t.questions.length}>
         <Questions scope={k} items={t.questions} />
       </SheetSec>
-      {t.category === 'Cloud agent' && (
+      {t.category === 'Cloud agent' && hasRecord('tools', 'comparisons') && (
         <p className="sheet-note">
           <Link className="link" href={to('tools', 'comparisons')}>
             Vendor comparisons
@@ -1840,6 +1881,52 @@ export const FactPanels = ({ k }: { k: string }) =>
 // A person's extra rows for the list on their own page: the value, with any note under it.
 export const extraRows = (k: string): [string, ReactNode][] =>
   (model().people[k].rows ?? []).map((row: ExtraRow): [string, ReactNode] => [row.label, <ExtraValue row={row} key={row.label} />]);
+
+// ------------------------------------------------ Recommended outreach
+// The overview's recommendation: one person, one or two sentences on what to raise with them, and the
+// signals that rests on. The person opens their record and each signal opens with its sources. A reason to
+// write now is shown only when the account holds one. Nothing here is a draft.
+export function Outreach({ selected }: { selected?: string }) {
+  const { account, outreach, people, sheetHref, signals } = model();
+  const o = outreach();
+  if (!o) return <p className="blank">{account.emptyOutreach ?? 'No recommendation yet.'}</p>;
+  const on = selected === o.person;
+  return (
+    <>
+      <ul className="rows">
+        <li className={'row rowlink profile-row' + (on ? ' selected' : '')}>
+          <Portrait k={o.person} size={28} />
+          <span className="grow">
+            <Stay className="stretch name" href={sheetHref({ person: o.person })} swap={Boolean(selected)} aria-current={on ? 'true' : undefined}>
+              {people[o.person].name}
+            </Stay>
+            <span className="sub">{people[o.person].title}</span>
+          </span>
+          <Role k={o.person} />
+        </li>
+      </ul>
+      <div className="outreach">
+        <p>{o.text}</p>
+        {o.whyNow && (
+          <p>
+            <span className="quiet">Why now</span> {o.whyNow}
+          </p>
+        )}
+        {o.signals.length > 0 && (
+          <ul>
+            {o.signals.map((key) => (
+              <li key={key}>
+                <Stay className="src" href={sheetHref({ signal: key })}>
+                  {signals[key].title}
+                </Stay>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </>
+  );
+}
 
 // ------------------------------------------------ Overview
 // The overview shows the top layer of its address: a signal, the person behind it, a post or a saved source.

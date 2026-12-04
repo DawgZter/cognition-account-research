@@ -76,9 +76,10 @@ export function Role({ k }: { k: string }) {
   return p.role ? <Pill tone={p.roleTone ?? roleTone[p.role]}>{p.role}</Pill> : null;
 }
 export const Count = ({ n }: { n: number }) => <span className="count">{n}</span>;
-export const Dot = ({ signal = '' }: { signal?: string }) => (
-  <i className={'dot' + (signal === 'Pilot' ? ' amber' : signal === 'Unknown' || signal === 'Unconfirmed' ? ' hollow' : '')} />
-);
+// How firmly a tool is known to be used. A pilot is amber. A tool that is only named, only reported by
+// someone else, or no longer used is hollow, as an unknown is.
+const hollowSignals = ['Unknown', 'Unconfirmed', 'Mentioned', 'Reported', 'Declined'];
+export const Dot = ({ signal = '' }: { signal?: string }) => <i className={'dot' + (signal === 'Pilot' ? ' amber' : hollowSignals.includes(signal) ? ' hollow' : '')} />;
 export const Who = ({ k, size = 18, className = 'who', href, children }: { k: string; size?: number; className?: string; href?: string; children?: ReactNode }) => (
   <Link className={className} href={href ?? model().to('people', k)} prefetch={false} scroll={!href}>
     <Portrait k={k} size={size} />

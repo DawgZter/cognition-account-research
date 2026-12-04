@@ -5,7 +5,7 @@ import { domainInput, roleInput } from '../../../../lib/tool-input.ts';
 
 export default defineTool({
   description:
-    'Publish a person to the account page with their buying role and a line of context for the rep: what they do and why to reach out. Only a person a lookup returned can be published: pass the key from find_people, or the id of an org chart row. Owner, Evaluator, Champion, Sponsor and Approver are refused unless the role’s basis is evidence.',
+    'Publish a person to the account page with their buying role and a line of context for the rep: what they do and why to reach out. Only a person a lookup returned can be published: pass the key from find_people, or the id of an org chart row. find_people_semantic gives one or the other for each profile it could confirm, and neither for a lead. Owner, Evaluator, Champion, Sponsor and Approver are refused unless the role’s basis is evidence.',
   inputSchema: z
     .object({
       domain: domainInput,

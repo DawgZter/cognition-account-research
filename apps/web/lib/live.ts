@@ -59,6 +59,29 @@ export type OrgTree = {
   nodes: OrgTreeNode[];
 };
 export type Step = { at: string; label: string; status: 'running' | 'done' | 'failed' | 'skipped'; detail?: string; source?: string };
+// What the signals research found in public sources (see apps/agent/lib/store.ts). Every source was read
+// by the agent's server and holds the passage quoted from it. `relation` is how the source stands to the
+// company, `date` is what the source itself states (a year, a month or a day) and is absent when it
+// states none, and `readAt` is when it was read.
+export type SignalSource = {
+  url: string;
+  canonical: string;
+  title?: string;
+  publisher: string;
+  date?: string;
+  passage: string;
+  author?: { name: string; role?: string; key?: string };
+  relation: string;
+  supports: string;
+  readAt: string;
+};
+export type SignalPerson = { name: string; key?: string };
+export type Finding = { id: string; title: string; summary: string; unknown?: string; kind: string; strength: 'strong' | 'moderate' | 'weak'; date?: string; people: SignalPerson[]; team?: string; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
+// One tool at one team. `adoption` is as far as its sources go: in_use, pilot, evaluating, mentioned, reported or declined.
+export type AgenticTool = { id: string; name: string; vendor?: string; category: string; team: string; adoption: string; use: string; people: SignalPerson[]; questions: string[]; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
+export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; tools: AgenticTool[]; top?: string; stopReason?: string };
+// Who to write to and what about, as the account agent put it together. `findings` are the ones it rests on.
+export type Outreach = { person: string; message: string; whyNow?: string; findings: string[]; at: string; runId: string };
 export type LiveAccount = {
   schema: number;
   domain: string;
@@ -69,7 +92,9 @@ export type LiveAccount = {
   run: { id: string; kind: 'first' | 'refresh'; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; mode: 'agent' | 'scripted'; model: string; sessionId?: string; startedAt: string; updatedAt: string; finishedAt?: string; error?: string; summary?: string; steps: Step[]; tried?: string[] };
   history: { id: string; kind: string; status: string; mode: string; model: string; startedAt: string; finishedAt?: string; error?: string }[];
   people: Record<string, LivePerson>;
-  searches: { at: string; question: string; roles: string[]; found: number; newPeople: number; missReason?: string; error?: string }[];
+  // `semantic` is present on a search of profiles by responsibility, which asks for no roles: the sentence
+  // searched and the profiles it returned. Only their number is read here.
+  searches: { at: string; question: string; roles: string[]; found: number; newPeople: number; missReason?: string; error?: string; semantic?: { query: string; leads?: unknown[] } }[];
   orgChart: {
     status: 'not_run' | 'pending' | 'available' | 'unavailable' | 'error';
     source: string;
@@ -95,6 +120,10 @@ export type LiveAccount = {
   coverage: { role: string; status: 'covered' | 'searched' | 'waiting' | 'limited'; people: string[]; note: string }[];
   gaps: { at: string; question: string; reason: string }[];
   stopReason?: string;
+  // Absent on a record no run researched public signals for: every record saved before that research
+  // existed, and every scripted pass. The pages then say they are not collected.
+  signals?: Signals;
+  outreach?: Outreach;
   // Set by this reader, never stored: the record came from the snapshot bundled with the app, not the live store.
   bundled?: true;
 };

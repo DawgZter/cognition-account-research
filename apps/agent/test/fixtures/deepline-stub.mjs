@@ -28,7 +28,38 @@ const byRole = (roles) =>
   : /productivity|platform/i.test(roles.join()) ? [person('Edsger', 'Dijkstra', 'Head of Developer Productivity')]
   : [person('Barbara', 'Liskov', 'Staff Software Engineer'), person('Ada', 'Lovelace', 'Chief Technology Officer')];
 
+// Exa's people search, as Deepline's atomic exa_search tool returns it: a profile per result, with the
+// profile's text as a highlight and Exa's own record of the person as an entity. The profiles name their
+// employer and nothing here is scoped to a domain. Katherine and Vera are on the stub's people list (staff
+// and an investor), Edsger is who the role search returns for developer productivity, Linus is on nothing,
+// Margaret left the company, and this Grace is a third person with a name two rows already share.
+const exaProfile = (name, handle, jobs) => {
+  const [firstName, ...rest] = name.split(' ');
+  const heading = (job) => `### ${job.title} - ${job.page ? `[${job.company}](https://www.linkedin.com/company/${job.page})` : job.company}${job.to ? '' : ' (Current)'}`;
+  const text = ['# ' + name, '', jobs[0].title, '', '## Experience', '', ...jobs.flatMap((job) => [heading(job), '', `Mar ${job.from.slice(0, 4)} - ${job.to ? 'Jan ' + job.to.slice(0, 4) : 'Present'} (some time)`, '', ...(job.says ? [job.says, ''] : []), 'Department: Engineering and Technical • Level: Mid', ''])];
+  return {
+    id: 'https://exa.ai/library/person/' + handle,
+    title: name,
+    url: 'https://linkedin.com/in/' + handle,
+    highlights: [text.join('\n')],
+    entities: [{ id: 'https://exa.ai/library/person/' + handle, type: 'person', version: 1, properties: { name, firstName, lastName: rest.join(' '), location: 'London, United Kingdom', workHistory: jobs.map((job) => ({ title: job.title, location: null, dates: { from: job.from, to: job.to ?? null }, company: { id: null, name: job.company } })) } }],
+  };
+};
+const here = (title, says, extra = {}) => ({ title, company: 'Example Systems', page: 'example', from: '2024-03-01', says, ...extra });
+const exaPeople = [
+  exaProfile('Katherine Johnson', 'katherine-johnson', [here('Staff Software Engineer', 'Maintains the build system and the CI pipeline for the engineering team.')]),
+  exaProfile('Edsger Dijkstra', 'edsger-dijkstra', [here('Head of Developer Productivity', 'Runs the developer productivity team.')]),
+  exaProfile('Vera Rubin', 'vera-rubin', [{ title: 'General Partner', company: 'Rubin Capital', from: '2015-01-01' }, here('Investor')]),
+  // The company is named on the profile and not linked to its page.
+  exaProfile('Linus Torvalds', 'linus-torvalds', [here('Build Engineer', 'Keeps the release pipeline running.', { page: null })]),
+  exaProfile('Margaret Hamilton', 'margaret-hamilton', [{ title: 'Chief Engineer', company: 'Apollo Labs', from: '2024-02-01' }, here('Build Engineer', 'Ran the build system.', { from: '2019-01-01', to: '2024-01-01' })]),
+  exaProfile('Grace Hopper', 'grace-hopper-3', [here('Release Engineer')]),
+];
+// Deepline checks a tool's input before the provider sees it, and refuses a field the tool does not declare.
+const exaFields = ['query', 'category', 'type', 'numResults', 'contents'];
+
 const outputs = {
+  exa_search: () => ({ requestId: 'stub', resolvedSearchType: '', results: /nobody/i.test(input.query) ? [] : exaPeople.slice(0, input.numResults ?? 10), costDollars: { total: 0.004 } }),
   'prebuilt/company-to-info': () =>
     input.domain === 'missing.example'
       ? { company_name: null, company_found: false, miss_reason: 'no_match' }
@@ -107,6 +138,18 @@ if (process.env.DEEPLINE_STUB_FAIL === play) {
   writeFileSync(flag('--receipt-out'), JSON.stringify({ status: 'failed', id: 'run_stub', error: { message: 'stubbed provider failure' } }));
   process.exit(1);
 }
-// The real CLI wraps a play's result, so the stub does too.
-writeFileSync(flag('--json-out'), JSON.stringify({ output: outputs[play]() }));
+// An atomic tool is not a play. The CLI takes no --max-credits for one, and the tool refuses input it does
+// not declare, as it refused Crustdata's `search` and `mode`. Both fail here the way they fail live.
+const refused =
+  play !== 'exa_search' ? null
+  : args.includes('--max-credits') ? "error: unknown option '--max-credits'"
+  : Object.keys(input).some((field) => !exaFields.includes(field)) || input.category !== 'people' || input.type !== 'neural' || input.contents?.highlights !== true
+    ? 'Validation failed for integration payload: ' + JSON.stringify(input)
+    : null;
+if (refused) {
+  writeFileSync(flag('--receipt-out'), JSON.stringify({ status: 'failed', id: null, name: 'exa_search (tool)', error: { message: refused, code: 'VALIDATION_ERROR' } }));
+  process.exit(1);
+}
+// The real CLI wraps a play's result, so the stub does too. A tool's result is the provider's answer as it came.
+writeFileSync(flag('--json-out'), JSON.stringify(play === 'exa_search' ? outputs[play]() : { output: outputs[play]() }));
 writeFileSync(flag('--receipt-out'), JSON.stringify({ status: 'completed', id: 'run_stub', credits: 0, error: null }));

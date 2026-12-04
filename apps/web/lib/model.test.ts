@@ -405,3 +405,50 @@ test('account search lists an exact record title first, and that first row is th
   // With nothing typed the list is the index as built.
   assert.deepEqual(results(''), index);
 });
+
+test('signals and posts share the Signals tab, and an address under either old tab has one to land on', () => {
+  // One tab where there were two. No tab is called Intent or Posts.
+  assert.deepEqual(sample.tabs.map(([key, label]) => key + ':' + label), [':Overview', 'signals:Signals', 'tools:Agentic tools', 'people:People', 'org:Org chart', 'activity:Activity']);
+  // A signal is the tab's own record. Records filed under `intent` get the same address.
+  assert.equal(to('signals'), '/halden-freight/signals');
+  assert.equal(to('signals', 'deadline'), '/halden-freight/signals/deadline');
+  assert.equal(to('intent', 'deadline', { evidence: 'blog' }), '/halden-freight/signals/deadline?evidence=blog');
+  assert.equal(to('intent'), '/halden-freight/signals');
+  // A post opens over the tab and keeps whatever the list was narrowed by.
+  assert.equal(to('posts'), '/halden-freight/signals');
+  assert.equal(to('posts', 'dates'), '/halden-freight/signals?post=dates');
+  assert.equal(to('posts', 'dates', { filter: 'x', author: 'priya' }), '/halden-freight/signals?filter=x&author=priya&post=dates');
+  assert.equal(to('posts', null, { filter: 'x', q: 'java' }), '/halden-freight/signals?filter=x&q=java');
+  // Every other section is addressed as before.
+  assert.equal(to('tools', 'factory', { evidence: 'build' }), '/halden-freight/tools/factory?evidence=build');
+  // Run records and sources name a section by what its record is filed under. Each reads as Signals.
+  for (const run of Object.values(runs)) for (const [name, key] of run.outputs) if (['intent', 'posts'].includes(section(name))) assert.match(to(section(name), key), /^\/halden-freight\/signals(\/|\?post=)/);
+  assert.equal(hasRecord('signals', 'deadline'), true);
+  assert.equal(hasRecord('signals', 'dates'), false);
+});
+
+test('the recommended outreach is one person, a short note and the signals it rests on', () => {
+  const outreach = sample.outreach()!;
+  assert.equal(outreach.person, 'marcus');
+  assert.ok(people[outreach.person] && buyingGroup.includes(outreach.person));
+  // One or two sentences, and nothing that reads as a message to send.
+  assert.ok(outreach.text.split(/(?<=[.!?])\s+/).length <= 2, outreach.text);
+  assert.doesNotMatch(outreach.text, /^(hi|hello|dear)\b|subject:/i);
+  // It rests on signals the account holds, and each of those has a source to open.
+  assert.deepEqual(outreach.signals, ['staffing', 'deadline']);
+  for (const key of outreach.signals) assert.ok(signals[key] && evidence[signals[key].evidence[0]], key);
+  // A reason to write now is there only because a signal it cites is dated.
+  assert.ok(outreach.whyNow && outreach.signals.some((key) => signals[key].date));
+  // A signal the account no longer holds is not linked, and an account with no recommendation has none.
+  const saved = account.outreach;
+  try {
+    account.outreach = { ...saved, signals: ['staffing', 'gone'] };
+    assert.deepEqual(sample.outreach()!.signals, ['staffing']);
+    account.outreach = { ...saved, person: 'nobody' };
+    assert.equal(sample.outreach(), null);
+    account.outreach = undefined;
+    assert.equal(sample.outreach(), null);
+  } finally {
+    account.outreach = saved;
+  }
+});

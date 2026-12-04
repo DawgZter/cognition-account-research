@@ -66,7 +66,14 @@ const record: any = {
     // Found and never published, so it is no part of the account's pages.
     dorothy: person('dorothy', 'Dorothy Vaughan', 'VP of Sales', { publishedAt: undefined }),
   },
-  searches: [{ at: '2026-12-07T10:00:30.000Z', question: 'Who evaluates developer tooling?', roles: ['Developer Productivity'], found: 2, newPeople: 2 }],
+  searches: [
+    // A role search, for two roles.
+    { at: '2026-12-07T10:00:30.000Z', question: 'Who evaluates developer tooling?', roles: ['Developer Productivity', 'Platform Engineering'], found: 2, newPeople: 2 },
+    // Searches of profiles by responsibility: they ask for no roles, and keep the sentence searched.
+    { at: '2026-12-07T10:00:40.000Z', question: 'Who looks after the build tooling?', roles: [], limit: 8, found: 1, newPeople: 0, semantic: { query: 'maintains the build system and the CI pipeline', keys: ['annie'], leads: [{ rank: 1, name: 'Annie Easley' }, { rank: 2, name: 'Someone Else' }, { rank: 3, name: 'A Third' }] } },
+    { at: '2026-12-07T10:00:50.000Z', question: 'Who runs migrations?', roles: [], limit: 8, found: 0, newPeople: 0, missReason: 'no profile returned is confirmed at the company', semantic: { query: 'plans and runs large code migrations', keys: [], leads: [{ rank: 1, name: 'Someone Else' }] } },
+    { at: '2026-12-07T10:00:55.000Z', question: 'Who runs migrations?', roles: [], limit: 8, found: 0, newPeople: 0, error: 'exa_search did not return a result: the provider is paused.', semantic: { query: 'leads the modernisation of legacy services', keys: [] } },
+  ],
   orgChart: {
     status: 'available',
     source: 'ZoomInfo org chart',
@@ -148,6 +155,16 @@ test('the same tabs, records and search work over a researched account', () => {
   const log = m.account.runLog;
   assert.deepEqual(log.lookups.map((step: any) => [step.label, step.result]), [['Resolve the company', 'Northwind Robotics'], ['Phone for Mae Jemison', 'No provider candidates']]);
   assert.equal(log.notes.first.key, 'annie');
+  // A role search lists the roles it asked for. A search by responsibility lists the sentence it searched,
+  // never an empty cell, and counts the profiles confirmed at the company out of those returned.
+  assert.deepEqual(log.searches.map((search: any) => [search.question, search.roles, search.result]), [
+    ['Who evaluates developer tooling?', 'Developer Productivity · Platform Engineering', '2 matched, 2 new'],
+    ['Who looks after the build tooling?', '“maintains the build system and the CI pipeline”', '1 of 3 profiles confirmed at the company'],
+    ['Who runs migrations?', '“plans and runs large code migrations”', 'No current match (no profile returned is confirmed at the company)'],
+    ['Who runs migrations?', '“leads the modernisation of legacy services”', 'Failed: exa_search did not return a result: the provider is paused.'],
+  ]);
+  // Two searches may answer one question, so a row is keyed by what it searched as well.
+  assert.equal(new Set(log.searches.map((search: any) => search.key)).size, 4);
   // A person the research never published is named in the notes and has no profile to open.
   assert.deepEqual(log.notes.coverage[0].people, [{ key: 'annie', name: 'Annie Easley' }, { name: 'Dorothy Vaughan' }]);
   // The org chart has no reporting lines, so it is rows by department and tier, and nobody has a manager.
@@ -250,6 +267,165 @@ test('a section nothing collects is empty and says so, and nothing is borrowed f
   for (const value of borrowed) assert.ok(!shown.includes(value), 'shows the sample’s ' + value);
   // And the sample is still whole beside it.
   assert.deepEqual([sample.base, Object.keys(sample.people).length, sample.intentKeys().length, sample.unsupported('intent'), sample.live], ['/halden-freight', 8, 6, undefined, undefined]);
+});
+
+// ---------------------------------------------------------------- Signals, agentic tools and the recommendation
+// The same record once a run has researched public sources for it, in the shape the agent saves
+// (apps/agent/lib/store.ts): findings with their sources, tools by team, and the recommended outreach.
+const cited = (url: string, publisher: string, passage: string, over: object = {}) => ({
+  url,
+  canonical: url.replace(/^https:\/\/(www\.)?/, ''),
+  publisher,
+  passage,
+  relation: 'company_engineering',
+  supports: 'The platform group is retiring its Java 8 services.',
+  readAt: '2026-12-07T10:02:00.000Z',
+  ...over,
+});
+const blog = cited('https://northwind.example/engineering/java-8', 'northwind.example', 'We are retiring every Java 8 service by June 30.', { title: 'Retiring Java 8', date: '2026-04-02' });
+const xPost = cited('https://x.com/maej/status/18', 'X', 'The last twelve services are the hard ones.', { relation: 'employee_statement', date: '2026-06-05', author: { name: 'Mae Jemison', key: 'mae' }, supports: 'Mae Jemison says the last services are the hard ones.' });
+const talk = cited('https://conf.example.org/talks/42', 'conf.example.org', 'Our review queue tripled this year.', { relation: 'employee_statement', date: '2026', author: { name: 'Mary Jackson', role: 'Staff Engineer' }, supports: 'A staff engineer says the review queue tripled.' });
+const repoFile = cited('https://github.com/northwind/platform/blob/HEAD/AGENTS.md', 'GitHub', 'Agents read this file on every task.', { relation: 'own_repository', supports: 'The platform repository is set up for coding agents.' });
+const vendorPage = cited('https://vendor.example.dev/customers/northwind', 'vendor.example.dev', 'Northwind rolled it out to every engineer.', { relation: 'vendor_claim', date: '2026-03', supports: 'The vendor names Northwind as a customer.' });
+const stamp = { recordedAt: '2026-12-07T10:03:00.000Z', confirmedAt: '2026-12-07T10:03:00.000Z', runId: 'run-2' };
+const earlier = { recordedAt: '2026-12-01T09:00:30.000Z', confirmedAt: '2026-12-01T09:00:30.000Z', runId: 'run-1' };
+const researched = (change: (account: any) => void = () => {}) =>
+  changed(record, (account) => {
+    account.signals = {
+      status: 'available',
+      runId: 'run-2',
+      startedAt: '2026-12-07T10:00:10.000Z',
+      finishedAt: '2026-12-07T10:04:50.000Z',
+      top: 'java-8',
+      findings: [
+        { id: 'queue', title: 'Review queue tripled this year', summary: 'A staff engineer says the review queue tripled.', kind: 'Workload', strength: 'moderate', people: [{ name: 'Mary Jackson' }], team: 'Platform', sources: [talk], ...stamp },
+        { id: 'java-8', title: 'Platform is retiring its Java 8 services by June 30', summary: 'Every Java 8 service has a retirement date of June 30.', unknown: 'How many services are left.', kind: 'Deadline', strength: 'strong', date: '2026-06-30', people: [{ name: 'Mae Jemison', key: 'mae' }], team: 'Platform', sources: [blog, xPost], ...stamp },
+        { id: 'agents', title: 'The platform repository is set up for coding agents', summary: 'The repository carries instructions that coding agents read.', kind: 'Tooling', strength: 'weak', people: [], sources: [repoFile], ...earlier },
+      ],
+      tools: [
+        { id: 'cursor-like--company-wide', name: 'Editor agent', category: 'Coding agent', team: 'Company-wide', adoption: 'reported', use: 'A vendor page says every engineer has it.', people: [], questions: [], sources: [vendorPage], ...stamp },
+        { id: 'cloud-agent--platform', name: 'Cloud agent trial', vendor: 'A vendor', category: 'Cloud agent', team: 'Platform', adoption: 'pilot', use: 'A six-week trial on dependency upgrades.', people: [{ name: 'Mae Jemison', key: 'mae' }], questions: ['Who decides after the trial?'], sources: [xPost], ...stamp },
+        { id: 'cloud-agent--not-stated', name: 'Cloud agent trial', category: 'Cloud agent', team: 'Not stated', adoption: 'in_use', use: 'The platform repository carries agent instructions.', people: [], questions: [], sources: [repoFile], ...earlier },
+      ],
+    };
+    account.outreach = { person: 'mae', message: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: 'The retirement date is June 30.', findings: ['java-8', 'gone'], at: '2026-12-07T10:04:55.000Z', runId: 'run-2' };
+    change(account);
+  });
+
+test('signals are listed strongest first and then by date, each with every source it rests on', () => {
+  const s = researched();
+  const key = (path: string) => Object.keys(s.evidence).find((k) => s.evidence[k].path === path)!;
+  // The finding the research named leads. The rest follow by date, and one with no stated date comes last.
+  assert.deepEqual(s.intentKeys(), ['java-8', 'queue', 'agents']);
+  assert.equal(s.topKey(), 'java-8');
+  // Left unnamed, the best supported and most recent one leads.
+  assert.deepEqual(researched((account) => void delete account.signals.top).intentKeys(), ['java-8', 'queue', 'agents']);
+  assert.deepEqual(researched((account) => void (account.signals.top = 'agents')).intentKeys(), ['agents', 'java-8', 'queue']);
+  // A deadline shows when it falls due. A year alone is shown as the year, and a signal whose sources
+  // state no date says so and is never given the day it was read.
+  assert.deepEqual(s.intentKeys().map((k) => s.signalWhen(k)), ['Due 30 Jun', '2026', 'Undated']);
+  assert.deepEqual([s.signals['java-8'].date, s.signals.queue.date, s.signals.agents.undated], ['30 Jun 2026', 'Jan 2026', true]);
+  // Each signal says what the sources add up to and what they leave open.
+  assert.deepEqual([s.signals['java-8'].kind, s.signals['java-8'].reading, s.signals['java-8'].gap], ['Deadline', 'Every Java 8 service has a retirement date of June 30.', 'How many services are left.']);
+  // Who it is about: a person on the account opens their record. Anyone else, and a team, is named.
+  assert.deepEqual([s.signals['java-8'].person, s.signals['java-8'].people, s.signals.queue.person, s.signals.queue.about, s.signals.agents.about], ['mae', ['mae'], undefined, 'Mary Jackson · Platform', undefined]);
+
+  // One finding, several sources. Each is a record of its own: the page, its date, the passage, what the
+  // passage supports, and who wrote it.
+  assert.deepEqual(s.signals['java-8'].evidence, [key('northwind.example/engineering/java-8'), key('x.com/maej/status/18')]);
+  const page = s.evidence[key('northwind.example/engineering/java-8')];
+  assert.deepEqual(
+    [page.source, page.label, page.url, page.date, page.dateText, page.type, page.quote, page.context, page.author, page.byline],
+    ['northwind.example', 'Retiring Java 8', 'https://northwind.example/engineering/java-8', '2 Apr 2026', '2 Apr 2026', 'Engineering page', 'We are retiring every Java 8 service by June 30.', 'The platform group is retiring its Java 8 services.', undefined, undefined],
+  );
+  // The author of a source is their own record when they are on the account, and a name when they are not.
+  const post = s.evidence[key('x.com/maej/status/18')];
+  assert.deepEqual([post.author, post.byline, post.label, post.type, post.date], ['mae', undefined, 'Mae Jemison on X', 'Employee statement', '5 Jun 2026']);
+  const said = s.evidence[key('conf.example.org/talks/42')];
+  assert.deepEqual([said.author, said.byline, said.date, said.dateText, s.sourceWhen(key('conf.example.org/talks/42'))], [undefined, 'Mary Jackson, Staff Engineer', 'Jan 2026', '2026', '2026']);
+  const file = s.evidence[key('github.com/northwind/platform/blob/HEAD/AGENTS.md')];
+  assert.deepEqual([file.dateText, s.sourceWhen(key('github.com/northwind/platform/blob/HEAD/AGENTS.md')), file.type], ['Not stated', 'Undated', 'Repository']);
+  assert.deepEqual(Object.keys(s.evidence).map((k) => s.sourceKind(k)).sort(), ['company', 'doc', 'doc', 'github', 'x']);
+  // A source two records rest on is one record, opened from either.
+  assert.equal(Object.keys(s.evidence).length, 5);
+  assert.equal(s.toolsUsed['cloud-agent--platform'].evidence[0], key('x.com/maej/status/18'));
+  // Only an https address is ever made a link.
+  const unsafe = researched((account) => void (account.signals.findings[1].sources[0] = { ...blog, url: 'javascript:alert(1)' }));
+  assert.deepEqual(Object.values(unsafe.evidence).map((source: any) => source.url).filter((url) => url && !url.startsWith('https://')), []);
+  assert.equal(Object.values(unsafe.evidence).filter((source: any) => source.url === undefined).length, 1);
+
+  // Signals are records of the Signals tab, in search, and on the run that recorded them.
+  assert.equal(s.to('intent', 'java-8'), base + '/signals/java-8');
+  assert.ok(s.hasRecord('signals', 'queue') && s.hasRecord('intent', 'agents') && !s.hasRecord('signals', 'gone'));
+  assert.deepEqual(s.searchScopes.map(([scope]) => scope), ['signals', 'people', 'tools', 'org', 'facts']);
+  assert.deepEqual(s.runFor('run-2').outputs, [['people', 'annie'], ['people', 'mae'], ['intent', 'queue'], ['intent', 'java-8'], ['tools', 'cursor-like--company-wide'], ['tools', 'cloud-agent--platform']]);
+  for (const [name, record] of s.runFor('run-2').outputs) assert.ok(s.hasRecord(name, record), name + '/' + record);
+  // Nothing is said to be uncollected once it is, and posts stay no section of their own.
+  assert.deepEqual([s.unsupported('intent'), s.unsupported('tools'), s.unsupported('posts'), s.posts], [undefined, undefined, 'Not collected yet.', []]);
+  assert.deepEqual(s.tabs, tabs);
+});
+
+test('agentic tools are one record per tool and team, labelled by how far their sources go', () => {
+  const s = researched();
+  // In use first, then a pilot, then what only someone else reports. The same tool at two teams is two records.
+  assert.deepEqual(s.confirmedTools().map(([k, t]) => [k, t.signal, t.summary]), [
+    ['cloud-agent--not-stated', 'In use', 'The platform repository carries agent instructions.'],
+    ['cloud-agent--platform', 'Pilot', 'Platform · A six-week trial on dependency upgrades.'],
+    ['cursor-like--company-wide', 'Reported', 'Company-wide · A vendor page says every engineer has it.'],
+  ]);
+  assert.deepEqual(s.unverifiedTools(), []);
+  const pilot = s.toolsUsed['cloud-agent--platform'];
+  assert.deepEqual(pilot.details, [['Team', 'Platform'], ['Adoption', 'Pilot'], ['Used for', 'A six-week trial on dependency upgrades.'], ['Vendor', 'A vendor'], ['Named', { person: 'mae' }]]);
+  assert.deepEqual([pilot.questions, pilot.category], [['Who decides after the trial?'], 'Cloud agent']);
+  // A tool no source places at a team says the team is not known.
+  assert.deepEqual(s.toolsUsed['cloud-agent--not-stated'].details[0], ['Team', null]);
+  // The tab is headed by the same categories for every researched account, also the ones nothing was found in.
+  assert.deepEqual(s.categories.map((category: any) => category.name), ['Cloud agent', 'Coding agent', 'Code review', 'Workflow automation']);
+  assert.deepEqual([s.coveredCategories(), s.toolResults('').cards.map((card) => card.findings.length)], [2, [2, 1, 0, 0]]);
+  // Searching the tab by a team finds the tool at that team, and not the same tool where no team is stated.
+  assert.deepEqual(s.toolResults('platform').cards.map((card) => [card.name, card.findings.map(([k]) => k)]), [['Cloud agent', ['cloud-agent--platform']]]);
+  assert.equal(s.hasRecord('tools', 'comparisons'), false);
+});
+
+test('the recommended outreach names one published person, with the signals it rests on', () => {
+  const s = researched();
+  // One person, the agent's note as written, a reason to write now, and only the signals the account holds.
+  assert.deepEqual(s.outreach(), { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: 'The retirement date is June 30.', signals: ['java-8'] });
+  // The person recommended need not be the author of a source. Annie wrote none of them.
+  const other = researched((account) => void (account.outreach.person = 'annie'));
+  assert.equal(other.outreach()!.person, 'annie');
+  assert.ok(Object.values(other.evidence).every((source: any) => source.author !== 'annie'));
+  // Someone the research never published is not recommended, and nothing stands in for them.
+  assert.equal(researched((account) => void (account.outreach.person = 'dorothy')).outreach(), null);
+  assert.equal(researched((account) => void delete account.outreach).outreach(), null);
+  // The signals about a person are on that person's page too.
+  assert.deepEqual(s.signalKeys().filter((k) => s.signals[k].person === 'mae' || s.signals[k].evidence.some((source: string) => s.evidence[source].author === 'mae')), ['java-8']);
+  // No account holds a draft, a subject line or a rep to sign one.
+  assert.deepEqual([s.account.rep, Object.keys(s.people).some((k) => s.hasDraft(k))], [undefined, false]);
+});
+
+test('a section that was researched and is empty says why, and only work in flight reads as that', () => {
+  const none = (change: (account: any) => void) =>
+    researched((account) => {
+      Object.assign(account.signals, { findings: [], tools: [], top: undefined });
+      delete account.outreach;
+      change(account);
+    });
+  const settled = none(() => {});
+  assert.deepEqual([settled.account.emptySignals, settled.account.emptyTools, settled.account.emptyOutreach], ['No signals found in public sources.', 'No agentic tool found in public sources.', 'No recommendation yet.']);
+  assert.deepEqual([settled.intentKeys(), settled.confirmedTools(), settled.unsupported('intent'), settled.categories.length], [[], [], undefined, 4]);
+  // While the run is open and the research has not recorded its outcome, it is reading.
+  const reading = none((account) => {
+    account.signals.status = 'pending';
+    account.run = { ...account.run, status: 'running', finishedAt: undefined, updatedAt: new Date().toISOString() };
+  });
+  assert.deepEqual([reading.account.emptySignals, reading.account.emptyTools, reading.account.emptyOutreach], ['Reading public sources.', 'Reading public sources.', 'Research is still running.']);
+  // Left pending by a run that has ended, it is not reading. Research that stopped says what happened.
+  assert.equal(none((account) => void (account.signals.status = 'pending')).account.emptySignals, 'No signals found in public sources.');
+  const stopped = none((account) => Object.assign(account.signals, { status: 'error', detail: 'The run stopped before the signals research finished.' }));
+  assert.equal(stopped.account.emptySignals, 'The run stopped before the signals research finished.');
+  // A record no run researched signals for keeps saying they are not collected.
+  assert.deepEqual([m.account.emptySignals, m.account.emptyTools, m.unsupported('intent')], [undefined, undefined, 'Not collected yet.']);
 });
 
 // ---------------------------------------------------------------- A people list, and the overview
@@ -377,9 +553,10 @@ test('a contract or freelance position is shown as an engagement, not staff, on 
 
 test('the overview is the sample’s for every account, with no summary of its own', () => {
   // No account carries a summary block or a note for the foot of its overview. The overview draws the
-  // same blocks for all of them: Intent and Agentic tools beside Posts, then the buying group and the org chart.
+  // same blocks for all of them: Signals and Agentic tools beside the recommended outreach, then the buying
+  // group and the org chart.
   assert.deepEqual([listed.account.brief, listed.account.notCollected, m.account.brief, m.account.notCollected], [undefined, undefined, undefined, undefined]);
-  assert.deepEqual([sample.account.brief, sample.account.notCollected, sample.tabs.length], [undefined, undefined, 7]);
+  assert.deepEqual([sample.account.brief, sample.account.notCollected, sample.tabs.length], [undefined, undefined, 6]);
   // Nor does a researched account narrate itself. It has no footnote under its pages, and no line on a
   // person's record about which lookup returned them or their photo. The sample keeps the footnote that
   // says its data is fictional.
@@ -397,9 +574,19 @@ test('the overview is the sample’s for every account, with no summary of its o
   const overview = readFileSync(resolve(import.meta.dirname, '..', 'app', '[account]', '(account)', 'page.tsx'), 'utf8');
   assert.deepEqual(
     [...overview.matchAll(/<(?:Panel\s+title="([^"]+)"|(OrgPanel)\b)/g)].map((match) => match[1] ?? match[2]),
-    ['Intent', 'Agentic tools', 'Posts and tweets', 'Buying group', 'OrgPanel'],
+    ['Signals', 'Agentic tools', 'Recommended outreach', 'Buying group', 'OrgPanel'],
   );
   assert.doesNotMatch(overview, /AccountBrief|notCollected/);
+  // No block or tab is called Intent or Posts, and the two old tabs only send their addresses on to Signals.
+  assert.doesNotMatch(overview, /title="(Intent|Posts[^"]*)"/);
+  assert.ok(!tabs.some(([key, label]) => ['intent', 'posts'].includes(key) || /intent|posts/i.test(label)));
+  for (const old of ['intent', 'posts']) {
+    const route = readFileSync(resolve(import.meta.dirname, '..', 'app', '[account]', '(account)', old, '[[...id]]', 'page.tsx'), 'utf8');
+    assert.match(route, /redirect\(m\.to\(/, old);
+    assert.doesNotMatch(route, /<Panel|<Sheet|SignalRow|PostRow/, old);
+  }
+  // An account with no recommendation says so in a few words, and one whose research is running says that.
+  assert.deepEqual([m.outreach(), m.account.emptyOutreach], [null, 'No recommendation yet.']);
   // A section nothing is collected for keeps its tab and its block. Each says so in one line, and has nothing to list.
   assert.deepEqual(listed.tabs, tabs);
   for (const name of ['intent', 'tools', 'posts']) assert.ok(listed.unsupported(name)!.length <= 80 && !listed.unsupported(name)!.includes('\n'), name);

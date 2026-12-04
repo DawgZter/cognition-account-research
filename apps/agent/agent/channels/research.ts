@@ -14,6 +14,7 @@ import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/doma
 import { modelChoice } from '../../lib/model.ts';
 import { peopleLimit } from '../../lib/people.ts';
 import { admitRun, contactAllowance, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
+import { githubAllowance, githubStatus, sourceAllowance } from '../../lib/signals.ts';
 import { newRun, storeKind, updateAccount } from '../../lib/store.ts';
 import { theOrgStatus } from '../../lib/theorg.ts';
 import { orgChartLimit } from '../../lib/zoominfo.ts';
@@ -58,7 +59,7 @@ function notReady() {
 // (review_account) before it spends anything. Nothing here retries a lookup on the agent's behalf.
 const requestFor = (domain: string, kind: 'first' | 'refresh') =>
   kind === 'refresh'
-    ? `Refresh the account at domain ${domain}. Keep what the account page already has. Start by reading where the account stands, which lists what an earlier run left unfinished: contact fields nobody looked up or that missed, a reporting tree not read, org chart rows still waiting for a photo. Then recheck the company, look for people who are still missing, and choose which of the unfinished lookups are worth making now. Nothing is retried unless you ask for it.`
+    ? `Refresh the account at domain ${domain}. Keep what the account page already has. Start by reading where the account stands, which lists what an earlier run left unfinished: contact fields nobody looked up or that missed, a reporting tree not read, org chart rows still waiting for a photo. Then recheck the company, look for people who are still missing, have the public signals read again, and choose which of the unfinished lookups are worth making now. Nothing is retried unless you ask for it.`
     : `Research the account at domain ${domain}. This is the first pass for this account.`;
 
 export default defineChannel<SessionState, { state: SessionState }>({
@@ -93,7 +94,9 @@ export default defineChannel<SessionState, { state: SessionState }>({
         serviceTier: choice.serviceTier ?? null,
         store: storeKind(),
         // Research runs without The Org. An account then has no reporting tree, and its page says so.
-        providers: { deepline: deeplineStatus().via, people: orgChartSource(), photoPass: photoPassMode(), reportingLines: theOrgStatus().via },
+        // Signals research reads public pages through Eve's own fetch and searches through the model's
+        // provider, so it needs no key. GitHub is asked unsigned unless a token is set.
+        providers: { deepline: deeplineStatus().via, people: orgChartSource(), photoPass: photoPassMode(), reportingLines: theOrgStatus().via, github: githubStatus(), signals: { pageReadsPerRun: sourceAllowance(), githubRequestsPerRun: githubAllowance() } },
         limits: {
           runsPerDay: dailyRuns(),
           peopleMaxRows: peopleLimit(),

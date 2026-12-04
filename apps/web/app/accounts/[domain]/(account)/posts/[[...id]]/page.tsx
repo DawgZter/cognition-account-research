@@ -1,1 +1,1 @@
-export { default, generateMetadata } from '../../../../../[account]/(account)/posts/[[...id]]/page.tsx';
+export { default, metadata } from '../../../../../[account]/(account)/posts/[[...id]]/page.tsx';
