@@ -8,7 +8,7 @@ export const account = {
   slug: 'halden-freight',
   domain: 'haldenfreight.com',
   description: 'Freight brokerage and logistics software',
-  snapshot: '18 Jun 2026',
+  snapshot: '3 Dec 2026',
   // Run times are shown in the account's own zone.
   timezone: 'CT',
   mark: { glyph: 'halden' },
@@ -45,7 +45,7 @@ export const account = {
   outreach: {
     person: 'marcus',
     text: 'Marcus owns staffing for the Dispatch v1 migration and asked in public how others have staffed one like it. Ask who would need to approve a pilot batch.',
-    whyNow: 'Dispatch v1 retires on June 30.',
+    whyNow: 'Dispatch v1 retires on December 15.',
     signals: ['staffing', 'deadline'],
   },
 };
@@ -67,7 +67,7 @@ export const people = {
     context:
       'Owns the Java 8 migration. Asked peers how to staff the work while platform roles stay vacant.',
     draft:
-      'Your Dispatch migration plan mentions 214 libraries and a June 30 deadline. I’d like to scope a first batch for Devin.',
+      'Your Dispatch migration plan mentions 214 libraries and a December 15 deadline. I’d like to scope a first batch for Devin.',
     question: 'Which libraries could a pilot upgrade without adding to the review queue?',
     evidence: ['blog', 'staffing'],
     workflow: 'migration',
@@ -103,11 +103,11 @@ export const people = {
     phone: 'Pending lookup',
     handle: '@priyaraman',
     short: 'Set the Java 8 deadline. Holds the engineering budget.',
-    subject: 'The June 30 Dispatch deadline',
+    subject: 'The December 15 Dispatch deadline',
     context: 'Owns the engineering budget and set the Java 8 retirement deadline.',
     draft:
-      'Your June 30 deadline for Dispatch caught my attention. A first batch of library upgrades could give Marcus an estimate for the remaining work.',
-    question: 'What progress by June 30 would justify a second batch of upgrades?',
+      'Your December 15 deadline for Dispatch caught my attention. A first batch of library upgrades could give Marcus an estimate for the remaining work.',
+    question: 'What progress by December 15 would justify a second batch of upgrades?',
     evidence: ['interview', 'dates', 'org'],
     workflow: 'migration',
   },
@@ -213,27 +213,27 @@ export const evidence = {
   blog: {
     source: 'Engineering blog',
     path: 'haldenfreight.example/engineering/retiring-dispatch-v1',
-    date: '6 Jun 2026',
+    date: '21 Nov 2026',
     author: 'marcus',
     type: 'Buyer statement',
     quote:
       'Retiring Dispatch v1: 1.1 million lines, 214 internal libraries, one deadline. If you have staffed a migration like this, I would like to hear how.',
-    context: 'June 30 retirement deadline. Marcus owns staffing for the 214-library migration.',
+    context: 'December 15 retirement deadline. Marcus owns staffing for the 214-library migration.',
   },
   dates: {
     source: 'X',
     path: 'x.example/priyaraman/status/0612',
-    date: '12 Jun 2026',
+    date: '27 Nov 2026',
     author: 'priya',
     type: 'Buyer statement',
     quote:
       'Four months in. The most useful thing we did was put a date on the Java 8 work. Dates make debt real.',
-    context: 'Priya set the deadline. The engineering blog gives the date as June 30.',
+    context: 'Priya set the deadline. The engineering blog gives the date as December 15.',
   },
   review: {
     source: 'X',
     path: 'x.example/tomasarrieta/status/0528',
-    date: '28 May 2026',
+    date: '12 Nov 2026',
     author: 'tomas',
     type: 'Practitioner opinion',
     quote: 'Reviewing my 38th dependency upgrade this month. They all look the same.',
@@ -242,7 +242,7 @@ export const evidence = {
   metric: {
     source: 'LinkedIn',
     path: 'linkedin.example/posts/dana/pilot-metrics',
-    date: '14 May 2026',
+    date: '29 Oct 2026',
     author: 'dana',
     type: 'Evaluator statement',
     quote: 'We now judge every developer tool on one number: merged pull requests per engineer.',
@@ -251,16 +251,16 @@ export const evidence = {
   interview: {
     source: 'Freight Tech Weekly',
     path: 'freighttechweekly.example/interviews/halden-cto',
-    date: '14 May 2026',
+    date: '29 Oct 2026',
     author: 'priya',
     type: 'Buyer interview',
     quote: 'I was hired to pay the debt down on a schedule, not someday.',
-    context: 'Priya joined in February to lead engineering modernization.',
+    context: 'Priya joined in August to lead engineering modernization.',
   },
   staffing: {
     source: 'LinkedIn',
     path: 'linkedin.example/posts/marcus/platform-staffing',
-    date: '30 Apr 2026',
+    date: '15 Oct 2026',
     author: 'marcus',
     type: 'Buyer statement',
     quote: 'We are not backfilling platform roles this half. Doing more with the team we have.',
@@ -269,25 +269,25 @@ export const evidence = {
   jobs: {
     source: 'Careers page',
     path: 'haldenfreight.example/careers/engineering',
-    date: '15 Jun 2026',
+    date: '30 Nov 2026',
     type: 'Listing comparison',
-    quote: 'Engineering openings: 41 on March 17. Engineering openings: 9 on June 15.',
+    quote: 'Engineering openings: 41 on September 1. Engineering openings: 9 on November 30.',
     context: '32 fewer openings in 90 days. Reasons for individual closures unknown.',
   },
   queue: {
     source: 'GitHub',
     label: 'Dispatch pull requests',
     path: 'github.example/halden/dispatch/pulls',
-    date: '18 Jun 2026',
+    date: '3 Dec 2026',
     type: 'Repository observation',
-    quote: 'Awaiting review: 15 changes on March 26, 61 changes on June 18.',
+    quote: 'Awaiting review: 15 changes on September 10, 61 changes on December 3.',
     context:
       'The comparison covers the sampled Dispatch repositories. It includes dependency updates and application changes.',
   },
   factory: {
     source: 'Build Tools pilot note',
     path: 'haldenfreight.example/build-tools/droid-evaluation',
-    date: '16 Jun 2026',
+    date: '1 Dec 2026',
     author: 'wen',
     type: 'Pilot owner feedback',
     quote:
@@ -298,7 +298,7 @@ export const evidence = {
   claude: {
     source: 'X',
     path: 'x.example/tomasarrieta/status/0611',
-    date: '11 Jun 2026',
+    date: '26 Nov 2026',
     author: 'tomas',
     type: 'Practitioner statement',
     quote:
@@ -309,7 +309,7 @@ export const evidence = {
     source: 'Pull request review',
     label: 'carrier-sdk #418',
     path: 'github.example/halden/carrier-sdk/pull/418',
-    date: '17 Jun 2026',
+    date: '2 Dec 2026',
     type: 'Repository observation',
     quote:
       'CodeRabbit requested a null check in the dispatch route adapter. A Dispatch maintainer pushed the fix and approved the pull request.',
@@ -319,7 +319,7 @@ export const evidence = {
   workspace: {
     source: 'Workspace brief',
     path: 'haldenfreight.example/carrier-app/devin-workspace',
-    date: '12 Jun 2026',
+    date: '27 Nov 2026',
     author: 'jude',
     type: 'Workspace admin statement',
     quote:
@@ -329,7 +329,7 @@ export const evidence = {
   procurement: {
     source: 'Purchasing guide',
     path: 'haldenfreight.example/procurement/software',
-    date: '11 Jun 2026',
+    date: '26 Nov 2026',
     type: 'Account record',
     quote: 'Lena signs software contracts above $50K.',
     context: 'Contract threshold: $50,000. Pilot amount unknown.',
@@ -337,7 +337,7 @@ export const evidence = {
   policy: {
     source: 'Security checklist',
     path: 'haldenfreight.example/security/code-access-pilots',
-    date: '10 Jun 2026',
+    date: '25 Nov 2026',
     author: 'ingrid',
     type: 'Review requirement',
     quote:
@@ -347,7 +347,7 @@ export const evidence = {
   org: {
     source: 'Engineering brief',
     path: 'haldenfreight.example/engineering/leadership',
-    date: '11 Jun 2026',
+    date: '26 Nov 2026',
     type: 'Account record',
     quote:
       'Priya owns the engineering budget. Platform, Developer Productivity, Product Engineering and Security report to the CTO. Dispatch sits under Marcus and Build Tools under Dana.',
@@ -370,7 +370,7 @@ for (const [key, p] of Object.entries(people)) {
   evidence['linkedin-' + key] = {
     source: 'LinkedIn profile',
     path: 'linkedin.example/in/' + profileNames[key],
-    date: '11 Jun 2026',
+    date: '26 Nov 2026',
     author: key,
     type: 'Profile record',
     quote: p.name + ' · ' + p.title + ' · Halden Freight',
@@ -381,7 +381,7 @@ for (const [key, p] of Object.entries(people)) {
     evidence['x-' + key] = {
       source: 'X profile',
       path: 'x.example/' + p.handle.slice(1),
-      date: '11 Jun 2026',
+      date: '26 Nov 2026',
       author: key,
       type: 'Profile record',
       quote: p.name + ' · ' + p.handle,
@@ -395,7 +395,7 @@ Object.assign(evidence, {
     source: 'Build queue',
     label: 'Build Tools pull requests',
     path: 'github.example/halden/build-tools/pulls',
-    date: '17 Jun 2026',
+    date: '2 Dec 2026',
     type: 'Repository observation',
     quote:
       'Droid opened 23 pull requests and 14 merged over six weeks. Median wait for human review: 2.6 days. The repository has 31 open issues.',
@@ -404,7 +404,7 @@ Object.assign(evidence, {
   sandboxes: {
     source: 'BuildConf talk',
     path: 'buildconf.example/sessions/halden-build-tools',
-    date: '28 May 2026',
+    date: '12 Nov 2026',
     author: 'wen',
     type: 'Pilot owner statement',
     quote:
@@ -414,7 +414,7 @@ Object.assign(evidence, {
   workspaceStats: {
     source: 'Workspace activity',
     path: 'haldenfreight.example/carrier-app/devin-usage',
-    date: '17 Jun 2026',
+    date: '2 Dec 2026',
     type: 'Workspace record',
     quote:
       'Carrier App: 6 seats, 41 sessions and 17 merged pull requests in 30 days. All sessions were started by an engineer.',
@@ -424,7 +424,7 @@ Object.assign(evidence, {
     source: 'Repository configuration',
     label: 'shipper-web reviews',
     path: 'github.example/halden/shipper-web/blob/main/greptile.json',
-    date: '17 Jun 2026',
+    date: '2 Dec 2026',
     type: 'Repository observation',
     quote: 'Greptile configuration and review comments in shipper-web.',
     context: 'Product Engineering repository. Contract owner unknown.',
@@ -433,7 +433,7 @@ Object.assign(evidence, {
     source: 'Commit history',
     label: 'carrier-sdk commit history',
     path: 'github.example/halden/carrier-sdk/commits',
-    date: '18 Jun 2026',
+    date: '3 Dec 2026',
     type: 'Repository observation',
     quote: 'A Claude co-author line appears on 31% of sampled carrier-sdk commits in the last 90 days.',
     context: 'Repository scope: carrier-sdk. Assisted commits do not identify seat count.',
@@ -442,7 +442,7 @@ Object.assign(evidence, {
     source: 'CI workflow',
     label: 'carrier-sdk CI workflow',
     path: 'github.example/halden/carrier-sdk/blob/main/.github/workflows/model.yml',
-    date: '18 Jun 2026',
+    date: '3 Dec 2026',
     type: 'Weak signal',
     quote: 'The workflow references OPENROUTER_API_KEY.',
     context: 'CI configuration only. Active traffic and the consuming agent are unknown.',
@@ -467,7 +467,7 @@ export const signals = {
   staffing: {
     title: 'VP Platform asked peers how they staffed a similar migration',
     kind: 'Public ask',
-    date: '6 Jun 2026',
+    date: '21 Nov 2026',
     evidence: ['blog', 'staffing'],
     person: 'marcus',
     workflow: 'migration',
@@ -481,51 +481,51 @@ export const signals = {
   deadline: {
     title: 'Java 8 retirement deadline',
     kind: 'Deadline',
-    date: '30 Jun 2026',
+    date: '15 Dec 2026',
     evidence: ['blog', 'dates'],
     person: 'marcus',
     workflow: 'migration',
-    reading: 'Platform could pilot a batch of Java 8 upgrades before June 30.',
-    gap: 'Remaining library count as of June 18.',
-    subject: 'Dispatch v1 before June 30',
+    reading: 'Platform could pilot a batch of Java 8 upgrades before December 15.',
+    gap: 'Remaining library count as of December 3.',
+    subject: 'Dispatch v1 before December 15',
     draft:
-      'Your post on retiring Dispatch v1 gives the work one deadline, and Priya wrote that putting a date on the Java 8 work made the debt real. I’d like to scope a batch of upgrades that could run before June 30.',
+      'Your post on retiring Dispatch v1 gives the work one deadline, and Priya wrote that putting a date on the Java 8 work made the debt real. I’d like to scope a batch of upgrades that could run before December 15.',
     question: 'How many of the 214 libraries are still to be upgraded?',
   },
   backlog: {
     title: 'Changes awaiting review rose from 15 to 61',
-    qualifier: 'since 26 Mar, sampled Dispatch repos',
+    qualifier: 'since 10 Sep, sampled Dispatch repos',
     kind: 'Workload',
-    date: '18 Jun 2026',
+    date: '3 Dec 2026',
     evidence: ['queue', 'review', 'rabbit'],
     person: 'tomas',
     workflow: 'maintenance',
-    reading: 'Dispatch has 46 more changes awaiting review than in March.',
+    reading: 'Dispatch has 46 more changes awaiting review than in September.',
     gap: 'Share of the backlog attributable to dependency upgrades.',
     subject: 'The Dispatch review queue',
     draft:
-      'The Dispatch repositories we sampled had 15 changes awaiting review on March 26 and 61 on June 18. You also mentioned reviewing your 38th dependency upgrade in a month.',
+      'The Dispatch repositories we sampled had 15 changes awaiting review on September 10 and 61 on December 3. You also mentioned reviewing your 38th dependency upgrade in a month.',
     question: 'How much of that queue is dependency upgrades?',
   },
   hiring: {
     title: 'Open engineering roles fell from 41 to 9',
-    qualifier: 'since 17 Mar',
+    qualifier: 'since 1 Sep',
     kind: 'Hiring',
-    date: '15 Jun 2026',
+    date: '30 Nov 2026',
     evidence: ['jobs', 'staffing'],
     person: 'marcus',
     workflow: 'migration',
-    reading: 'Platform backfills are on hold through June.',
+    reading: 'Platform backfills are on hold through December.',
     gap: 'Hiring plans outside Platform.',
     subject: 'Engineering openings and the Dispatch migration',
     draft:
-      'Halden’s careers page listed 41 engineering openings on March 17 and 9 on June 15, and you wrote that Platform is not backfilling roles this half. I’d like to understand what that leaves for the migration.',
+      'Halden’s careers page listed 41 engineering openings on September 1 and 9 on November 30, and you wrote that Platform is not backfilling roles this half. I’d like to understand what that leaves for the migration.',
     question: 'Which migration work is waiting on roles that will not be filled this half?',
   },
   backfill: {
     title: 'Platform Engineering is not backfilling roles this half',
     kind: 'Hiring',
-    date: '30 Apr 2026',
+    date: '15 Oct 2026',
     evidence: ['staffing'],
     person: 'marcus',
     workflow: 'migration',
@@ -539,7 +539,7 @@ export const signals = {
   cto: {
     title: 'New CTO joined to pay down technical debt',
     kind: 'Leadership',
-    date: 'Feb 2026',
+    date: 'Aug 2026',
     evidence: ['interview', 'org'],
     person: 'priya',
     workflow: 'migration',
@@ -753,7 +753,7 @@ export const workflows = {
     owner: 'marcus',
     tools: ['claude', 'rabbit'],
     evidence: ['blog', 'claude', 'rabbit', 'policy'],
-    today: 'Platform owns the library upgrades. Dispatch reviews the changes. June 30 deadline.',
+    today: 'Platform owns the library upgrades. Dispatch reviews the changes. December 15 deadline.',
     mode: 'Proposed remote sessions',
     angle:
       'Assign one library batch to Devin. Run existing CI checks and have Tomás review each change.',
@@ -939,22 +939,22 @@ export const vendorComparisons = {
 export const runs = {
   refresh: {
     name: 'Dispatch refresh',
-    date: '18 Jun 2026',
+    date: '3 Dec 2026',
     time: '09:42',
-    summary: '61 changes awaiting review, up from 15 in March.',
+    summary: '61 changes awaiting review, up from 15 in September.',
     outputs: [
       ['intent', 'backlog'],
       ['footprint', 'maintenance'],
     ],
     evidence: ['queue', 'rabbit'],
     steps: [
-      'Compared the March 26 and June 18 review queues.',
+      'Compared the September 10 and December 3 review queues.',
       'Matched the CodeRabbit review to carrier-sdk.',
     ],
   },
   footprint: {
     name: 'Agentic coding research',
-    date: '17 Jun 2026',
+    date: '2 Dec 2026',
     time: '15:20',
     summary: 'Build Tools pilot, repository reviewers and Carrier App workspace.',
     outputs: [
@@ -973,7 +973,7 @@ export const runs = {
   },
   baseline: {
     name: 'Account research',
-    date: '15 Jun 2026',
+    date: '30 Nov 2026',
     time: '11:08',
     summary: 'Java 8 deadline, five buying-group contacts and three additional people.',
     outputs: [
@@ -985,7 +985,7 @@ export const runs = {
     evidence: ['org', 'blog', 'policy', 'jobs'],
     steps: [
       'Matched Halden Freight to its engineering brief.',
-      'Recorded the June 30 deadline and code-access requirements.',
+      'Recorded the December 15 deadline and code-access requirements.',
       'Identified four contact fields in the buying group.',
     ],
   },

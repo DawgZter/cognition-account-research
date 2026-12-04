@@ -121,13 +121,13 @@ test('Intent leads with the strongest signal and lists five others, latest date 
 });
 
 test('ages count back from the snapshot, never from the clock', () => {
-  assert.equal(account.snapshot, '18 Jun 2026');
-  assert.equal(age('12 Jun 2026'), '6 days');
-  assert.equal(age('28 May 2026'), '3 weeks');
-  assert.equal(age('30 Apr 2026'), '7 weeks');
-  assert.equal(age('30 Jun 2026'), 'in 12 days');
-  assert.equal(age('18 Jun 2026'), '18 Jun');
-  assert.equal(age('Feb 2026'), '4 months');
+  assert.equal(account.snapshot, '3 Dec 2026');
+  assert.equal(age('27 Nov 2026'), '6 days');
+  assert.equal(age('12 Nov 2026'), '3 weeks');
+  assert.equal(age('15 Oct 2026'), '7 weeks');
+  assert.equal(age('15 Dec 2026'), 'in 12 days');
+  assert.equal(age('3 Dec 2026'), '3 Dec');
+  assert.equal(age('Aug 2026'), '4 months');
 });
 
 test('Agentic tools groups findings by category and keeps unknowns', () => {
@@ -184,10 +184,10 @@ test('contact progress opens the buying group still short a work email or phone,
 
 test('only a deadline is labelled due, and other signals keep their plain dates', () => {
   assert.deepEqual(signalKeys().filter(fallsDue), ['deadline']);
-  assert.equal(signalWhen('deadline'), 'Due 30 Jun');
-  assert.equal(signalWhen('staffing'), '6 Jun');
-  assert.equal(signalWhen('backlog'), '18 Jun');
-  assert.equal(signalWhen('cto'), 'Feb');
+  assert.equal(signalWhen('deadline'), 'Due 15 Dec');
+  assert.equal(signalWhen('staffing'), '21 Nov');
+  assert.equal(signalWhen('backlog'), '3 Dec');
+  assert.equal(signalWhen('cto'), 'Aug');
 });
 
 test('posts narrow by channel, author and search together', () => {
@@ -252,8 +252,8 @@ test('a draft opened from a signal or a post carries it into the copy and its so
   const marcus = ['staffing', 'hiring', 'deadline'].map((signal) => draftText('marcus', 'email', { signal }));
   assert.equal(new Set([...marcus, draftText('marcus', 'email')]).size, 4);
   assert.match(marcus[0], /^Subject: Staffing the Dispatch v1 migration\n\nHi Marcus,\n\nYour post on retiring Dispatch v1 asked how others have staffed/);
-  assert.match(marcus[1], /^Subject: Engineering openings and the Dispatch migration\n\n[\s\S]*41 engineering openings on March 17 and 9 on June 15/);
-  assert.match(marcus[2], /^Subject: Dispatch v1 before June 30\n\n[\s\S]*one deadline/);
+  assert.match(marcus[1], /^Subject: Engineering openings and the Dispatch migration\n\n[\s\S]*41 engineering openings on September 1 and 9 on November 30/);
+  assert.match(marcus[2], /^Subject: Dispatch v1 before December 15\n\n[\s\S]*one deadline/);
   for (const [key, s] of Object.entries(signals)) {
     const basis = draftBasis(s.person, { signal: key });
     assert.deepEqual(basis.evidence, s.evidence, key);
@@ -265,10 +265,10 @@ test('a draft opened from a signal or a post carries it into the copy and its so
   }
   // A post is cited as written and is the one source the draft rests on.
   const review = draftBasis('tomas', { post: 'review' });
-  assert.equal(review.opening, 'On 28 May you posted on X: “Reviewing my 38th dependency upgrade this month. They all look the same.”');
+  assert.equal(review.opening, 'On 12 Nov you posted on X: “Reviewing my 38th dependency upgrade this month. They all look the same.”');
   assert.deepEqual(review.evidence, ['review']);
-  assert.match(draftBasis('priya', { post: 'interview' }).opening, /^On 14 May you told Freight Tech Weekly: “I was hired/);
-  assert.match(draftBasis('marcus', { post: 'blog' }).opening, /^On 6 Jun you wrote in the Engineering blog: “Retiring Dispatch v1/);
+  assert.match(draftBasis('priya', { post: 'interview' }).opening, /^On 29 Oct you told Freight Tech Weekly: “I was hired/);
+  assert.match(draftBasis('marcus', { post: 'blog' }).opening, /^On 21 Nov you wrote in the Engineering blog: “Retiring Dispatch v1/);
   // Only the first paragraph of a long note is quoted.
   assert.ok(!draftBasis('wen', { post: 'factory' }).opening.includes('\n'));
   for (const key of posts) assert.ok(draftText(evidence[key].author, 'linkedin', { post: key }).includes(evidence[key].quote.split('\n')[0]), key);
