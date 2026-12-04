@@ -281,6 +281,10 @@ export const releaseCard = (key: string, follower: string) =>
   });
 // One look at the record. The card is sent to Slack only when what it would show has changed, and the
 // follower is finished once the account's run has closed and the card shows how it ended.
+//
+// One change comes with no write to the record: a run that has saved nothing for twenty minutes is drawn
+// as stopped (`stalled` in lib/slack-report.ts), and this look sends that card like any other. The run
+// is still marked open, so the follower keeps looking, and a run that saves again is drawn at work again.
 export async function syncAccount(slack: SlackCall, key: string, follower: string): Promise<Synced> {
   const thread = await readThread(key);
   if (!thread || !thread.messageTs) return { done: true, updated: false, reason: 'The thread holds no card.' };

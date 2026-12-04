@@ -228,6 +228,10 @@ test('the card is the saved record: what is saved is shown, and nothing else', a
   assert.doesNotMatch(words(lapsed), /Why now/);
   assert.equal(lapsed.blocks[2].text.text, message.blocks[2].text.text);
   assert.equal(lapsed.blocks[3].text.text, '*Start with Ada Lovelace*  ·  Chief Technology Officer\nAda owns the platform team. Ask how the SDK v3 migration is staffed.');
+  // The run saved nothing in those four weeks, so it is not shown at work either: where the progress
+  // was, the card says it stopped responding. A later test holds that reading on its own.
+  assert.deepEqual(types(lapsed), ['header', 'section', 'section', 'section', 'actions']);
+  assert.match(lapsed.blocks[1].text.text, /^\*Research stopped responding\*\n/);
 
   // The run closes. The progress goes, what there is to act on stays, and a refresh is offered behind
   // Slack's own confirmation, which says when the account was last researched.
