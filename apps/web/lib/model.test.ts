@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { found, legacyPath, movedSignals, sample, section, sheetStack } from './model.ts';
 import { searchOrder } from './search.ts';
+import { logoUrl, toolDomain, toolMark as markFor } from './tool-logos.ts';
 
 // These checks read the sample account's model.
 const {
@@ -147,6 +148,47 @@ test('Agentic tools groups findings by category and keeps unknowns', () => {
   // Vendors are product knowledge. None of them is an account tool.
   assert.equal(Object.keys(vendors).length, 7);
   for (const key of Object.keys(vendors)) assert.ok(!Object.hasOwn(toolsUsed, key));
+});
+
+test('a tool is drawn with its product’s logo, and with its letter when the product is not known', () => {
+  const domains = (names: string[]) => names.map((name) => toolDomain(name));
+  // The name a source gives a tool is read as a product.
+  assert.deepEqual(domains(['Devin', 'Claude Code', 'Factory Droid', 'CodeRabbit', 'Greptile', 'OpenRouter']), ['devin.ai', 'claude.com', 'factory.com', 'coderabbit.ai', 'greptile.com', 'openrouter.ai']);
+  assert.deepEqual(domains(['OpenAI Codex Cloud', 'GitHub Copilot cloud agent', 'AWS Kiro', 'Amp Orbs', 'Cursor Bugbot', 'Grok Build']), ['openai.com', 'github.com', 'kiro.dev', 'ampcode.com', 'cursor.com', 'grok.com']);
+  assert.deepEqual(domains(['Microsoft 365 Copilot', 'Copilot Studio', 'GitHub Copilot']), ['microsoft.com', 'microsoft.com', 'github.com']);
+  // The product named first wins. A company stands in only where the name is no product.
+  assert.deepEqual(domains(['Cursor with Claude models', 'Amazon Q Developer', 'GitLab Duo']), ['cursor.com', 'amazon.com', 'gitlab.com']);
+  // A product whose name is an ordinary word counts only as the first word, and never inside another word.
+  // A name that is no product has no domain: it is never given somebody else's logo.
+  assert.deepEqual(domains(['Software factory', 'Warp Factories', 'Sourcegraph Amp', 'Android build agent', 'Internal agent']), [undefined, 'warp.dev', 'sourcegraph.com', undefined, undefined]);
+  // The vendor a record states is read only when the name says nothing.
+  assert.deepEqual([toolDomain('Cloud agent trial', 'Anthropic'), toolDomain('Editor agent', 'A vendor'), toolDomain('Devin', 'Anthropic')], ['anthropic.com', undefined, 'devin.ai']);
+
+  const client = process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
+  try {
+    // With no client id for the logo service nothing has a logo. Every mark is the first letter of the name.
+    delete process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
+    assert.equal(logoUrl('devin.ai'), undefined);
+    assert.deepEqual(Object.keys(toolsUsed).map((k) => sample.toolMark(k)), ['F', 'C', 'C', 'D', 'O', 'G'].map((letter) => ({ letter })));
+    assert.deepEqual([markFor('  (beta) Éclair'), markFor('--')], [{ letter: 'B' }, { letter: '?' }]);
+    // With one, a known product has its logo by domain, and keeps its letter for when the image does not load.
+    process.env.NEXT_PUBLIC_LOGO_CLIENT_ID = 'client';
+    const devin = sample.toolMark('devin');
+    const logo = new URL(devin.logo!);
+    assert.deepEqual([devin.letter, logo.origin, logo.searchParams.get('domain'), logo.searchParams.get('publicClientId'), logo.searchParams.get('type')], ['D', 'https://logos.context.dev', 'devin.ai', 'client', 'icon']);
+    // Every tool and vendor of the sample is a product the app knows.
+    for (const key of Object.keys(toolsUsed)) assert.ok(sample.toolMark(key).logo, key);
+    for (const key of Object.keys(vendors)) assert.ok(sample.vendorMark(key).logo, key);
+    // A tool that is no known product still has only its letter.
+    assert.deepEqual(markFor('Internal agent'), { letter: 'I' });
+  } finally {
+    if (client === undefined) delete process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
+    else process.env.NEXT_PUBLIC_LOGO_CLIENT_ID = client;
+  }
+  // The overview shows each confirmed tool once. The sample records each of its tools at one team, so its
+  // tiles are its confirmed tools, and none has to name a team to be told from another.
+  assert.deepEqual(sample.overviewTools().map(([k]) => k), ['devin', 'factory', 'claude', 'rabbit', 'greptile']);
+  assert.deepEqual(Object.keys(toolsUsed).map((k) => sample.toolPlace(k)).filter(Boolean), []);
 });
 
 test('people and post filters count from the fixture and combine with search', () => {

@@ -3,6 +3,7 @@
 // which lib/live-model.ts puts into the same shape. Pages and components read the model of the request they
 // serve (lib/scope.ts), so both kinds of account are drawn by the same code.
 import * as fixture from './data.ts';
+import { toolMark as markFor, type ToolMark } from './tool-logos.ts';
 
 type Rec = Record<string, any>;
 type Query = Record<string, string | null | undefined>;
@@ -421,6 +422,21 @@ export function createModel(data: Dataset) {
     return { cards, loose, vendorMatches };
   }
   const coveredCategories = () => categories.filter((c) => confirmedTools().some(([, t]) => t.category === c.name)).length;
+  // A tool is shown by its mark, its name and how firmly it is known. Everything else is in its record.
+  // The mark is the product's logo, or the first letter of its name (lib/tool-logos.ts).
+  const toolMark = (k: string): ToolMark => markFor(toolsUsed[k].name, toolsUsed[k].vendor);
+  const vendorMark = (k: string): ToolMark => markFor(vendors[k].name);
+  const sameTool = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  // The same tool at two teams is two records. Only then does a record say where it was seen, so the two
+  // can be told apart. A record whose sources name no team has nothing to say here.
+  const toolPlace = (k: string): string | undefined => {
+    const t = toolsUsed[k];
+    const twin = Object.entries(toolsUsed).some(([key, other]) => key !== k && sameTool(other.name, t.name));
+    return twin && t.location && t.location !== 'Not stated' ? t.location : undefined;
+  };
+  // The overview shows each confirmed tool once, however many teams it is recorded at: the first of its
+  // records in the tab's order, which is the one known most firmly.
+  const overviewTools = () => confirmedTools().filter(([, t], i, all) => all.findIndex(([, other]) => sameTool(other.name, t.name)) === i);
 
   // ---------------------------------------------------------------- Records
   const recordSets = (): Rec => ({
@@ -663,6 +679,10 @@ export function createModel(data: Dataset) {
     unverifiedTools,
     toolResults,
     coveredCategories,
+    toolMark,
+    vendorMark,
+    toolPlace,
+    overviewTools,
     hasRecord,
     nameFor,
     draftChannel,
