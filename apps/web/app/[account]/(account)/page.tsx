@@ -26,7 +26,8 @@ async function readSheet(searchParams: Search): Promise<SheetState> {
 // Every block but one is the head of one tab, in the same shape: a title, a count, a way to the full list,
 // then rows. A preview is the first three rows in the order the tab itself uses, whatever the account holds.
 // The count beside the title says how many the tab has, and the inspector still steps through all of them.
-// The one that is not is Recommended outreach: a single person and a short note, with the signals behind it.
+// The one that is not is Recommended outreach: a person and a short note, with the signals behind it, and
+// under that a second suggestion for somebody else when the account holds one.
 const PREVIEW = 3;
 // The buying group is listed whole while it is the handful the sample has. A longer one shows its head.
 const GROUP_PREVIEW = 8;

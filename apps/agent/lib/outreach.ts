@@ -48,7 +48,7 @@ import { dirname, join } from 'node:path';
 import { normalizeDomain, releaseId } from './domain.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, proseStatus, type CopyKind, type ProseDeps } from './prose.ts';
-import { findingTiming, latestDate, leadFinding, orderedFindings, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
+import { findingTiming, latestDate, leadFinding, orderedFindings, recommendationKey, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -91,6 +91,7 @@ export type Polish = {
   review?: { at: string; email?: { decision: 'accept' | 'refine' | 'decline'; reason: string }; linkedin?: { decision: 'accept' | 'refine' | 'decline'; reason: string } };
 };
 export type Draft = {
+  recommendationKey?: string;
   id: string;
   person: string;
   version: number;
@@ -130,6 +131,9 @@ export type Note = {
 //   failed     the turn failed, or never reported how it ended. `error` says which
 //   cancelled  the turn was stopped
 export type OutreachRequest = {
+  recommendationKey?: string;
+  // This selected request was admitted by the mandatory-Prose workflow.
+  proseRequired?: true;
   id: string;
   at: string;
   // Which field the caller used: `note` asks something of one draft, `feedback` is kept for later ones.
@@ -365,7 +369,7 @@ const NOT_RESEARCHED = (domain: string) => `No research is saved for ${domain}. 
 // advise and refuse nothing: whether a rep still wants a message about work that has aged is the rep's
 // call, made knowing that it has.
 const TIMING_GUIDE =
-  'Each finding’s `timing.stands` says how it stands today. `current`: a rep can raise it as it is, until `until`. `due`: it falls due on a date still ahead, and is current until then. `aged`: the days it was judged worth raising have run out, or the date it fell due on has passed, and no later source says where it stands. `resolved`: a source says the work is finished or decided. `undated`: no source states a month or a day. Open the message on a finding that is `current` or `due`. Never write of an `aged`, `resolved` or `undated` finding as work going on now: at most ask whether it still stands, and say so to the rep.';
+  'Each finding’s `timing.stands` says how it stands today. `current`: a rep can raise it as it is, until `until`. `due`: it falls due on a date still ahead, and is current until then. `aged`: the days it was judged worth raising have run out, or the date it fell due on has passed, and no later source says where it stands. `resolved`: a source says the work is finished or decided. `undated`: no source states a month or a day. For a recommendation, lead with one of its cited findings. A dated passage can support a past observation and a discovery question. Open the message on a finding that is `current` or `due` for general prospecting. Never write of an `aged`, `resolved` or `undated` finding as work going on now: at most ask whether it still stands, and say so to the rep.';
 const NOTHING_CURRENT =
   'No finding on this account is current today: each has aged past the days it was judged worth raising, is resolved, or is undated. Nothing here shows what the team is carrying now. Tell the rep the research needs a refresh before outreach. If the rep still wants a draft, write of nothing as present work, ask whether it still stands, and say in your reply which findings have aged.';
 const NOT_CURRENT = (ids: string[]) =>
@@ -411,14 +415,14 @@ function postedAs(asked: OutreachRequest[], text: string, person?: string) {
 //
 // A request belongs to the session it is sent to, which is the account's session on the release that
 // took the post. `release` is that release, and is given only where a test stands in for another one.
-type Ask = { kind: OutreachRequest['kind']; person?: string; words?: string; release?: string };
+type Ask = { recommendationKey?: string; kind: OutreachRequest['kind']; person?: string; words?: string; release?: string };
 // Adds a request to the document it is handed, under the next id.
 function addRequest(doc: DraftsDoc, ask: Ask): OutreachRequest {
   const held = doc.requests ?? [];
   const release = ask.release ?? releaseId();
   const number = Math.max(0, ...held.map((entry) => Number(entry.id.replace(/^request-/, '')) || 0)) + 1;
   const words = line(ask.words).slice(0, 400);
-  const request: OutreachRequest = { id: 'request-' + number, at: now(), kind: ask.kind, ...(ask.person ? { person: ask.person } : {}), ...(words ? { words } : {}), ...(release ? { release } : {}), status: 'open', drafts: [] };
+  const request: OutreachRequest = { id: 'request-' + number, at: now(), kind: ask.kind, ...(ask.recommendationKey ? { recommendationKey: ask.recommendationKey, proseRequired: true } : {}), ...(ask.person ? { person: ask.person } : {}), ...(words ? { words } : {}), ...(release ? { release } : {}), status: 'open', drafts: [] };
   doc.requests = [...held, request].slice(-REQUESTS_KEPT);
   return request;
 }
@@ -443,12 +447,12 @@ export async function openRequest(domain: string, ask: Ask) {
 // that carries a direction or feedback is somebody's own words and is never joined or handed out here
 // (openRequest). Neither is one that has ended, one read as failed for never reporting its end, or one a
 // session on another release is answering.
-export async function claimDraftRequest(domain: string, person: string, nowMs = Date.now()) {
+export async function claimDraftRequest(domain: string, person: string, nowMs = Date.now(), key?: string) {
   const out: { request?: OutreachRequest; joined?: boolean } = {};
   await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
-    const outstanding = (doc.requests ?? []).find((request) => request.kind === 'draft' && request.person === person && !request.words && here(request) && asRead(request, nowMs).status === 'open');
+    const outstanding = (doc.requests ?? []).find((request) => request.kind === 'draft' && request.person === person && request.recommendationKey === key && !request.words && here(request) && asRead(request, nowMs).status === 'open');
     out.joined = Boolean(outstanding);
-    out.request = outstanding ?? addRequest(doc, { kind: 'draft', person });
+    out.request = outstanding ?? addRequest(doc, { kind: 'draft', person, recommendationKey: key });
   });
   return { request: out.request!, joined: out.joined! };
 }
@@ -482,7 +486,7 @@ export async function closeRequests(domain: string, ids: string[], end: RequestE
 // What a draft is written from, read from the saved records. It asks no provider and needs no open run.
 // `nowMs` is the day it is read on, which decides how each finding stands and whether a saved reason to
 // write now is still handed on.
-export async function outreachBrief(domain: string, personKey?: string, nowMs = Date.now()) {
+export async function outreachBrief(domain: string, personKey?: string, nowMs = Date.now(), version?: string) {
   const account = await readAccount(domain);
   if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
   const group = published(account);
@@ -494,18 +498,23 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   // In the order the page lists them on the day the brief is read, with the same finding leading. A
   // finding or a tool that is withheld is not in a brief: it rests on a post attributed to somebody on a
   // provider’s word alone (standingSignals in lib/signals.ts), and a draft is never written from one.
+  const recommended = standingOutreach(account, nowMs, person.key);
+  if (version && version !== recommended?.version) return { ready: false as const, note: 'That recommendation changed or was withdrawn. Reopen the account before drafting.' };
   const signals = standingSignals(account);
   const findings = orderedFindings(signals, nowMs);
+  const linked = new Set(version ? recommended?.findings : []);
+  if (linked.size) findings.sort((a, b) => Number(linked.has(b.id)) - Number(linked.has(a.id)));
   const lead = leadFinding(signals, nowMs);
   const timings = findings.map((finding) => findingTiming(finding, nowMs));
   const [drafts, notes, open] = [await draftsOf(domain, account), await notesOf(), await openOf(domain, nowMs)];
   const current = await currentKnowledge({ topics: TOPICS });
   // The latest version that may be read. A later one that cites a withheld finding is not handed on, so
   // none of its copy reaches the next draft.
-  const last = latestFor(drafts, person.key);
+  const selectedKey = version ? recommendationKey(savedOutreach(account, person.key)!) : undefined;
+  const last = latestFor(selectedKey ? drafts.filter((draft) => draft.recommendationKey === selectedKey) : drafts, person.key);
   const lastStands = last ? processingOf(last) : undefined;
   // A request that names somebody else is about their draft, and is in the brief for them.
-  const asked = open.filter((request) => concerns(request, person.key));
+  const asked = open.filter((request) => concerns(request, person.key) && (selectedKey ? request.recommendationKey === selectedKey : !request.recommendationKey));
   return {
     ready: true as const,
     // Said before anything is written: a version saved while Prose is not set up is shown to nobody.
@@ -518,7 +527,7 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
     // The account agent's note to the rep on who to write to and what to raise. A brief is read on any
     // later day, so a saved reason to write now comes with it only while it still rests on current
     // evidence. Otherwise the brief says it is withheld, and a draft gives no reason of that kind.
-    recommended: standingOutreach(account, nowMs),
+    recommended,
     findings: findings.map((finding, index) => ({
       id: finding.id,
       title: finding.title,
@@ -531,14 +540,21 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
       timing: timings[index],
       team: finding.team,
       people: finding.people.map((entry) => entry.name),
+      selected: linked.has(finding.id) || undefined,
       strongest: finding === lead || undefined,
       sources: finding.sources.map((source) => ({ url: source.url, date: source.date, publisher: source.publisher, author: source.author?.name, passage: source.passage })),
     })),
-    tools: (signals?.tools ?? []).map((tool) => ({ name: tool.name, team: tool.team, adoption: tool.adoption, use: tool.use })),
-    ...(findings.length ? {} : { noEvidence: 'The account holds no published finding, so there is nothing to open a message with. Do not draft. Tell the rep that no evidence supports outreach yet.' }),
+    tools: (signals?.tools ?? []).map(({ id, name, category, team, adoption, use, people, sources }) => ({
+      id, name, category, team, adoption, use,
+      people: people?.map((entry) => entry.key ?? entry.name) ?? [],
+      sources: sources.map(({ url, relation, date, passage }) => ({ url, relation, date, passage })),
+    })),
+    ...(linked.size && !findings.some((finding) => linked.has(finding.id)) ? { noEvidence: 'The finding cited by this recommendation is no longer available. Ask for refreshed research.' } : findings.length ? {} : { noEvidence: 'The account holds no published finding, so there is nothing to open a message with. Do not draft. Tell the rep that no evidence supports outreach yet.' }),
     // How to read each finding's `timing`, and what to tell the rep when none of them is current.
     ...(findings.length ? { timingGuide: TIMING_GUIDE } : {}),
-    ...(findings.length && !timings.some(standsToday) ? { nothingCurrent: NOTHING_CURRENT } : {}),
+    ...(findings.length && !timings.some(standsToday) ? { nothingCurrent: version
+      ? 'The selected evidence can support a dated observation and a discovery question. Give no current urgency without a current source.'
+      : NOTHING_CURRENT } : {}),
     // What Cognition's own pages have changed since the skills were written. Each update replaces what
     // the skill in `amends` says on the same point, and `retired` means the claim is no longer made.
     knowledge: {
@@ -562,7 +578,7 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
 }
 
 // ---------------------------------------------------------------- Saving a draft
-export type DraftInput = { person: string; email: { subject: string; body: string }; linkedin: string; findings: string[]; proof?: { quote: string }; feedback?: string[] };
+export type DraftInput = { recommendationVersion?: string; person: string; email: { subject: string; body: string }; linkedin: string; findings: string[]; proof?: { quote: string }; feedback?: string[] };
 const PLACEHOLDER = /\{[^{}\n]{1,40}\}|\[[A-Z][^\]\n]{0,40}\]|<[a-z][a-z _-]{1,30}>/;
 
 // Checks a draft against the records, asks Prose to reword it, and saves it as the next version for that
@@ -590,11 +606,26 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   if (long) throw new Error(long[0].toUpperCase() + long.slice(1) + '.');
 
   // A withheld finding is not one a draft can rest on, so it is not among these.
-  const held = standingSignals(account)?.findings ?? [];
+  const signals = standingSignals(account);
+  const held = signals?.findings ?? [];
   const cited = [...new Set(input.findings ?? [])];
   if (!cited.length) throw new Error('A draft rests on at least one published finding. Cite the finding the message opens with, by the id read_brief gives. If the account holds none, do not draft.');
   const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
   if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id read_brief gives.`);
+
+  const selected = input.recommendationVersion ? standingOutreach(account, deps.nowMs, person.key) : undefined;
+  if (input.recommendationVersion && selected?.version !== input.recommendationVersion) throw new Error('That recommendation changed or was withdrawn. Read the selected recommendation again.');
+  if (selected?.findings.length && !selected.findings.includes(cited[0])) throw new Error('The opening finding must be one cited by the selected recommendation.');
+  // For a requested comparison, both sendable parts must actually mention the named account tool.
+  // Only use tool names the account has evidence for. The specialist judges the proposed product fit.
+  if (selected?.message && /\bcompar(?:e|ing|ison)\b/i.test(selected.message)) {
+    const mentions = (copy: string, name: string) => (' ' + wordsIn(copy) + ' ').includes(' ' + wordsIn(name) + ' ');
+    for (const tool of signals?.tools ?? []) {
+      if (mentions(selected.message, tool.name) && (!mentions(email.subject + ' ' + email.body, tool.name) || !mentions(linkedin, tool.name)))
+        throw new Error(`Keep the selected comparison with ${tool.name} in both the email and the LinkedIn note.`);
+    }
+  }
+  const key = selected ? recommendationKey(savedOutreach(account, person.key)!) : undefined;
 
   // The knowledge as it stands now. It is read from a saved record and never fails: when the updates
   // cannot be read the skills stand alone, and the draft says so.
@@ -627,16 +658,19 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   const out: { saved?: Draft } = {};
   const savedAt = deps.nowMs ?? Date.now();
   await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
+    const requests = (doc.requests ?? []).filter((request) => asRead(request, savedAt).status === 'open' && here(request) && concerns(request, person.key));
+    if (!key && requests.length && requests.every((request) => request.recommendationKey))
+      throw new Error('This request selects a recommendation. Save with the version from its brief.');
     const version = Math.max(0, ...doc.drafts.filter((draft) => draft.person === person.key).map((draft) => draft.version)) + 1;
     const basis = { snapshot: current.baseline.snapshot, freshness: current.freshness, ...(current.checked ? { checkedAt: current.checked.at } : {}) };
-    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed };
+    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, ...(key ? { recommendationKey: key } : {}), at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed };
     out.saved = made;
     // Written once, with what Prose answered: the version never exists without it.
     doc.drafts = [...doc.drafts, { ...made, polish }].slice(-DRAFTS_KEPT);
     // A request this session is answering counts the version as saved for it, unless it named someone
     // else. Written with the draft, so a caller never reads a new version beside a request that does not
     // list it.
-    for (const request of doc.requests ?? []) if (asRead(request, savedAt).status === 'open' && here(request) && concerns(request, person.key)) request.drafts = [...request.drafts, made.id];
+    for (const request of requests) if (request.recommendationKey === key) request.drafts = [...request.drafts, made.id];
   });
   const saved = out.saved!;
   // Each note keeps the drafts that followed it, on any account, so its reuse can be read in one place.
@@ -647,9 +681,11 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   // `saved` is the version as it was written. What Prose returned is in the answer only as `candidate`,
   // for the review.
   const stands = standingOf({ ...saved, polish }, cites);
+  // The persisted cache key can contain an expired why-now. Only the opaque version goes to the model.
+  const { recommendationKey: _key, ...visibleDraft } = saved;
   return {
     saved: true,
-    ...saved,
+    ...visibleDraft,
     // What a rep opens to check the message before using it.
     references: cites.map((finding) => ({ finding: finding.id, title: finding.title, url: finding.sources[0]?.url, date: findingDate(finding) })),
     feedbackFollowed: notes.filter((note) => followed.includes(note.id)).map((note) => ({ id: note.id, text: note.text })),
@@ -799,6 +835,16 @@ const summed = (parts: Parts, review: Polish['review'], settled: Texts): Polish[
   return KINDS.some((kind) => settled[kind]) ? 'accepted' : 'declined';
 };
 
+async function draftForPolish(domain: string, account: Account | null, person: string, draftId?: string) {
+  const drafts = await draftsOf(domain, account);
+  const draft = draftId ? drafts.find((entry) => entry.id === draftId && entry.person === person) : latestFor(drafts, person);
+  if (draft?.recommendationKey) {
+    const current = account && savedOutreach(account, person);
+    if (!current || recommendationKey(current) !== draft.recommendationKey) throw new Error('The recommendation changed. Read its brief before revising the copy.');
+  }
+  return draft;
+}
+
 // Asks Prose about the named parts of one version, both at once, and puts each answer through the
 // mechanical gate. It decides nothing about what a rep is shown.
 async function askProse(copy: Record<CopyKind, string>, kinds: readonly CopyKind[], protect: string[], deps: ProseDeps = {}) {
@@ -896,7 +942,7 @@ const savePolish = (domain: string, id: string, polish: Polish, listed: { person
     const target = doc.drafts.find((entry) => entry.id === id);
     if (!target) return;
     target.polish = polish;
-    for (const request of doc.requests ?? []) if (asRead(request, listed.nowMs).status === 'open' && here(request) && concerns(request, listed.person) && !request.drafts.includes(id)) request.drafts = [...request.drafts, id];
+    for (const request of doc.requests ?? []) if (asRead(request, listed.nowMs).status === 'open' && here(request) && concerns(request, listed.person) && request.recommendationKey === target.recommendationKey && !request.drafts.includes(id)) request.drafts = [...request.drafts, id];
   });
 
 // Asks Prose again about the latest saved version for a person: the way back for a version it has not
@@ -911,9 +957,9 @@ const savePolish = (domain: string, id: string, polish: Polish, listed: { person
 //     this is how such a version is brought through. One whose own record shows the review of every part
 //     (processingOf) is refused like any other reviewed version. If Prose gives nothing for it, its record
 //     is not touched: it is as unprocessed as it was, and still has no copy.
-export async function polishDraft(domain: string, personKey: string, deps: ProseDeps = {}, nowMs = Date.now()) {
+export async function polishDraft(domain: string, personKey: string, deps: ProseDeps = {}, nowMs = Date.now(), draftId?: string) {
   const account = await readAccount(domain);
-  const draft = latestFor(await draftsOf(domain, account), personKey);
+  const draft = await draftForPolish(domain, account, personKey, draftId);
   if (!draft) throw new Error(`No draft is saved for “${personKey}” at ${domain}. Save one with save_draft first.`);
   const findings = readableFindings(account);
   const answer = (polish: Polish | undefined) => ({ id: draft.id, email: draft.email, linkedin: draft.linkedin, ...standingOf({ ...draft, polish }, findings) });
@@ -944,9 +990,9 @@ export type PolishReview = Partial<Record<CopyKind, PartReview>>;
 // draft. Every part with a rewrite waiting needs a decision and what was compared, so nothing becomes the
 // copy by default. A part settled earlier keeps its decision, and a part Prose has not processed is not
 // settled here: the answer then still has no copy, and says to ask Prose again.
-export async function reviewPolish(domain: string, personKey: string, review: PolishReview, nowMs = Date.now()) {
+export async function reviewPolish(domain: string, personKey: string, review: PolishReview, nowMs = Date.now(), draftId?: string) {
   const account = await readAccount(domain);
-  const draft = latestFor(await draftsOf(domain, account), personKey);
+  const draft = await draftForPolish(domain, account, personKey, draftId);
   const before = draft?.polish;
   const offer = (kind: CopyKind) => (pending(before, kind) ? before?.candidate?.[kind] : undefined);
   if (!draft || !before || !KINDS.some(offer)) throw new Error(`No rewrite is waiting for “${personKey}” at ${domain}, so there is nothing to settle.`);

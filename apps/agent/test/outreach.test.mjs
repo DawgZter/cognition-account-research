@@ -114,7 +114,15 @@ test('a brief is read from the saved records, with no run open, and says when th
   // The Cognition knowledge comes with it: the skills' date, and that nothing has been checked since.
   assert.deepEqual([brief.knowledge.snapshot, brief.knowledge.freshness, brief.knowledge.checkedAt, brief.knowledge.updates], [BASELINE.snapshot, 'never_checked', undefined, []]);
   // Another published person can be named. Someone who is not published cannot be written to.
-  assert.equal((await outreach.outreachBrief('example.com', 'grace-hopper')).contact.key, 'grace-hopper');
+  const grace = await outreach.outreachBrief('example.com', 'grace-hopper');
+  assert.equal(grace.contact.key, 'grace-hopper');
+  assert.equal(grace.recommended, undefined);
+  await store.updateAccount('example.com', (account) => {
+    account.additionalOutreach = [{ person: 'grace-hopper', message: 'Ask Grace about the remaining libraries.', findings: [JAVA], at, runId: account.run.id }];
+  });
+  const alternate = await outreach.outreachBrief('example.com', 'grace-hopper');
+  assert.equal(alternate.recommended.message, 'Ask Grace about the remaining libraries.');
+  assert.equal((await outreach.outreachBrief('example.com')).recommended.person, 'ada-lovelace');
   const unpublished = await outreach.outreachBrief('example.com', 'alan-turing');
   assert.deepEqual([unpublished.ready, unpublished.contacts.map((entry) => entry.key)], [false, ['ada-lovelace', 'grace-hopper']]);
 
@@ -746,12 +754,15 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.equal([...library.matchAll(/copyOfDraft\(/g)].length, 4, 'the brief, a tool’s answer, the send path and the readback, each behind the same check');
   assert.match(text('subagents', 'outreach', 'tools', 'save_draft.ts'), /execute: \(\{ domain, \.\.\.draft \}, ctx\) => saveDraft\(domain, draft, \{ knowledge, prose: \{ signal: ctx\.abortSignal \} \}\),/);
   // The polish tool takes a person and no text, so what Prose is sent cannot come from a model.
-  assert.deepEqual(Object.keys(outreachTools.polish_draft.inputSchema.shape), ['domain', 'person']);
+  assert.deepEqual(Object.keys(outreachTools.polish_draft.inputSchema.shape), ['domain', 'draftId', 'person']);
   // The library calls nothing but the store, and the adapter makes one request.
   assert.doesNotMatch(readFileSync(join(libDir, 'outreach.ts'), 'utf8'), /\bfetch\(/);
   assert.equal([...readFileSync(join(libDir, 'prose.ts'), 'utf8').matchAll(/\(deps\.http \?\? fetch\)\(/g)].length, 1);
 
   const root = text('instructions.md');
+  assert.match(text('channels', 'slack.ts'), /delegate to outreach.*person and version of a selected recommendation/);
+  assert.match(text('channels', 'outreach.ts'), /outreachRequest\(domain, \{ recommendationVersion: version, person/);
+  assert.match(root, /Delegate the person’s key and recommendationVersion to `outreach`/);
   assert.match(root, /Research never ends in a draft by itself/);
   assert.match(root, /Call `outreach` only when the message says the rep asked/);
   assert.match(root, /It never changes a fact about the account or about Cognition/);
@@ -783,7 +794,7 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.match(guide, /`decline` when in doubt/);
   assert.match(outreachTools.polish_draft.description, /What comes back is a candidate and never the copy/);
   assert.deepEqual(naming(/\breviewPolish\(/), ['agent/subagents/outreach/tools/review_polish.ts', 'lib/outreach.ts']);
-  assert.deepEqual(Object.keys(outreachTools.review_polish.inputSchema.shape), ['domain', 'person', 'email', 'linkedin']);
+  assert.deepEqual(Object.keys(outreachTools.review_polish.inputSchema.shape), ['domain', 'draftId', 'person', 'email', 'linkedin']);
   const settle = (email) => outreachTools.review_polish.inputSchema.safeParse({ domain: 'example.com', person: 'ada-lovelace', email }).success;
   assert.deepEqual([settle({ decision: 'decline', reason: 'Monday moved onto the migration.' }), settle({ decision: 'accept', reason: 'ok' }), settle({ decision: 'maybe', reason: 'Monday moved onto the migration.' }), settle({ decision: 'accept' })], [true, false, false, false]);
   assert.match(guide, /It never supplies a fact/);
@@ -961,4 +972,73 @@ test('a saved draft that cites a withheld finding is read by nobody, is kept as 
   const restored = await outreach.outreachReadback(domain);
   assert.deepEqual(restored.drafts.map((entry) => [entry.id, entry.processing.state]), [['ada-lovelace-v3', 'skipped'], ['ada-lovelace-v2', 'skipped'], ['ada-lovelace-v1', 'kept']]);
   assert.deepEqual([restored.drafts[1].email, restored.drafts[1].linkedin, restored.drafts[1].copy], [{ subject: 'Last 12 Java 8 services', body }, note, undefined]);
+});
+
+test('a selected practitioner comparison keeps its dated signal, product angle and request across both drafting entries', async () => {
+  const domain = 'comparison.example';
+  const who = 'grace-hopper';
+  const { recommendationKey } = await import('../lib/signals.ts');
+  const today = Date.now();
+  const dateAgo = (days) => new Date(today - days * 86_400_000).toISOString().slice(0, 10);
+  const earlier = dateAgo(62);
+  const history = {
+    ...finding, id: 'benchmark', title: 'Grace described tuning a benchmark with Orbit', date: earlier, usefulDays: 7,
+    sources: [{ ...finding.sources[0], date: earlier, passage: 'I used Orbit to tune the benchmark for our platform team.' }],
+  };
+  const recent = { ...finding, date: dateAgo(1), sources: [{ ...finding.sources[0], date: dateAgo(1) }] };
+  await researched(domain, { findings: [recent, history] });
+  const rec = { person: who, at, runId: 'run', findings: [history.id], message: 'Ask Grace to compare Devin Bots with Orbit on a benchmark change and measure time to merge.' };
+  const key = recommendationKey(rec);
+  assert.equal(key, JSON.stringify([who, rec.message, ['benchmark'], '', '']));
+  assert.equal(recommendationKey({ ...rec, at: earlier, runId: 'later' }), key);
+  await store.updateAccount(domain, (account) => {
+    account.additionalOutreach = [rec];
+    account.signals.tools = [{
+      id: 'orbit--platform', name: 'Orbit', category: 'Workflow automation', team: 'Platform', adoption: 'reported',
+      use: 'Benchmark tuning', sources: [{ ...history.sources[0], relation: 'vendor_claim' }], people: history.people, questions: [],
+    }];
+  });
+
+  // Slack resolves a named option from the parent's account read, then delegates to the same brief as HTTP.
+  const { version } = (await research.reviewAccount(domain)).additionalOutreach[0];
+  assert.ok(version);
+  const [legacy, selected, joined] = await Promise.all([
+    outreach.claimDraftRequest(domain, who), outreach.claimDraftRequest(domain, who, today, key), outreach.claimDraftRequest(domain, who, today, key),
+  ]);
+  assert.notEqual(legacy.request.id, selected.request.id);
+  assert.equal(joined.request.id, selected.request.id);
+  assert.equal(selected.request.recommendationKey, key);
+  assert.equal(selected.request.proseRequired, true);
+  assert.ok(outreachRequest(domain, { person: who, recommendationVersion: version }).includes(version));
+  const brief = await outreach.outreachBrief(domain, who, today, version);
+  assert.deepEqual([brief.contact.key, brief.recommended.message, brief.findings[0].id, brief.findings[0].timing.stands], [who, rec.message, 'benchmark', 'aged']);
+  assert.equal(brief.tools[0].sources[0].relation, 'vendor_claim');
+  assert.equal(brief.asked.length, 1);
+  assert.equal((await outreach.outreachBrief(domain, 'ada-lovelace', today, version)).ready, false);
+
+  const copy = {
+    person: who, findings: ['benchmark'], recommendationVersion: version,
+    email: { subject: 'Benchmark changes', body: 'Grace, you previously described tuning the benchmark with Orbit. Would you compare Devin Bots with Orbit on a change and measure time to merge?' },
+    linkedin: 'Grace, would you compare Devin Bots with Orbit on a benchmark change and measure time to merge?',
+  };
+  const saveCopy = (over = {}) => outreach.saveDraft(domain, { ...copy, ...over }, { knowledge: [], nowMs: today });
+  await assert.rejects(saveCopy({ findings: [JAVA] }), /opening finding/);
+  await assert.rejects(saveCopy({ linkedin: 'Grace, would you like to discuss developer productivity?' }), /selected comparison/);
+  const written = await saveCopy();
+  assert.equal(saved(domain).drafts.at(-1).recommendationKey, key);
+  assert.deepEqual(saved(domain).requests.find((entry) => entry.id === legacy.request.id).drafts, []);
+  assert.deepEqual(saved(domain).requests.find((entry) => entry.id === selected.request.id).drafts, [written.id]);
+  assert.equal((await outreach.outreachBrief(domain, who, today, version)).lastDraft.id, written.id);
+
+  await store.updateAccount(domain, (account) => { account.additionalOutreach[0].message = 'Ask about an entirely different workflow.'; });
+  assert.equal((await outreach.outreachBrief(domain, who, today, version)).ready, false);
+  await assert.rejects(saveCopy(), /changed or was withdrawn/);
+  await assert.rejects(outreach.polishDraft(domain, who, {}, undefined, written.id), /recommendation changed/);
+  const changed = (await research.reviewAccount(domain)).additionalOutreach[0];
+  const nextKey = recommendationKey({ ...rec, message: changed.message });
+  const next = await outreach.claimDraftRequest(domain, who, today, nextKey);
+  assert.equal(next.joined, false);
+  assert.equal((await outreach.outreachBrief(domain, who, today, changed.version)).lastDraft, undefined);
+  await outreach.closeRequests(domain, [next.request.id], { outcome: 'failed', error: 'Test startup failure' });
+  assert.deepEqual(saved(domain).requests.filter((entry) => entry.recommendationKey === nextKey).map((entry) => entry.status), ['failed']);
 });

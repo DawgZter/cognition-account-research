@@ -16,5 +16,5 @@ export default defineTool({
       return settled?.copy ? (SETTLED[settled.status as keyof typeof SETTLED] ?? 'Draft settled') : 'Settled, a part is not through Prose';
     },
   },
-  execute: ({ domain, person, email, linkedin }) => reviewPolish(domain, person, { ...(email ? { email } : {}), ...(linkedin ? { linkedin } : {}) }),
+  execute: ({ domain, person, draftId, email, linkedin }) => reviewPolish(domain, person, { ...(email ? { email } : {}), ...(linkedin ? { linkedin } : {}) }, undefined, draftId),
 });

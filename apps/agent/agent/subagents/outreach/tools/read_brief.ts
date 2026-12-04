@@ -7,5 +7,5 @@ export default defineTool({
   description: outreachTools.read_brief.description,
   inputSchema: outreachTools.read_brief.inputSchema,
   label: { start: () => 'Reading what the account holds', complete: () => 'Brief read' },
-  execute: ({ domain, person }) => outreachBrief(domain, person),
+  execute: ({ domain, person, recommendationVersion }) => outreachBrief(domain, person, Date.now(), recommendationVersion),
 });

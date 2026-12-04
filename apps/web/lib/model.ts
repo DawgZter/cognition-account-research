@@ -83,6 +83,9 @@ export type DraftOrigin = { signal?: string | null; post?: string | null };
 // or a shared link lands on the same sheet. Layers stack in this order: a source sits on a post, a post on a
 // person, a person on a signal. The top one shows, and Back peels it off.
 export type SheetState = { signal?: string; person?: string; post?: string; evidence?: string; view?: string };
+// Who to write to and what to raise with them: one person, a short note, a reason to write now when the
+// account holds one, and the signals the note rests on.
+export type Suggestion = { person: string; text: string; whyNow?: string; signals: string[] };
 export const sheetLayers = ['signal', 'person', 'post', 'evidence'] as const;
 export function sheetStack(state: SheetState) {
   const open = sheetLayers.filter((name) => state[name]);
@@ -280,9 +283,20 @@ export function createModel(data: Dataset) {
   // The words for a source's date where it carries its own, such as a year alone or "Undated".
   const sourceWhen = (k: string): string | undefined => evidence[k].when;
   // Who to write to and what about, with the signals it rests on. Null when the account holds none.
-  const outreach = (): { person: string; text: string; whyNow?: string; signals: string[] } | null => {
-    const o = account.outreach;
-    return o && has(people, o.person) ? { person: o.person, text: o.text, whyNow: o.whyNow, signals: (o.signals ?? []).filter((key: string) => has(signals, key)) } : null;
+  const suggested = (o: any): Suggestion | null =>
+    o && has(people, o.person) ? { person: o.person, text: o.text, whyNow: o.whyNow, signals: (o.signals ?? []).filter((key: string) => has(signals, key)) } : null;
+  const outreach = (): Suggestion | null => suggested(account.outreach);
+  // What the overview's Recommended outreach block shows: the recommended one, then at most one more
+  // for somebody else. `account.outreach` is the recommended one. `account.additionalOutreach` lists
+  // others in the same shape, and the first of them that names a person the account holds, other than the
+  // recommended one, is the second. Each keeps its own note, reason and signals. An account with no list
+  // has the one, as every account did before. When the recommended one is not shown, a suggestion beside
+  // it that stands is still shown, alone.
+  const outreaches = (): Suggestion[] => {
+    const first = outreach();
+    const others: unknown[] = Array.isArray(account.additionalOutreach) ? account.additionalOutreach : [];
+    const second = others.map(suggested).find((o) => o && o.person !== first?.person);
+    return [first, second].filter((o): o is Suggestion => Boolean(o));
   };
   const relatedSignals = (k: string) =>
     signalKeys().filter((o) => o !== k && signals[o].evidence.some((key: string) => signals[k].evidence.includes(key)));
@@ -629,6 +643,7 @@ export function createModel(data: Dataset) {
     otherKeys,
     sourceWhen,
     outreach,
+    outreaches,
     relatedSignals,
     intentKeys,
     postChannel,
