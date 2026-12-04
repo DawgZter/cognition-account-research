@@ -197,7 +197,7 @@ A draft leaves only by the press of the rep it was shown to. The agent has no to
 | `agent/tools/review_outreach.ts`, `agent/tools/connect_account.ts` | The agent's two tools: show the review, show the connection |
 | `test/outreach-delivery.test.mjs`, `test/outreach-providers.test.mjs` | The flow and the provider requests, against stand-ins. Nothing in them reaches Slack, Google, UniPile or LinkedIn |
 
-Provider tests use stand-ins. Before enabling sends, verify a Gmail draft and delivery to a controlled recipient with the sandbox settings. For LinkedIn, verify that UniPile resolves the public profile name through `member` in `lib/unipile.ts`.
+What has been checked against the real services, on the hosted deployment on 9 December 2026: the pilot rep's pinned LinkedIn account was read from UniPile and named as theirs, and a Gmail sign-in link was made for them. No draft has been saved to Gmail and nothing has been sent from Gmail or LinkedIn yet, so before `GMAIL_SEND_ENABLED` or `LINKEDIN_SEND_ENABLED` is set, try each with the sandbox settings. One thing the UniPile SDK's types do not state is that a member can be looked up by the public name in their profile address. If UniPile refuses that, every LinkedIn send ends as refused with nothing written, and `member` in `lib/unipile.ts` is where to change it.
 
 The ledger has no account in its key, on purpose: one person can be on two accounts' records, and the same words still reach their address or profile once. A test that sends from several stand-in accounts gives each its own address and profile (`test/outreach-delivery.test.mjs`).
 
