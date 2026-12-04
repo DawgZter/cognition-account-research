@@ -20,8 +20,10 @@ Object.assign(process.env, {
 const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const { fetchOrgTree, orgTreeEndpoint, parseOrgTree, theOrgRetry, theOrgStatus } = await import('../lib/theorg.ts');
-// Retries pause for a millisecond here instead of half a second.
+// Retries pause for a millisecond here instead of half a second, and a server waiting on another's read
+// looks again every few milliseconds instead of every second.
 theOrgRetry.baseMs = 1;
+research.treeClaim.pollMs = 5;
 
 // A made-up key, built so it is not a literal anywhere, and the response The Org's request would carry.
 const KEY = ['org', 'value', 'for', 'this', 'test'].join('-');
@@ -58,6 +60,19 @@ const admit = (domain) => research.admitRun(domain, (kind) => newRun(kind, 'scri
 const start = async (domain) => assert.equal((await admit(domain)).admitted, true);
 const stepFor = (account) => account.run.steps.find((step) => /^Read reporting lines/.test(step.label));
 const joins = (account) => Object.fromEntries(account.orgTree.nodes.map((node) => [node.id, [node.personKey, node.rowId]]));
+const treeSteps = (account) => account.run.steps.filter((step) => /^Read reporting lines/.test(step.label)).map((step) => step.status);
+// For reads that overlap: wait for something to be so, and an answer held back until it is let go.
+const until = async (ok) => {
+  for (let tries = 0; !ok(); tries++) {
+    assert.ok(tries < 1000, 'the request never went out');
+    await new Promise((done) => setTimeout(done, 2));
+  }
+};
+const gate = () => {
+  let open;
+  const shut = new Promise((done) => (open = done));
+  return { open, shut };
+};
 
 test('a response becomes the positions it states, with every row it leaves out counted', () => {
   const { nodes, fetched } = parseOrgTree(chart);
@@ -268,6 +283,8 @@ test('a refresh that cannot read the tree keeps the one saved, with the date it 
   orgAnswer = () => Response.json({ message: 'upstream unavailable' }, { status: 503 });
   assert.equal((await admit(domain)).run.kind, 'refresh');
   const note = await research.loadOrgTree(domain);
+  // Asked again in the run, the failed read is the run's answer. It is not made, or paid for, a second time.
+  assert.deepEqual(await research.loadOrgTree(domain), note);
   let account = await readAccount(domain);
   assert.equal(orgCalls.length - seen, 3);
   assert.deepEqual([note.status, account.orgTree.status, account.orgTree.nodes.length, account.orgTree.checkedAt, account.orgTree.attempts], ['available', 'available', 7, before.checkedAt, 3]);
@@ -376,17 +393,6 @@ test('callers in one run share a read, and a read that comes back after a later 
   process.env.THE_ORG_API_KEY = KEY;
   const seen = orgCalls.length;
   const make = (kind) => newRun(kind, 'scripted', 'Scripted pass (no model)');
-  const until = async (ok) => {
-    for (let tries = 0; !ok(); tries++) {
-      assert.ok(tries < 1000, 'the request never went out');
-      await new Promise((done) => setTimeout(done, 2));
-    }
-  };
-  const gate = () => {
-    let open;
-    const shut = new Promise((done) => (open = done));
-    return { open, shut };
-  };
 
   // Two callers in the first run, one request. Its answer, three positions, is held back.
   await start(domain);
@@ -434,8 +440,74 @@ test('callers in one run share a read, and a read that comes back after a later 
   await assert.rejects(stopped, { name: 'AbortError' });
   assert.deepEqual([(await other).positions, orgCalls.length - before], [6, 2]);
   account = await readAccount(domain);
-  assert.deepEqual([account.orgTree.nodes.length, account.orgTree.checkedAt > run.startedAt, account.orgTree.detail], [6, true, undefined]);
+  assert.deepEqual([account.orgTree.nodes.length, account.orgTree.checkedAt > run.startedAt, account.orgTree.detail, account.run.treeRead], [6, true, undefined, undefined]);
   await research.settleRun(domain, 'completed');
   orgAnswer = () => Response.json(chart);
+  delete process.env.THE_ORG_API_KEY;
+});
+
+test('servers working one run make one request between them, and a claim left behind is taken over', async () => {
+  const domain = 'claimed.example';
+  process.env.THE_ORG_API_KEY = KEY;
+  // A second server: the same code loaded again, with its own memory of reads under way and the same store.
+  const server = await import('../lib/research.ts?another-server');
+  server.treeClaim.pollMs = 5;
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+  // Both reach the read at the same moment. One claims it on the run and asks The Org. The other asks nothing.
+  await start(domain);
+  let seen = orgCalls.length;
+  const slow = gate();
+  orgAnswer = () => slow.shut.then(() => Response.json(chart));
+  const both = [research.loadOrgTree(domain), server.loadOrgTree(domain)];
+  await until(() => orgCalls.length > seen);
+  await pause(40);
+  let account = await readAccount(domain);
+  assert.deepEqual([orgCalls.length - seen, account.orgTree.status, typeof account.run.treeRead.by, treeSteps(account)], [1, 'pending', 'string', ['running']]);
+  slow.open();
+  const [one, other] = await Promise.all(both);
+  assert.deepEqual(other, one);
+  account = await readAccount(domain);
+  // One request, one step and one tree, and the claim is gone once the outcome is saved.
+  assert.deepEqual([one.positions, orgCalls.length - seen, account.run.treeRead, treeSteps(account)], [7, 1, undefined, ['done']]);
+  await Promise.all([research.loadOrgTree(domain), server.loadOrgTree(domain)]);
+  assert.equal(orgCalls.length - seen, 1);
+  await research.settleRun(domain, 'completed');
+
+  // The same when the read fails. The failure is the run's answer for the server that waited as well: the
+  // three attempts are one server's, and neither asks again in this run.
+  await admit(domain);
+  seen = orgCalls.length;
+  const failing = gate();
+  orgAnswer = () => failing.shut.then(() => Response.json({ message: 'upstream unavailable' }, { status: 503 }));
+  const pair = [research.loadOrgTree(domain), server.loadOrgTree(domain)];
+  await until(() => orgCalls.length > seen);
+  failing.open();
+  const [failed, waited] = await Promise.all(pair);
+  assert.deepEqual(waited, failed);
+  assert.match(failed.detail, /^The latest read did not replace it: .* after 3 attempts\./);
+  await Promise.all([research.loadOrgTree(domain), server.loadOrgTree(domain)]);
+  account = await readAccount(domain);
+  assert.deepEqual([orgCalls.length - seen, account.orgTree.nodes.length, treeSteps(account)], [3, 7, ['failed']]);
+  await research.settleRun(domain, 'completed');
+
+  // A server that took the read and died leaves its claim on the run. While its read could still be
+  // going the claim holds and nothing is asked. Past that it is taken over, and the tree is read once.
+  const run = (await admit(domain)).run;
+  seen = orgCalls.length;
+  orgAnswer = () => Response.json(chart);
+  const claimed = (ago) =>
+    updateAccount(domain, (a) => {
+      a.run.treeRead = { by: 'a-server-that-died', at: new Date(Date.now() - ago).toISOString() };
+    });
+  await claimed(research.treeClaim.staleMs - 5_000);
+  const held = research.loadOrgTree(domain);
+  await pause(40);
+  assert.deepEqual([orgCalls.length - seen, treeSteps(await readAccount(domain))], [0, []]);
+  await claimed(research.treeClaim.staleMs + 1_000);
+  const taken = await held;
+  account = await readAccount(domain);
+  assert.deepEqual([taken.positions, taken.detail, orgCalls.length - seen, account.run.treeRead, account.orgTree.checkedAt > run.startedAt, treeSteps(account)], [7, undefined, 1, undefined, true, ['done']]);
+  await research.settleRun(domain, 'completed');
   delete process.env.THE_ORG_API_KEY;
 });

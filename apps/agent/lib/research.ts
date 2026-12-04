@@ -1,12 +1,14 @@
 // The research operations. Agent tools and the scripted pass both call these, so every path records
 // the same evidence in the same way. Each operation writes to the account as soon as its lookup settles.
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { deployed, playRef, ProviderError, runPlay } from './deepline.ts';
 import { enrichPhoto, saveListedPhotos, startOrgPhotoPass } from './photos.ts';
 import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle } from './roles.ts';
 import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run } from './store.ts';
-import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgStatus, type OrgTreeResult } from './theorg.ts';
+import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgRetry, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { orgChart } from './zoominfo.ts';
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
@@ -824,9 +826,38 @@ const treeNote = (tree?: OrgTree): TreeNote =>
 // failed or found no chart is retried. The read itself retries a slow or failing answer (lib/theorg.ts).
 // A server with no key for The Org says so as the step's result and keeps any tree already saved.
 //
-// Two callers in one process share one read when they act for the same run. A read is the run's that
-// began it: a run started while an earlier run's read is still out makes its own, and is never handed the
-// earlier one's. A caller that joined a read whose first caller was then stopped reads for itself.
+// One run makes one request for the tree, whoever asks and from wherever:
+//   in one process   callers acting for the same run share one read (treeReads).
+//   across servers   the read is claimed on the run in the account record before The Org is asked, in a
+//                    write the store admits one of. A server that finds the read claimed asks nothing and
+//                    waits for what the claimant saves, which is then the run's answer for it too.
+//   afterwards       whatever the read came to, positions or a failure, is saved as this run's attempt,
+//                    and asking again in the run returns it. A failed read is retried by a refresh.
+// A read is the run's that began it: a run started while an earlier run's read is still out makes its own,
+// and is never handed the earlier one's. A caller that joined a read whose first caller was then stopped
+// reads for itself.
+//
+// A claim does not outlive its reader. A reader that is stopped gives its claim up at once. One that died
+// leaves it, and past `staleMs` it is taken over: that is longer than a read can last with every retry,
+// pause and timeout it has (lib/theorg.ts), so a reader still at work is never taken for one that died.
+// Taking over is the one case where a run may ask The Org twice, and the earlier request got no answer.
+export const treeClaim = { staleMs: theOrgRetry.attempts * theOrgRetry.timeoutMs + (theOrgRetry.attempts - 1) * 5_000 + 15_000, pollMs: 1_000 };
+// Where a run's read of the tree stands on the record, for the reader named.
+//   closed    the run is not the account's open run any more. Nothing is read for it.
+//   settled   the read was made in this run and its outcome is saved.
+//   mine      this reader holds the claim.
+//   taken     another reader holds it, and not for longer than a read can last.
+//   free      nobody holds it, or whoever did left it behind.
+function treeReadState(account: Account, runId: string, reader: string) {
+  if (account.run.id !== runId || !isOpen(account.run)) return 'closed';
+  const tree = account.orgTree;
+  // Strictly after the run began: closing a run stamps a read it left pending with the moment it closed,
+  // which is the same moment the run replacing it begins, and that stamp is the earlier run's attempt.
+  if (tree && tree.status !== 'pending' && tree.triedAt && tree.triedAt > account.run.startedAt) return 'settled';
+  const claim = account.run.treeRead;
+  if (claim?.by === reader) return 'mine';
+  return claim && Date.now() - Date.parse(claim.at) < treeClaim.staleMs ? 'taken' : 'free';
+}
 const treeReads = new Map<string, Promise<TreeNote>>();
 export async function loadOrgTree(domain: string, signal?: AbortSignal): Promise<TreeNote> {
   const current = await openAccount(domain);
@@ -856,25 +887,50 @@ function supersededRead(account: Account, runId: string, began: string) {
   return undefined;
 }
 async function readOrgTree(domain: string, current: Account, signal?: AbortSignal): Promise<TreeNote> {
-  const saved = current.orgTree;
-  // Already tried in this run. The test is strictly after the run began: closing a run stamps a read it
-  // left pending with the moment it closed, which is the same moment the run replacing it begins, and that
-  // stamp is the earlier run's attempt and not this one's.
-  if (saved && saved.status !== 'pending' && saved.triedAt && saved.triedAt > current.run.startedAt) return treeNote(saved);
-  const done = await startStep(domain, 'Read reporting lines for ' + (current.identity.name ?? domain), THE_ORG_SOURCE);
-  // The page says the tree is being read only where there is none to show yet, and only when a call follows.
-  if (theOrgStatus().ready)
-    await updateAccount(domain, (a) => {
-      if (a.run.id !== current.run.id || (a.orgTree && a.orgTree.status !== 'not_run')) return false;
-      a.orgTree = { status: 'pending', provider: 'theorg', source: THE_ORG_SOURCE, endpoint: orgTreeEndpoint(domain), nodes: [] };
+  const runId = current.run.id;
+  const reader = randomUUID();
+  let began = '';
+  // Take the read, or learn that it is made or being made. Nothing is asked of The Org before the claim
+  // is on the record, and the wait ends by itself: the claimant saves, gives up, or its claim goes stale.
+  for (;;) {
+    const account = await updateAccount(domain, (a) => {
+      // The change can be applied more than once (see updateAccount), and each time it decides afresh on
+      // the record as it then is. Of two servers writing at once, the second finds the first one's claim.
+      if (treeReadState(a, runId, reader) !== 'free') return false;
+      a.run.treeRead = { by: reader, at: now() };
+      // The page says the tree is being read only where there is none to show yet, and only when a call follows.
+      if (theOrgStatus().ready && (!a.orgTree || a.orgTree.status === 'not_run')) a.orgTree = { status: 'pending', provider: 'theorg', source: THE_ORG_SOURCE, endpoint: orgTreeEndpoint(domain), nodes: [] };
     });
-  const began = now();
-  const result = await fetchOrgTree(domain, { signal });
+    const state = treeReadState(account, runId, reader);
+    if (state === 'mine') {
+      began = account.run.treeRead!.at;
+      break;
+    }
+    // Made already in this run, by this server or another, or the run is over: what the record holds.
+    if (state === 'closed' || state === 'settled') return treeNote(account.orgTree);
+    await sleep(treeClaim.pollMs, undefined, { signal });
+  }
+  let done: Awaited<ReturnType<typeof startStep>>;
+  let result: OrgTreeResult;
+  try {
+    done = await startStep(domain, 'Read reporting lines for ' + (current.identity.name ?? domain), THE_ORG_SOURCE);
+    result = await fetchOrgTree(domain, { signal });
+  } catch (error) {
+    // Stopped with no answer. The claim is given up now, so the run's next caller reads without waiting
+    // for it to go stale.
+    await updateAccount(domain, (a) => {
+      if (treeReadState(a, runId, reader) !== 'mine') return false;
+      delete a.run.treeRead;
+    }).catch(() => undefined);
+    throw error;
+  }
   let superseded: string | undefined;
   const account = await updateAccount(domain, (a) => {
-    // The change can be applied more than once (see updateAccount), so each attempt decides afresh.
-    superseded = supersededRead(a, current.run.id, began);
+    // Decided afresh on each attempt, as above.
+    superseded = supersededRead(a, runId, began);
     if (superseded) return false;
+    // The outcome is on the record as this run's attempt from here, and the claim has done its work.
+    delete a.run.treeRead;
     saveOrgTree(a, result);
   });
   if (superseded) {

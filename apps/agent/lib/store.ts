@@ -190,6 +190,10 @@ export type Run = {
   lookups: { email: number; phone: number; photo?: number; orgPhotoBatches?: number };
   // The contact fields a lookup was started for in this run, as "<person key>:<field>", so none is bought twice.
   tried?: string[];
+  // Held while one server reads the reporting tree for this run, so every other server working the run
+  // waits for what it saves instead of asking the provider again. `by` names the read, `at` is when it
+  // was taken, and a claim older than a read can last is one its holder left behind (see readOrgTree).
+  treeRead?: { by: string; at: string };
   steps: Step[];
 };
 export type Coverage = { role: string; status: 'covered' | 'searched' | 'waiting' | 'limited'; people: string[]; note: string };
