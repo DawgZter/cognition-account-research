@@ -62,7 +62,10 @@ export type XPostSource = {
 export type RejectReason = 'no_permalink' | 'other_author' | 'handle_mismatch' | 'outside_window' | 'no_date' | 'date_mismatch' | 'no_passage' | 'repeated';
 export type XSearchRejected = Partial<Record<RejectReason, number>>;
 // What was asked, on every result. `handles` are the ones searched, `ignoredHandles` were not handles.
-type Asked = { provider: string; model: string; query: string; handles: string[]; ignoredHandles: string[]; window: XSearchWindow; searchedAt: string; requests: number };
+// `seconds` is how long the whole search took. `retrieved` are the ids of posts in the window that xAI
+// cited in an answer whose list could not be read: posts its search returned, which nobody chose and
+// nobody attributed. A caller that can ask X whose they are may still use them.
+type Asked = { provider: string; model: string; query: string; handles: string[]; ignoredHandles: string[]; window: XSearchWindow; searchedAt: string; requests: number; seconds: number; retrieved: string[] };
 // Whether an answer shows that X was actually searched.
 //   confirmed  the answer counts X Search calls, lists one among its steps, or cites a post
 //   not_run    the answer counts its tool calls and the count is zero: the model answered without searching
@@ -80,7 +83,8 @@ export type XSearchResult = Asked &
     | { status: 'no_hits'; lookup: 'confirmed' | 'unknown'; detail: string; selfReported: XPostSource[]; rejected: XSearchRejected }
     | { status: 'unavailable' | 'error'; code: string; detail: string }
   );
-export type XSearchInput = { handles: string[]; query: string; limit?: number };
+// `perRequest` is how many handles one request covers, ten at most. Fewer handles make a shorter search.
+export type XSearchInput = { handles: string[]; query: string; limit?: number; perRequest?: number };
 type SearchOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: typeof fetch; sleep?: (ms: number) => Promise<unknown>; now?: Date };
 
 const DAY_MS = 86_400_000;
@@ -115,11 +119,13 @@ export const postTime = (id: string) => Number((BigInt(id) >> 22n) + 12888349746
 
 const INSTRUCTIONS = `You search X for a researcher who is preparing to contact a company. You are given accounts that have been verified as the company's own or as belonging to people who work there, a window of dates, and what the researcher is looking for.
 
-Search the posts and replies those accounts wrote in the window. Search by meaning as well as by keyword, and try several phrasings of what is being looked for. Return the posts that bear on it as a concrete lead: something the account says it is doing, building, hiring for, struggling with, evaluating or changing. General commentary, reposts of other people's words and marketing boilerplate are not leads.
+Search the posts and replies those accounts wrote in the window, by meaning and by keyword. Keep the search short. A few searches, differently worded, are enough: stop as soon as you have the posts asked for, or when two searches in a row bring back nothing new, and open a thread only when a post cannot be understood without it. Then answer. An answer that arrives is worth more than a longer search.
+
+Return the posts that bear on what is being looked for as a concrete lead: something the account says it is doing, building, hiring for, struggling with, evaluating or changing. General commentary, reposts of other people's words and marketing boilerplate are not leads.
 
 Every post you return must meet all of these:
 - The search tool returned it to you in this conversation. Never return a post from memory, and never construct or guess a link or a post id.
-- Its author is one of the given accounts. A thread you open for context can hold posts by other accounts and from other dates. Use them to understand, and do not return them.
+- Its author is one of the given accounts, and it is that account's own post or its own reply. A repost of someone else's post is not theirs. A thread you open for context can hold posts by other accounts and from other dates. Use them to understand, and do not return them.
 - handle is the author's handle without @.
 - post_url is the post's own permalink, in the form https://x.com/<handle>/status/<id>.
 - posted_on is the UTC date the post was written, as YYYY-MM-DD.
@@ -163,16 +169,38 @@ const requestBody = (handles: string[], query: string, window: XSearchWindow, li
 
 const parts = (body: any): any[] => (Array.isArray(body?.output) ? body.output : []).filter((item: any) => item?.type === 'message').flatMap((item: any) => (Array.isArray(item.content) ? item.content : []));
 
-// The list the model was asked for, or null when its answer does not hold one. Whatever else the answer
-// says around the list is prose with nothing behind it, and none of it is kept.
+const messagesOf = (body: any): any[] => (Array.isArray(body?.output) ? body.output : []).filter((item: any) => item?.type === 'message');
+const saidIn = (message: any): string => (Array.isArray(message?.content) ? message.content : []).map((part: any) => (part?.type === 'output_text' && typeof part.text === 'string' ? part.text : '')).join('');
+// The list the model was asked for, or null when its answer does not hold one. An answer can carry more
+// than one message, such as a note written before the searches and the list written after them, so each
+// is read by itself and the last one that holds a list is the answer. Whatever else is said around a
+// list is prose with nothing behind it, and none of it is kept.
 function leadsIn(body: any): unknown[] | null {
-  const said: string = parts(body).map((part) => (part?.type === 'output_text' && typeof part.text === 'string' ? part.text : '')).join('');
-  try {
-    const leads = JSON.parse(said.slice(said.indexOf('{'), said.lastIndexOf('}') + 1))?.leads;
-    return Array.isArray(leads) ? leads : null;
-  } catch {
-    return null;
+  for (const message of messagesOf(body).reverse()) {
+    const said = saidIn(message);
+    try {
+      const leads = JSON.parse(said.slice(said.indexOf('{'), said.lastIndexOf('}') + 1))?.leads;
+      if (Array.isArray(leads)) return leads;
+    } catch {
+      // Not a list. An earlier message may still be one.
+    }
   }
+  return null;
+}
+// What an answer with no list in it did hold, in counts and xAI's own status words. Nothing a post says
+// is repeated, so this can be shown wherever the failure is.
+function shapeOf(body: any): string {
+  const items: any[] = Array.isArray(body?.output) ? body.output : [];
+  const said = messagesOf(body).map(saidIn).join('');
+  const steps = items.filter((item) => item?.type !== 'message' && item?.type !== 'reasoning').length;
+  const messages = messagesOf(body).length;
+  const ended = text(body?.incomplete_details?.reason) ?? text(body?.status);
+  return (
+    `${messages} ${messages === 1 ? 'message' : 'messages'} with ${said.length.toLocaleString('en-US')} characters of text` +
+    (said.includes('{') ? ', which does not read as a complete list' : '') +
+    `, after ${steps} search ${steps === 1 ? 'step' : 'steps'}` +
+    (ended ? `, and xAI marked it “${brief(ended).slice(0, 40)}”` : '')
+  );
 }
 
 // The posts xAI itself attached to the answer: its list of citations, and the citations marked in the text.
@@ -230,14 +258,16 @@ function readLead(lead: any, allowed: Map<string, string>, window: XSearchWindow
   };
 }
 
-type Answer = { ok: true; leads: unknown[]; cited: Set<string>; lookup: 'confirmed' | 'unknown' } | { ok: false; code: string; detail: string };
+// `cited` on a failure are the posts xAI attached to an answer that could not be used as it stands.
+type Failed = { ok: false; code: string; detail: string; cited?: Set<string> };
+type Answer = { ok: true; leads: unknown[]; cited: Set<string>; lookup: 'confirmed' | 'unknown' } | Failed;
 
 async function ask(body: string, key: string, options: SearchOptions): Promise<Answer> {
   const { attempts, baseMs, timeoutMs } = xSearchSettings;
   const sleep = options.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
   // Whatever xAI says back can reach the account page, so the key is taken out of it first.
   const said = (value: unknown) => brief(value).split(key).join('[redacted]');
-  const stop = (code: string, detail: string): Answer => ({ ok: false, code, detail });
+  const stop = (code: string, detail: string): Failed => ({ ok: false, code, detail });
   let last = { code: 'unreachable', detail: '' };
   for (let attempt = 1; ; attempt++) {
     let pause = baseMs * 2 ** (attempt - 1);
@@ -255,11 +285,12 @@ async function ask(body: string, key: string, options: SearchOptions): Promise<A
       const data: any = await response.json().catch(() => null);
       const { status } = response;
       if (response.ok) {
-        if (data?.error || data?.status === 'failed' || data?.status === 'incomplete')
-          return stop('incomplete', `xAI did not finish this search (${said(text(data.error?.message) ?? text(data.incomplete_details?.reason) ?? data.status)}).`);
-        const leads = leadsIn(data);
-        if (!leads) return stop('bad_response', 'xAI answered without the list of posts this search asks for, so nothing was taken from its answer.');
         const cited = citedPosts(data);
+        // An answer that stopped short or holds no list still says which posts its search returned.
+        if (data?.error || data?.status === 'failed' || data?.status === 'incomplete')
+          return { ...stop('incomplete', `xAI did not finish this search (${said(text(data.error?.message) ?? text(data.incomplete_details?.reason) ?? data.status)}).`), cited };
+        const leads = leadsIn(data);
+        if (!leads) return { ...stop('bad_response', `xAI answered without the list of posts this search asks for, so nothing was taken from its answer. It held ${said(shapeOf(data))}.`), cited };
         const lookup = lookupOf(data, cited);
         if (lookup !== 'not_run') return { ok: true, leads, cited, lookup };
         // An answer written without searching is no answer about these accounts. It is asked once more.
@@ -315,17 +346,21 @@ export async function searchXPosts(input: XSearchInput, options: SearchOptions =
   const handles = [...spelled.values()];
   const query = (text(input.query) ?? '').slice(0, 1000);
   const model = text(env.X_SEARCH_MODEL) ?? xSearchSettings.model;
-  const asked: Asked = { provider: X_SEARCH_SOURCE, model, query, handles, ignoredHandles, window, searchedAt: now.toISOString(), requests: 0 };
+  const asked: Asked = { provider: X_SEARCH_SOURCE, model, query, handles, ignoredHandles, window, searchedAt: now.toISOString(), requests: 0, seconds: 0, retrieved: [] };
   if (!handles.length) return { ...asked, status: 'error', code: 'no_handles', detail: 'No X handle was given to search, so nothing was searched.' };
   if (!query) return { ...asked, status: 'error', code: 'no_query', detail: 'Nothing to look for was given, so nothing was searched.' };
   const key = env.XAI_API_KEY?.trim();
   if (!key) return { ...asked, status: 'unavailable', code: 'not_configured', detail: 'X Search is not set up on this server: XAI_API_KEY is not set.' };
 
   const limit = Math.max(1, Math.min(25, Math.trunc(Number(input.limit)) || xSearchSettings.limit));
+  const perRequest = Math.max(1, Math.min(xSearchSettings.handlesPerRequest, Math.trunc(Number(input.perRequest)) || xSearchSettings.handlesPerRequest));
   const groups: string[][] = [];
-  for (let start = 0; start < handles.length; start += xSearchSettings.handlesPerRequest) groups.push(handles.slice(start, start + xSearchSettings.handlesPerRequest));
+  for (let start = 0; start < handles.length; start += perRequest) groups.push(handles.slice(start, start + perRequest));
   asked.requests = groups.length;
+  const began = Date.now();
+  // The requests run side by side and each stands alone: one that fails takes nothing from the others.
   const answers = await Promise.all(groups.map((group) => ask(requestBody(group, query, window, limit, model), key, options)));
+  asked.seconds = Math.round((Date.now() - began) / 1000);
 
   const sources: XPostSource[] = [];
   const selfReported: XPostSource[] = [];
@@ -348,12 +383,18 @@ export async function searchXPosts(input: XSearchInput, options: SearchOptions =
     }
   });
 
+  // Posts cited by an answer that could not be used, when they are in the window and nobody named them.
+  const within = (id: string) => postTime(id) >= Date.parse(window.from) && postTime(id) < Date.parse(window.to);
+  asked.retrieved = [...new Set(answers.flatMap((answer) => (answer.ok ? [] : [...(answer.cited ?? [])])))].filter((id) => within(id) && !seen.has(id) && !selfReported.some((post) => post.postId === id));
+
   const lookup = answers.every((answer) => !answer.ok || answer.lookup === 'confirmed') ? 'confirmed' : 'unknown';
   if (sources.length) return { ...asked, status: 'found', lookup, sources, selfReported, rejected, failed };
   // A request that did not complete says nothing about what its accounts posted, so this is not "no hits".
+  // Every way a request failed is said, since two requests of one search can fail for different reasons.
   if (failed.length) {
-    const { code, detail } = failed[0];
-    return { ...asked, status: 'error', code, detail: groups.length > 1 ? `The search of ${at(failed.flatMap((one) => one.handles))} did not complete, and the rest returned no post. ${detail}` : detail };
+    const said = [...new Set(failed.map((one) => one.detail))].slice(0, 3).join(' ');
+    const rest = failed.length < groups.length ? ', and the rest returned no post' : '';
+    return { ...asked, status: 'error', code: failed[0].code, detail: groups.length > 1 ? `The search of ${at(failed.flatMap((one) => one.handles))} did not complete${rest}. ${said}` : said };
   }
   const leftOut = Object.entries(rejected).map(([why, count]) => `${count} ${REJECTED_FOR[why as RejectReason]}`);
   return {

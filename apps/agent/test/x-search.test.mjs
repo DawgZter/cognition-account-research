@@ -219,6 +219,49 @@ test('“no hits” is said only of an answer that searched: one written without
   assert.deepEqual([lookupOf({ usage: IDLE, output: [] }), lookupOf({ usage: { input_tokens: 10 }, output: [{ type: 'message', name: 'x_search' }, { type: 'web_search_call' }] }), lookupOf(null)], ['not_run', 'unknown', 'unknown']);
 });
 
+test('an answer is read message by message, and one with no list says what it held and which posts it cited', async () => {
+  const id = idAt('2026-11-20T10:00:00Z');
+  const list = JSON.stringify({ leads: [lead('acme', id, '2026-11-20', 'We are moving off the monolith.')] });
+  const message = (text) => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] });
+  const step = { type: 'custom_tool_call', name: 'x_keyword_search', status: 'completed' };
+  const answer = (output, citations = [`https://x.com/i/status/${id}`]) => () => Response.json({ status: 'completed', error: null, output, citations, usage: SEARCHED });
+
+  // A note written before the searches, or an empty list before the real one, does not hide the list.
+  for (const output of [[message('I will look for posts about {the monolith}.'), step, message(list)], [message('{"leads": []}'), step, message(list)], [message(list), message('That is everything I found.')]]) {
+    const asked = harness(answer(output));
+    const result = await asked.run();
+    assert.deepEqual([result.status, result.sources.map((post) => post.postId), asked.calls.length], ['found', [id], 1]);
+  }
+  // The search is told to stay short and to answer, and to leave reposts out.
+  const sent = harness(answer([message(list)]));
+  await sent.run();
+  assert.match(sent.calls[0].body.input[0].content, /Keep the search short\..*An answer that arrives is worth more than a longer search\./s);
+  assert.match(sent.calls[0].body.input[0].content, /A repost of someone else's post is not theirs\./);
+
+  // Searches and no message at all. The failure says what came back, and the posts xAI cited that fall
+  // inside the window are kept apart for a caller that can ask X whose they are.
+  const old = idAt('2026-08-01T12:00:00Z');
+  const empty = await harness(answer([{ type: 'reasoning', summary: [] }, step, step], [`https://x.com/i/status/${id}`, `https://x.com/i/status/${old}`, 'https://example.com/elsewhere'])).run();
+  assert.deepEqual([empty.status, empty.code, empty.retrieved], ['error', 'bad_response', [id]]);
+  assert.equal(empty.detail, 'xAI answered without the list of posts this search asks for, so nothing was taken from its answer. It held 0 messages with 0 characters of text, after 2 search steps, and xAI marked it “completed”.');
+  // A list that stops part way through is said to be that. None of its words are repeated.
+  const cut = await harness(answer([step, message('{"leads": [{"handle": "acme", "passage": "A secret plan to mov')])).run();
+  assert.deepEqual([cut.status, cut.code], ['error', 'bad_response']);
+  assert.match(cut.detail, /It held 1 message with \d+ characters of text, which does not read as a complete list, after 1 search step, /);
+  assert.ok(!cut.detail.includes('secret plan'));
+
+  // Each request stands alone. One that fails leaves what the other found, and is named with its reason.
+  const other = idAt('2026-11-22T10:00:00Z');
+  const split = harness((request, init) => (request.tools[0].allowed_x_handles[0] === 'acme' ? answer([message(list)]) : answer([step], [`https://x.com/i/status/${other}`]))(request, init));
+  const partial = await split.run({ handles: ['acme', 'beta'], perRequest: 1 });
+  assert.deepEqual(split.calls.map((call) => call.body.tools[0].allowed_x_handles), [['acme'], ['beta']]);
+  assert.deepEqual([partial.status, partial.requests, partial.sources.length, partial.failed.map((one) => [one.handles, one.code]), partial.retrieved, typeof partial.seconds], ['found', 2, 1, [[['beta'], 'bad_response']], [other], 'number']);
+  // When every request fails, each reason is said once, and nothing is called “the rest”.
+  const both = await harness((request, init) => (request.tools[0].allowed_x_handles[0] === 'acme' ? refusal(400, { error: 'Bad request' }) : answer([step], []))(request, init)).run({ handles: ['acme', 'beta'], perRequest: 1 });
+  assert.deepEqual([both.status, both.code, both.retrieved], ['error', 'http_400', []]);
+  assert.match(both.detail, /^The search of @acme, @beta did not complete\. xAI’s X Search request returned 400: Bad request\. xAI answered without the list of posts/);
+});
+
 test('a server with no key, or a call with nothing to search, makes no request', async () => {
   assert.deepEqual(xSearchStatus({}), { ready: false, via: 'XAI_API_KEY is not set' });
   assert.equal(xSearchStatus({ XAI_API_KEY: KEY }).ready, true);
