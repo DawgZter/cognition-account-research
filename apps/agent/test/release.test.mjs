@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
-for (const name of ['VERCEL', 'VERCEL_DEPLOYMENT_ID', 'VERCEL_URL', 'ACCOUNT_STORE', 'ZOOMINFO_ORG_CHART', 'RESEARCH_MODEL', 'ORG_CHART_SOURCE', 'ORG_PHOTO_PASS', 'DEEPLINE_API_KEY', 'DEEPLINE_STUB_FAIL', 'DEEPLINE_STUB_FAIL_STDERR', 'PROFILE_PHOTO_PLAY', 'COMPANY_PHOTOS_PLAY', 'COMPANY_PEOPLE_PLAY', 'DEEPLINE_ALLOW_PLAY_FILES']) delete process.env[name];
+for (const name of ['VERCEL', 'VERCEL_DEPLOYMENT_ID', 'VERCEL_URL', 'ACCOUNT_STORE', 'ZOOMINFO_ORG_CHART', 'RESEARCH_MODEL', 'ORG_CHART_SOURCE', 'ORG_PHOTO_PASS', 'DEEPLINE_API_KEY', 'DEEPLINE_STUB_FAIL', 'DEEPLINE_STUB_FAIL_STDERR', 'PROFILE_PHOTO_PLAY', 'COMPANY_PHOTOS_PLAY', 'COMPANY_PEOPLE_PLAY', 'DEEPLINE_ALLOW_PLAY_FILES', 'THE_ORG_API_KEY']) delete process.env[name];
 Object.assign(process.env, { ACCOUNT_STORE_DIR: join(mkdtempSync(join(tmpdir(), 'release-test-')), 'accounts'), DEEPLINE_BIN: join(fixtures, 'deepline-stub.mjs'), ORG_CHART_SOURCE: 'deepline', ORG_PHOTO_PASS: 'durable' });
 
 const { domainOfAddress, releaseId, sessionAddress } = await import('../lib/domain.ts');

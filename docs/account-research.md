@@ -23,6 +23,23 @@ For X posts, display the actual author's handle and X avatar. A matched Crustdat
 
 Keep source links and dates with the relevant intent signal or post. Omit the standalone Sources panel and navigation tab. These provider calls describe the intended integration. The Paper examples use fictional identities and sample portraits.
 
+## Reporting lines
+
+Reporting lines come from The Org and from nowhere else. A research run or a refresh asks The Org once for the account's domain (`GET https://api.theorg.com/v1.2/companies/org-chart?domain={domain}&section=orgChart`, with the server's `THE_ORG_API_KEY` in the `X-Api-Key` header) and saves what comes back as the account's `orgTree`: each position, the manager id The Org gave it, the request it came from and when it was read. The tree is drawn on the overview and on the Org chart tab as an expandable chart, above the roster of people the account already holds.
+
+The tree adds nobody to the account and moves nobody. A position on it cannot be published into the buying group. A position is joined to a person or roster row already on the account only when the whole name matches and exactly one position, at most one person and at most one row carry that name. Anyone The Org names differently, or does not name, stays where they were and is listed as having no reporting line stated. A manager is never read from a tier, a title, the order of a list or anything a model writes.
+
+A slow or failing answer is retried within the read. A refusal, a missing chart or a server with no key is recorded as the lookup's result on Activity. A refresh that cannot read the tree keeps the one already saved, with the date it was read. An account saved before the tree existed gets one on its next refresh.
+
+To add a tree to one saved account without a research run, use `npm run org-tree` in `apps/agent`. With `--from` it takes the tree from a saved response of the request above and calls no provider. It changes the account's tree and nothing else, never creates an account, and writes only with `--write`.
+
+```zsh
+npm run org-tree -- tldraw.com --from /path/to/saved-response.json
+npm run org-tree -- tldraw.com --from /path/to/saved-response.json --write
+```
+
+The command writes to whichever account store its environment selects, as the apps do: the local files by default, or the hosted store when it is run with `ACCOUNT_STORE=blob` and that store's `BLOB_READ_WRITE_TOKEN`.
+
 ## Engineering tools and competitive context
 
 Research the team's engineering workflow alongside its firmographics. Record the tool, team or repository, local or hosted execution, who initiates work, who reviews it, adoption scope, dated evidence and any unresolved questions. A tool mentioned by an employee, a bounded pilot and a production default have different implications. Preserve the original product name on dated evidence.

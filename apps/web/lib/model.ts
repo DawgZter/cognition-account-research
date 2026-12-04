@@ -108,6 +108,32 @@ export type TierCard = { id: string; name: string; title: string; photo?: string
 export type TierBand = { label: string; cards: TierCard[] };
 // `meta` says what puts people in the group, such as a confirmed current position.
 export type TierGroup = { name: string; count: number; bands: TierBand[]; meta?: string };
+// The reporting lines a provider states for an account researched from a domain, as a tree to draw. A card
+// is one position on the provider's chart. `kids` are the positions that report to it, in the order they
+// are drawn, and nothing but the provider's own statement puts one there. `person` is set, as on any card,
+// for someone in the account's people. `vacant` marks a position the provider lists with nobody named in it.
+export type TreeCard = TierCard & { kids: string[]; vacant?: boolean };
+export type ReportingTree = {
+  // Who states the lines and when they were read, beside the chart's title, and the fuller line the
+  // Org chart tab shows: how many positions, and how many are people already on the account.
+  source: string;
+  note: string;
+  // Every position that hangs from a top, by id.
+  nodes: Record<string, TreeCard>;
+  // The head of each tree, the largest first. `outline` draws one as an indented list: a top with more
+  // branches than fit side by side, or more levels than read well as columns.
+  roots: { id: string; outline: boolean }[];
+  // Positions on the provider's chart that no line reaches or leaves.
+  loose: TierCard[];
+  // Positions on the chart in all, and how many of them are in the buying group.
+  count: number;
+  inGroup: number;
+  // People of the account the provider's chart does not name. They are shown without a reporting line.
+  unplaced: TierCard[];
+  // The positions closed when the chart is first shown, on the overview and on its own tab. A small chart
+  // opens whole. A large one opens to its first levels.
+  closed: { overview: string[]; full: string[] };
+};
 export type TierChart = {
   kind: 'tiers';
   // False while the chart is being read or when no provider returned one. `blank` then says which.
@@ -125,6 +151,9 @@ export type TierChart = {
   // The overview's slice of the chart, and what its rows are grouped by.
   preview: (TierBand & { more?: { count: number; group: string } })[];
   previewMeta?: string;
+  // The reporting lines a provider states, when one was read. They are drawn as a tree above the rows,
+  // and on the overview in place of the slice. The rows stay as they are: the tree moves nobody.
+  tree?: ReportingTree;
 };
 const allScopes: [string, string][] = [
   ['signals', 'Signals'],

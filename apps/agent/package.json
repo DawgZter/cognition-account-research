@@ -10,7 +10,8 @@
     "dev:server": "eve dev --no-ui --no-default-extensions --host 127.0.0.1 --port 4317",
     "photos": "node scripts/backfill-photos.mjs",
     "plays": "node scripts/embed-plays.mjs",
-    "seed:hosted": "node scripts/seed-hosted-store.mjs"
+    "seed:hosted": "node scripts/seed-hosted-store.mjs",
+    "org-tree": "node scripts/org-tree.mjs"
   },
   "type": "module",
   "private": true,

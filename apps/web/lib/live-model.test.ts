@@ -414,6 +414,160 @@ test('what the research wrote about a saved account stays with the record it bel
   assert.deepEqual(createModel(fromLive(saved)).account.enrichment, [['Work emails found', '5 of 5'], ['Phones found', '5 of 5']]);
 });
 
+// ---------------------------------------------------------------- A reporting tree
+// The same people list with a provider's chart saved beside it, as the agent leaves it: each position with
+// the manager the provider gave, and the agent's joins to the people and rows that carry the same whole name.
+// Mae is in the buying group, on the roster and on the chart. Rex is a roster row. Dorothy was found and
+// never published. Annie is in the buying group and the chart does not name her.
+const spot = (id: string, name: string | undefined, title: string, managerId: string | null, join: object = {}) => ({ id, name, title, managerId, nodeType: 'position', ...join });
+const treed: any = structuredClone(list);
+treed.orgTree = {
+  status: 'available',
+  provider: 'theorg',
+  source: 'The Org',
+  origin: 'api',
+  endpoint: 'https://api.theorg.com/v1.2/companies/org-chart?domain=northwind.example&section=orgChart',
+  checkedAt: '2026-12-08T09:00:00.000Z',
+  triedAt: '2026-12-08T09:00:00.000Z',
+  nodes: [
+    spot('t-rex', 'Rex Walls', 'Maintenance Contractor', 't-mae', { rowId: 'rex' }),
+    spot('t-kat', 'Katherine Johnson', 'Founder', null),
+    spot('t-mae', 'Mae Jemison', 'VP Engineering', 't-kat', { personKey: 'mae', rowId: 'mae' }),
+    spot('t-mary', 'Mary Jackson', 'Staff Engineer', 't-mae'),
+    spot('t-sam', 'Sam Okafor', 'Engineer', 't-mary'),
+    // A position with nobody named, and one for someone a lookup found and the research never published.
+    spot('t-open', undefined, 'Head of Design', 't-kat'),
+    spot('t-dot', 'Dorothy Vaughan', 'VP of Sales', 't-kat', { personKey: 'dorothy' }),
+    // No manager and nobody under them, and a manager the provider named and did not return.
+    spot('t-lena', 'Lena Park', 'Advisor', null),
+    spot('t-otto', 'Otto Hahn', 'Analyst', 't-gone'),
+  ],
+};
+const withTree = createModel(fromLive(treed));
+const changed = (from: any, change: (account: any) => void) => {
+  const account = structuredClone(from);
+  change(account);
+  return createModel(fromLive(account));
+};
+
+test('a provider’s reporting lines are drawn as a tree, and everyone already on the account stays as they were', () => {
+  const chart = withTree.account.org;
+  const tree = chart.tree;
+  // The roster's groups, the buying group and the people are exactly what they are without the tree.
+  assert.deepEqual(groupsOf(withTree), groupsOf(listed));
+  assert.deepEqual([withTree.buyingGroup, Object.keys(withTree.people)], [listed.buyingGroup, Object.keys(listed.people)]);
+  assert.deepEqual([chart.kind, chart.available, chart.unplaced.cards], ['tiers', true, []]);
+  // One top with people under it. Every line is one the provider gave: the largest branch first, then by
+  // name, with the position nobody is named in last.
+  assert.deepEqual(tree.roots, [{ id: 't-kat', outline: false }]);
+  const kids = (id: string) => tree.nodes[id].kids;
+  assert.deepEqual([kids('t-kat'), kids('t-mae'), kids('t-mary'), kids('t-sam')], [['t-mae', 't-dot', 't-open'], ['t-mary', 't-rex'], ['t-sam'], []]);
+  assert.deepEqual(Object.keys(tree.nodes).sort(), ['t-dot', 't-kat', 't-mae', 't-mary', 't-open', 't-rex', 't-sam']);
+  // A card is the provider's own name and title. Someone in the buying group opens their record and shows
+  // their saved portrait. Someone found and never published is a name and a title, and opens nothing.
+  const cardOf = (id: string) => {
+    const { name, title, person, photo, vacant, tag } = tree.nodes[id];
+    return { name, title, person, photo, vacant, tag };
+  };
+  assert.deepEqual(cardOf('t-mae'), { name: 'Mae Jemison', title: 'VP Engineering', person: 'mae', photo: base + '/photo/mae?v=20261207100300', vacant: undefined, tag: undefined });
+  assert.deepEqual(cardOf('t-dot'), { name: 'Dorothy Vaughan', title: 'VP of Sales', person: undefined, photo: undefined, vacant: undefined, tag: undefined });
+  assert.deepEqual(cardOf('t-open'), { name: 'Nobody named', title: 'Head of Design', person: undefined, photo: undefined, vacant: true, tag: undefined });
+  // Positions with no line to draw sit apart. One whose manager was named and not returned says so.
+  assert.deepEqual(tree.loose.map((card: any) => [card.name, card.tag]), [['Lena Park', undefined], ['Otto Hahn', 'Manager not on the chart']]);
+  assert.deepEqual([tree.count, tree.inGroup, tree.closed], [9, 1, { overview: [], full: [] }]);
+  // The buying group's people the chart does not name are listed as that. Nobody is placed by a guess.
+  assert.deepEqual(tree.unplaced.map((card: any) => card.person), ['annie']);
+  // Whose lines they are and when they were read is said beside the tree and beside the roster.
+  assert.equal(tree.source, 'The Org, read 8 Dec 2026');
+  assert.equal(tree.note, 'Reporting lines from The Org, read 8 Dec 2026 · 9 positions · 3 matched by whole name to people on this account · 1 position with a manager The Org did not return · No line is inferred.');
+  assert.match(chart.note, /No departments or tiers\. Reporting lines are The Org’s, drawn above for the positions its chart names\.$/);
+
+  // A person's record says who the chart puts them under and who it puts under them, and whose word that is.
+  assert.deepEqual(withTree.people.mae.reportsTo, { name: 'Katherine Johnson', title: 'Founder', person: undefined, source: 'The Org, read 8 Dec 2026' });
+  const reports = withTree.people.mae.rows.find((row: any) => row.label === 'Direct reports');
+  assert.deepEqual([reports.value, reports.note], ['2 positions on The Org’s chart', 'Mary Jackson, Rex Walls']);
+  // Someone the chart does not name has no line, and their record says so.
+  assert.deepEqual([withTree.people.annie.reportsTo, withTree.people.annie.reportingNote], [undefined, 'Not stated. The Org’s chart lists no position under this exact name.']);
+  assert.ok(!withTree.people.annie.rows.some((row: any) => row.label === 'Direct reports'));
+  // The sample's own manager fields are not borrowed for it, so nothing else reads a tree into these people.
+  assert.ok(Object.values(withTree.people).every((p: any) => !p.manager && !p.reports));
+  assert.deepEqual([withTree.orgPlaced(), withTree.reportsOf('mae')], [[], []]);
+
+  // Search finds the positions that are nobody else on the account, beside the roster's rows.
+  const org = withTree.searchIndex().filter((entry) => entry.scope === 'org');
+  assert.deepEqual(org.map((entry) => entry.title).sort(), ['Dorothy Vaughan', 'Ida Rhodes', 'Joe Bloggs', 'Katherine Johnson', 'Lena Park', 'Mary Jackson', 'Otto Hahn', 'Rex Walls', 'Sam Okafor']);
+  assert.ok(org.every((entry) => entry.href === base + '/org' && entry.details.every(Boolean)));
+});
+
+test('a manager in the buying group opens their own record, and what the tree cannot say is said plainly', () => {
+  const at = (account: any, id: string) => account.orgTree.nodes.find((node: any) => node.id === id);
+  // Annie is on the chart under Mae. Both are in the buying group, so the line leads from one record to the other.
+  const both = changed(treed, (a) => a.orgTree.nodes.push(spot('t-annie', 'Annie Easley', 'Head of Developer Productivity', 't-mae', { personKey: 'annie', rowId: 'annie-e' })));
+  assert.deepEqual(both.people.annie.reportsTo, { name: 'Mae Jemison', title: 'VP Engineering', person: 'mae', source: 'The Org, read 8 Dec 2026' });
+  assert.deepEqual([both.account.org.tree.inGroup, both.account.org.tree.unplaced, both.account.org.tree.nodes['t-annie'].person], [2, [], 'annie']);
+  // The top of the chart, and a position whose manager was not returned, have no line and say which it is.
+  const top = changed(treed, (a) => (at(a, 't-kat').personKey = 'annie'));
+  assert.deepEqual([top.people.annie.reportsTo, top.people.annie.reportingNote], [undefined, 'The Org’s chart states no manager for this position.']);
+  const cut = changed(treed, (a) => (at(a, 't-otto').personKey = 'annie'));
+  assert.deepEqual([cut.people.annie.reportsTo, cut.people.annie.reportingNote], [undefined, 'Not shown. The Org gives this position a manager it did not return with the chart.']);
+  // A manager's position with nobody named in it is named by its title.
+  const under = changed(treed, (a) => a.orgTree.nodes.push(spot('t-annie', 'Annie Easley', 'Designer', 't-open', { personKey: 'annie' })));
+  assert.deepEqual([under.people.annie.reportsTo.name, under.people.annie.reportsTo.title, under.people.annie.reportsTo.person], ['Head of Design (nobody named)', undefined, undefined]);
+
+  // A tree seeded from a saved response says so, and one a later read could not replace says that too.
+  const seeded = changed(treed, (a) => Object.assign(a.orgTree, { origin: 'file', file: 'saved-response.json', seededAt: '2026-12-08T10:00:00.000Z', detail: 'Seeded from a saved response of The Org’s org-chart request (saved-response.json). No call was made to read it.' }));
+  assert.equal(seeded.account.org.tree.source, 'The Org, from a saved response read 8 Dec 2026');
+  assert.doesNotMatch(seeded.account.org.tree.note, /Seeded from/);
+  const kept = changed(treed, (a) => (a.orgTree.detail = 'The latest read did not replace it: The Org could not be reached, after 3 attempts. The tree shown was read on 2026-12-08.'));
+  assert.match(kept.account.org.tree.note, /The latest read did not replace it: .* The tree shown was read on 2026-12-08\. · No line is inferred\.$/);
+
+  // With no tree read, or a read that returned none, nothing is drawn and no line is claimed for anyone.
+  for (const state of [{ status: 'unavailable', detail: 'The Org has no org chart for northwind.example (its API answered 404).' }, { status: 'error', detail: 'The Org could not be reached, after 3 attempts.' }, { status: 'pending' }]) {
+    const none = changed(treed, (a) => (a.orgTree = { provider: 'theorg', source: 'The Org', nodes: [], ...state }));
+    assert.equal(none.account.org.tree, undefined, state.status);
+    assert.equal(none.account.reportingNote, 'Not known. No reporting tree is saved for this account.');
+    assert.ok(Object.values(none.people).every((p: any) => !p.reportsTo && !p.reportingNote));
+    assert.match(none.account.org.note, /No departments, tiers or reporting lines\.$/);
+    assert.deepEqual(none.searchIndex().filter((entry) => entry.scope === 'org').map((entry) => entry.title).sort(), ['Ida Rhodes', 'Joe Bloggs', 'Rex Walls']);
+  }
+  // A record saved before any tree existed reads as it always did.
+  assert.deepEqual([listed.account.org.tree, listed.account.reportingNote], [undefined, 'Not known. No provider used here returns reporting lines.']);
+});
+
+test('the tree is drawn over any roster or none, opens to its top when large, and draws no line it was not given', () => {
+  // Over a ZoomInfo chart the departments and tiers stay, and the note says tiers are not the lines.
+  const placed = changed(record, (a) => {
+    a.orgTree = structuredClone(treed.orgTree);
+    for (const node of a.orgTree.nodes) delete node.rowId;
+    a.orgTree.nodes.find((node: any) => node.id === 't-mae').rowId = '2';
+  });
+  assert.deepEqual(placed.account.org.groups.map((group: any) => [group.name, group.count]), [['C-Suite', 1], ['Engineering & Technical', 2]]);
+  assert.match(placed.account.org.note, /Tiers rank within a department\. They are not reporting lines\. Reporting lines are The Org’s, drawn above for the positions its chart names\.$/);
+  assert.deepEqual([placed.account.org.tree.nodes['t-mae'].person, placed.account.org.tree.count], ['mae', 9]);
+
+  // With no roster at all the tree is still drawn, and the roster's own blank still says why it is missing.
+  const bare = (nodes?: object[]) => (a: any) => {
+    a.orgChart = { status: 'unavailable', source: 'Org chart', detail: 'Reading the people of a company is turned off for this server.', rows: [], reportingLines: [] };
+    a.orgTree = { ...structuredClone(treed.orgTree), ...(nodes ? { nodes } : {}) };
+    for (const node of a.orgTree.nodes) delete node.rowId;
+  };
+  const alone = changed(record, bare()).account.org;
+  assert.deepEqual([alone.available, alone.blank, alone.tree.count, alone.tree.roots, alone.tree.nodes['t-mae'].person], [false, 'Reading the people of a company is turned off for this server.', 9, [{ id: 't-kat', outline: false }], 'mae']);
+
+  // A large chart opens to its top on the overview, and a top with many branches is drawn as a list.
+  const many = [spot('r', 'Root Person', 'Chief Executive', null)];
+  for (let b = 0; b < 8; b++) {
+    many.push(spot('b' + b, 'Branch Lead ' + b, 'Director', 'r'));
+    for (let l = 0; l < 6; l++) many.push(spot(`b${b}-${l}`, `Member ${b} ${l}`, 'Engineer', 'b' + b));
+  }
+  const wide = changed(record, bare(many)).account.org.tree;
+  assert.deepEqual([wide.count, wide.roots, [...wide.closed.overview].sort(), wide.closed.full], [57, [{ id: 'r', outline: true }], Array.from({ length: 8 }, (_, b) => 'b' + b), []]);
+
+  // Managers that lead round in a loop, or to the position itself, have no top. No line is drawn for them.
+  const round = changed(record, bare([spot('a', 'Ann Able', 'Lead', 'b'), spot('b', 'Bob Baker', 'Lead', 'a'), spot('c', 'Cy Self', 'Lead', 'c')])).account.org.tree;
+  assert.deepEqual([round.roots, Object.keys(round.nodes), round.loose.map((card: any) => card.name), round.count], [[], [], ['Ann Able', 'Bob Baker', 'Cy Self'], 3]);
+});
+
 // ---------------------------------------------------------------- Routes
 const app = resolve(import.meta.dirname, '..', 'app');
 const routeFile = /^(page|layout|not-found)\.tsx$/;

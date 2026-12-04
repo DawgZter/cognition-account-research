@@ -94,6 +94,77 @@
   color: var(--muted);
 }
 
+/* ---------------------------------------------------------------- Reporting tree
+   A provider's reporting lines are drawn with the sample chart's own tree (globals.css). What a provider's
+   chart can have and the sample's does not is added here: more than one top, more than three levels, a top
+   with more branches than fit side by side, and positions with no line, in a row under the tree. */
+.tree + .tree {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--edge);
+}
+.tree-wrap + .tiers {
+  border-top: 1px solid var(--edge);
+}
+/* A fourth level and below hang from their own manager, indented, so a report never reads as a colleague
+   of the person it reports to. The narrow layout already indents every level and needs none of this. */
+@container tree (min-width: 801px) {
+  .tree:not(.outline) .reports-list.deep {
+    align-items: flex-start;
+    gap: 8px;
+    width: min(264px, 100% - 8px);
+    margin-top: 8px;
+    padding-left: 16px;
+    border-left: 1px solid #d4d4d4;
+  }
+  .tree:not(.outline) .reports-list.deep .reports-list.deep {
+    width: 100%;
+  }
+  .tree:not(.outline) .reports-list.deep > li {
+    align-items: flex-start;
+    padding-top: 0;
+  }
+  .tree:not(.outline) .reports-list.deep > li::before {
+    content: none;
+  }
+  .tree:not(.outline) .reports-list.deep .node {
+    width: 100%;
+  }
+}
+/* A tree too wide or too deep for columns is the indented list the narrow layout draws, at any width. */
+.tree-wrap .tree.outline {
+  align-items: stretch;
+}
+.tree-wrap .tree.outline .tree-root {
+  justify-content: flex-start;
+  padding-bottom: 0;
+}
+.tree-wrap .tree.outline .tree-root::after,
+.tree-wrap .tree.outline .branch::after,
+.tree-wrap .tree.outline .branch::before,
+.tree-wrap .tree.outline .reports-list > li::before {
+  content: none;
+}
+.tree-wrap .tree.outline .node {
+  width: min(340px, 100%);
+}
+.tree-wrap .tree.outline .branches,
+.tree-wrap .tree.outline .reports-list {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: auto;
+  margin: 8px 0 0 16px;
+  padding-left: 16px;
+  border-left: 1px solid #d4d4d4;
+}
+.tree-wrap .tree.outline .branch,
+.tree-wrap .tree.outline .reports-list > li {
+  align-items: flex-start;
+  padding-top: 0;
+}
+
 /* ---------------------------------------------------------------- Inspector additions */
 .sheet-stack {
   display: flex;

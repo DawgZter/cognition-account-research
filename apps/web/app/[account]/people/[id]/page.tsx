@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Body, StepKeys } from '../../../../components/client.tsx';
 import { More, Panel, Portrait, Role, SheetStepper, Who, type Keep } from '../../../../components/parts.tsx';
-import { ContactRows, DraftLinks, DraftSheet, FactPanels, OwnPostRow, ProfileRows, SignalHead, SignalRow, SourceSheet, contactMeta, extraRows, hasProfiles } from '../../../../components/records.tsx';
+import { ContactRows, DraftLinks, DraftSheet, FactPanels, OwnPostRow, ProfileRows, SignalHead, SignalRow, SourceSheet, StatedManager, contactMeta, extraRows, hasProfiles } from '../../../../components/records.tsx';
 import { Foot, PersonTrail, TopBar, readSearch, type Search } from '../../../../components/shell.tsx';
 import { has, one } from '../../../../lib/model.ts';
 import { accountFor } from '../../../../lib/scope.ts';
@@ -44,11 +44,14 @@ export default async function Person({ params, searchParams }: Props) {
     reports = reportsOf(k);
   const own = signalKeys().filter((key) => signals[key].person === k || signals[key].evidence.some((ev: string) => evidence[ev].author === k));
   const ownPosts = posts.filter((key) => evidence[key].author === k);
-  // An account with no reporting lines says so. Otherwise everyone but the top of the chart has a line, confirmed or not.
+  // A manager a provider states for this person is shown as stated. An account with no line for them says
+  // so. Otherwise everyone but the top of the chart has a line, confirmed or not.
   const top = k === orgRoot();
   const reporting: [string, React.ReactNode][] = [
-    ...(account.reportingNote
-      ? [['Reports to', <span className="quiet" key="m">{account.reportingNote}</span>] as [string, React.ReactNode]]
+    ...(p.reportsTo
+      ? [['Reports to', <StatedManager line={p.reportsTo} key="m" />] as [string, React.ReactNode]]
+      : account.reportingNote
+      ? [['Reports to', <span className="quiet" key="m">{p.reportingNote ?? account.reportingNote}</span>] as [string, React.ReactNode]]
       : top
         ? []
         : [['Reports to', p.manager ? <Who k={p.manager} key="m" /> : <span className="quiet" key="m">Unconfirmed</span>] as [string, React.ReactNode]]),

@@ -37,6 +37,27 @@ export type LivePerson = {
 //   unconfirmed  matched by the index, with no position returned to confirm it
 export type Employment = { status: 'current' | 'affiliated' | 'unconfirmed'; detail: string; positionTitle?: string; since?: string; function?: string; seniority?: string; employmentType?: string; currentEmployers?: number };
 export type OrgRow = { id: string; name: string; firstName: string; lastName: string; title: string; department: string; jobFunction?: string; tier?: number; subTier?: number; lastUpdated?: string; personKey?: string; photo?: Photo; linkedinUrl?: string; location?: string; employment?: Employment };
+// One position on the reporting tree The Org returned, and the tree with where it came from (see
+// apps/agent/lib/store.ts). `managerId` is the provider's own statement of who the position reports to.
+// `personKey` and `rowId` are the agent's join to a person and a roster row with the same whole name.
+export type OrgTreeNode = { id: string; positionId?: number; name?: string; title: string; managerId: string | null; nodeType?: string; personKey?: string; rowId?: string };
+export type OrgTree = {
+  status: 'not_run' | 'pending' | 'available' | 'unavailable' | 'error';
+  provider: 'theorg';
+  source: string;
+  endpoint?: string;
+  // "file": seeded from a saved response of the provider's request, named in `file`, without a new call.
+  origin?: 'api' | 'file';
+  file?: string;
+  // When the positions shown were read from the provider, and when a read was last tried.
+  checkedAt?: string;
+  triedAt?: string;
+  seededAt?: string;
+  detail?: string;
+  attempts?: number;
+  fetched?: { returned: number; kept: number; unnamed: number; repeated: number; dropped: number; tops: number; unlinked: number };
+  nodes: OrgTreeNode[];
+};
 export type Step = { at: string; label: string; status: 'running' | 'done' | 'failed' | 'skipped'; detail?: string; source?: string };
 export type LiveAccount = {
   schema: number;
@@ -64,9 +85,11 @@ export type LiveAccount = {
     rows: OrgRow[];
     // The photo pass over the rows. It runs on after the research run, a batch at a time.
     photos?: { status: 'running' | 'paused' | 'done'; updatedAt: string; error?: string };
-    // Reserved for edges a provider states. Nothing writes them yet, and the pages draw none.
+    // Reserved for edges between rows. Nothing writes them, and the pages draw none from here.
     reportingLines: unknown[];
   };
+  // The reporting tree a provider states, saved beside the roster. Absent on a record no run read one for.
+  orgTree?: OrgTree;
   recommendation?: { person: string; rationale: string; basis: 'agent' | 'scripted'; at: string };
   coverage: { role: string; status: 'covered' | 'searched' | 'waiting' | 'limited'; people: string[]; note: string }[];
   gaps: { at: string; question: string; reason: string }[];
@@ -440,6 +463,74 @@ export function rowTitleGroups(rows: OrgRow[]) {
   return labels.map((label) => ({ label, rows: rows.filter((row) => band(row.title) === label).sort((a, b) => a.name.localeCompare(b.name)) })).filter((group) => group.rows.length);
 }
 export const isPeopleList = (account: LiveAccount) => account.orgChart.provider === 'deepline';
+
+// ---------------------------------------------------------------- Reporting tree
+// The saved tree as something to draw: each position, the one it reports to and the ones that report to
+// it. Every line is the provider's own statement, and none is added here. A position whose stated manager
+// is not among the positions returned is drawn with no line above it. Positions whose managers lead round
+// in a loop have no top to hang from, so they are listed apart with no line at all.
+export type TreeShape = {
+  tree: OrgTree;
+  byId: Map<string, OrgTreeNode>;
+  managerOf: (id: string) => OrgTreeNode | undefined;
+  // Direct reports, whoever has the most people under them first, then by name.
+  reportsOf: (id: string) => OrgTreeNode[];
+  // The top positions that have someone under them. Each is the head of a tree, the largest first.
+  roots: OrgTreeNode[];
+  // Positions on the chart with no line to draw: no manager stated and nobody reporting to them, or a loop.
+  loose: OrgTreeNode[];
+  // How many positions a tree holds from this one down, and how many levels sit under it.
+  size: (id: string) => number;
+  depth: (id: string) => number;
+};
+export function reportingTree(account: LiveAccount): TreeShape | null {
+  const tree = account.orgTree;
+  if (!tree || tree.status !== 'available' || !tree.nodes?.length) return null;
+  const byId = new Map<string, OrgTreeNode>();
+  for (const node of tree.nodes) if (!byId.has(node.id)) byId.set(node.id, node);
+  const managerOf = (id: string) => {
+    const stated = byId.get(id)?.managerId;
+    return stated && stated !== id ? byId.get(stated) : undefined;
+  };
+  const under = new Map<string, OrgTreeNode[]>();
+  for (const node of byId.values()) {
+    const manager = managerOf(node.id);
+    if (manager) under.set(manager.id, [...(under.get(manager.id) ?? []), node]);
+  }
+  // Measured from each top down. Each position has one manager, so what hangs from a top is a tree, and
+  // whatever the walk never reaches sits in a loop of managers.
+  const tops = [...byId.values()].filter((node) => !managerOf(node.id));
+  const sizes = new Map<string, number>();
+  const depths = new Map<string, number>();
+  const measure = (id: string) => {
+    let size = 1;
+    let depth = 0;
+    for (const report of under.get(id) ?? []) {
+      measure(report.id);
+      size += sizes.get(report.id)!;
+      depth = Math.max(depth, depths.get(report.id)! + 1);
+    }
+    sizes.set(id, size);
+    depths.set(id, depth);
+  };
+  for (const top of tops) measure(top.id);
+  // A position with nobody named in it follows the ones with a name.
+  const byName = (a: OrgTreeNode, b: OrgTreeNode) => Number(!a.name) - Number(!b.name) || (a.name ?? '').localeCompare(b.name ?? '') || a.id.localeCompare(b.id);
+  const largestFirst = (a: OrgTreeNode, b: OrgTreeNode) => (sizes.get(b.id) ?? 0) - (sizes.get(a.id) ?? 0) || byName(a, b);
+  for (const reports of under.values()) reports.sort(largestFirst);
+  return {
+    tree,
+    byId,
+    managerOf,
+    reportsOf: (id) => under.get(id) ?? [],
+    roots: tops.filter((node) => under.has(node.id)).sort(largestFirst),
+    loose: [...tops.filter((node) => !under.has(node.id)), ...[...byId.values()].filter((node) => !sizes.has(node.id))].sort(byName),
+    size: (id) => sizes.get(id) ?? 1,
+    depth: (id) => depths.get(id) ?? 0,
+  };
+}
+// Where a tree came from, in the words the page puts beside it.
+export const treeSource = (tree: OrgTree) => (tree.origin === 'file' ? `${tree.source}, from a saved response read ${day(tree.checkedAt)}` : `${tree.source}, read ${day(tree.checkedAt)}`);
 // What the people index says about a row working at the company now. A list read since the index was
 // asked for positions says so on each row. An older saved list does not, and nothing is assumed for it.
 export function employmentOf(account: LiveAccount, row: OrgRow): Employment {
@@ -593,6 +684,10 @@ export function liveSearchIndex(account: LiveAccount): LiveSearchEntry[] {
         ...face(row.name, row.photo),
         href: isPeopleList(account) ? liveTo(account.domain, 'org') : liveTo(account.domain, 'org', null, { dept: row.department || 'No department listed' }),
       })),
+    // A position on the reporting tree that is nobody above: not a roster row, and not in the buying group.
+    ...(account.orgTree?.status === 'available' ? account.orgTree.nodes : [])
+      .filter((node) => node.name && !node.rowId && !(node.personKey && keys.has(node.personKey)))
+      .map((node): LiveSearchEntry => ({ scope: 'org', key: 'tree-' + node.id, title: node.name!, details: [node.title].filter(Boolean), meta: account.orgTree!.source, initials: initials(node.name!), href: liveTo(account.domain, 'org') })),
     ...facts.filter((fact): fact is [string, string] => Boolean(fact[1])).map(([label, value]): LiveSearchEntry => ({ scope: 'facts', key: label, title: label, details: [value] })),
   ];
 }

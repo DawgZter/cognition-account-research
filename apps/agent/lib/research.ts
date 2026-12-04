@@ -5,7 +5,8 @@ import { enrichPhoto, saveListedPhotos, startOrgPhotoPass } from './photos.ts';
 import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle } from './roles.ts';
-import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type Person, type Run } from './store.ts';
+import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run } from './store.ts';
+import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { orgChart } from './zoominfo.ts';
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
@@ -38,6 +39,7 @@ function closeRun(account: Account, status: Run['status'], details: { error?: st
     for (const field of [person.email, person.phone]) if (field.status === 'pending') Object.assign(field, { status: 'skipped', detail: 'Not looked up in this run.' });
   if (account.identity.status === 'pending') Object.assign(account.identity, { status: 'error', detail: ended, checkedAt: now() });
   if (account.orgChart.status === 'pending') Object.assign(account.orgChart, { status: 'error', detail: ended, checkedAt: now() });
+  if (account.orgTree?.status === 'pending') Object.assign(account.orgTree, { status: 'error', detail: ended, triedAt: now() });
   account.history.unshift({ id: run.id, kind: run.kind, status: run.status, mode: run.mode, model: run.model, startedAt: run.startedAt, finishedAt: run.finishedAt, error: run.error });
   account.history = account.history.slice(0, 20);
 }
@@ -374,6 +376,10 @@ export async function publishPerson(domain: string, entry: Publication) {
     }
     const person = a.people[key];
     if (!person) throw new Error(`No lookup has returned a person with key “${key}”. Only people returned by find_people or the org chart can be published.`);
+    // The tree's joins are worked out on the record as it stands at every publication, not only when this
+    // one adds a person: a join saved earlier that the people now on the account no longer bear out is
+    // withdrawn. Only the tree's positions are touched. No row and no person is changed by it.
+    linkOrgTree(a);
     person.publishedAt ??= now();
     person.buyingRole = role ?? person.buyingRole ?? roleFromTitle(person.title);
     person.relevance = entry.relevance.trim() || person.relevance;
@@ -558,6 +564,8 @@ function linkOrgRows(account: Account) {
       person.org = { department: row.department || undefined, jobFunction: row.jobFunction, tier: row.tier, subTier: row.subTier, lastUpdated: row.lastUpdated, source: 'ZoomInfo org chart' };
     else if (!person.linkedinUrl && row.linkedinUrl) person.linkedinUrl = row.linkedinUrl;
   }
+  // The reporting tree is joined to the same people and rows, after them, since it reads their joins.
+  linkOrgTree(account);
 }
 // Where this server reads the people of a company from.
 //   zoominfo  departments and tiers, through the sign-in ZoomInfo's CLI saved on a local machine
@@ -574,7 +582,20 @@ export function orgChartSource(env: NodeJS.ProcessEnv = process.env): OrgProvide
 }
 const orgSource = (provider?: OrgProvider) => (provider === 'deepline' ? 'Deepline people index' : 'ZoomInfo org chart');
 const providerOf = (chart: Account['orgChart']): OrgProvider => chart.provider ?? 'zoominfo';
+// Reads the people of the company and, beside them, its reporting tree. The two come from different
+// providers and are saved apart: the roster in `orgChart`, the tree in `orgTree`. Neither waits on the
+// other and neither fails the other, so an account always keeps whichever was read.
 export async function loadOrgChart(domain: string, options: { department?: string } = {}, signal?: AbortSignal) {
+  const [summary, reportingLines] = await Promise.all([
+    loadRoster(domain, options, signal),
+    loadOrgTree(domain, signal).catch((error): TreeNote => {
+      rethrowAbort(error);
+      return { status: 'error', source: THE_ORG_SOURCE, detail: failure(error), note: NO_TREE_NOTE };
+    }),
+  ]);
+  return { ...summary, reportingLines };
+}
+async function loadRoster(domain: string, options: { department?: string } = {}, signal?: AbortSignal) {
   const current = await openAccount(domain);
   const read = current.orgChart;
   const source = orgChartSource();
@@ -704,6 +725,219 @@ function orgSummary(account: Account) {
       .slice(0, 60)
       .map((row) => ({ id: row.id, name: row.name, title: row.title, department: row.department, tier: row.tier, subTier: row.subTier, personKey: row.personKey, ...(row.employment ? { employment: row.employment.status, function: row.employment.function, seniority: row.employment.seniority, employmentDetail: row.employment.detail } : {}) })),
   };
+}
+
+// ---------------------------------------------------------------- Reporting tree
+// Who reports to whom, as The Org states it (lib/theorg.ts). The tree is the provider's own positions and
+// manager ids, saved whole with where and when they were read. No line is ever added to it: not from a
+// tier, a title or the order of a list, and not by a model, which has no tool that writes one.
+//
+// The tree adds nobody to the account. Its positions are not candidates for the buying group and cannot
+// be published: only a person a lookup returned can be (publishPerson). What the tree gains from the rest
+// of the record is a join, so a position can show the portrait and open the profile of the person it is.
+
+// Joins each position to the looked-up person and the roster row it is. The Org gives a name and a title
+// and no profile to compare, so the test is narrow on purpose: the whole name, of two words or more, held
+// by exactly one position on the tree, and by no more than one person and one row of the account. A name
+// two positions share, or two people, is joined to nobody. So is a name whose person and row were found
+// to be different profiles. A person the tree names differently (a middle name, a short form) is left
+// unjoined: the page shows the position and the person apart, which is true, where a guess might not be.
+// Every join is worked out afresh each time, so one that stops being certain is withdrawn.
+const wholeName = (name?: string) => (name ?? '').trim().split(/\s+/).filter(Boolean);
+export function linkOrgTree(account: Account) {
+  const tree = account.orgTree;
+  if (!tree?.nodes.length) return;
+  const byName = <T>(items: T[], key: (item: T) => string) => {
+    const found = new Map<string, T[]>();
+    for (const item of items) found.set(key(item), [...(found.get(key(item)) ?? []), item]);
+    return found;
+  };
+  const positions = byName(tree.nodes, (node) => slug(node.name ?? ''));
+  const people = byName(Object.values(account.people), (person) => nameKey(person.firstName, person.lastName));
+  const rows = byName(account.orgChart.rows, (row) => nameKey(row.firstName, row.lastName));
+  for (const node of tree.nodes) {
+    delete node.personKey;
+    delete node.rowId;
+    const name = slug(node.name ?? '');
+    if (wholeName(node.name).length < 2 || positions.get(name)!.length !== 1) continue;
+    const named = people.get(name) ?? [];
+    const listed = rows.get(name) ?? [];
+    if (named.length > 1 || listed.length > 1) continue;
+    const [person] = named;
+    const [row] = listed;
+    // A person and a row with one name that were not joined to each other are two profiles. The position
+    // could be either, so it is neither.
+    if (person && row && row.personKey !== person.key) continue;
+    if (person) node.personKey = person.key;
+    if (row) node.rowId = row.id;
+  }
+}
+
+// Where a tree came from: read by this server, or seeded from a saved response of the same request.
+export type TreeOrigin = { origin: 'api' } | { origin: 'file'; file: string; readAt: string };
+// Writes the outcome of one read into the account. A read that returned positions is the tree, exactly:
+// every position of this read and none of an earlier one. A read that returned none keeps a tree already
+// saved, with the date it was read, and says what the latest attempt came to. Only `orgTree` is touched.
+export function saveOrgTree(account: Account, result: OrgTreeResult, from: TreeOrigin = { origin: 'api' }) {
+  const at = now();
+  const saved = account.orgTree;
+  if (result.status !== 'available') {
+    if (saved?.status === 'available' && saved.nodes.length > 0) {
+      account.orgTree = { ...saved, triedAt: at, attempts: result.attempts, detail: `${result.code === 'not_configured' ? 'Not read again' : 'The latest read did not replace it'}: ${result.detail} The tree shown was read on ${(saved.checkedAt ?? at).slice(0, 10)}.` };
+      // The kept tree is joined to the people and rows the account holds now.
+      linkOrgTree(account);
+    } else account.orgTree = { status: result.status, provider: 'theorg', source: THE_ORG_SOURCE, endpoint: result.endpoint, checkedAt: at, triedAt: at, attempts: result.attempts, detail: result.detail, nodes: [] };
+    return;
+  }
+  account.orgTree = {
+    status: 'available',
+    provider: 'theorg',
+    source: THE_ORG_SOURCE,
+    endpoint: result.endpoint,
+    origin: from.origin,
+    ...(from.origin === 'file' ? { file: from.file, checkedAt: from.readAt, seededAt: at, detail: `Seeded from a saved response of The Org’s org-chart request (${from.file}). No call was made to read it.` } : { checkedAt: at, attempts: result.attempts }),
+    triedAt: at,
+    fetched: result.fetched,
+    // Copies, so joining them to this account's people leaves the read itself as it was returned.
+    nodes: result.nodes.map((node) => ({ ...node })),
+  };
+  linkOrgTree(account);
+}
+
+// What a model is told about the tree: that it exists and is not its to extend. The lines themselves are
+// on the account page and are not handed over as people to publish.
+const NO_TREE_NOTE = 'No reporting tree is saved for this account. No reporting line may be stated or inferred.';
+type TreeNote = { status: OrgTree['status']; source: string; positions?: number; readAt?: string; detail?: string; note: string };
+const treeNote = (tree?: OrgTree): TreeNote =>
+  tree?.status === 'available'
+    ? {
+        status: 'available',
+        source: tree.source,
+        positions: tree.nodes.length,
+        readAt: tree.checkedAt,
+        detail: tree.detail,
+        note: 'The Org’s reporting tree for this company is saved and drawn on the account page exactly as The Org states it. It is not a list of candidates: publish a person only as find_people or the org chart rows return them. You cannot add, change or infer a reporting line.',
+      }
+    : { status: tree?.status ?? 'not_run', source: THE_ORG_SOURCE, detail: tree?.detail, note: NO_TREE_NOTE };
+
+// Reads the tree once in a run and saves it. A refresh reads it again, which is also how a read that
+// failed or found no chart is retried. The read itself retries a slow or failing answer (lib/theorg.ts).
+// A server with no key for The Org says so as the step's result and keeps any tree already saved.
+//
+// Two callers in one process share one read when they act for the same run. A read is the run's that
+// began it: a run started while an earlier run's read is still out makes its own, and is never handed the
+// earlier one's. A caller that joined a read whose first caller was then stopped reads for itself.
+const treeReads = new Map<string, Promise<TreeNote>>();
+export async function loadOrgTree(domain: string, signal?: AbortSignal): Promise<TreeNote> {
+  const current = await openAccount(domain);
+  const key = domain + ' ' + current.run.id;
+  const going = treeReads.get(key);
+  if (going)
+    return going.catch((error) => {
+      if (['AbortError', 'TimeoutError'].includes((error as Error)?.name) && !signal?.aborted) return loadOrgTree(domain, signal);
+      throw error;
+    });
+  const read = readOrgTree(domain, current, signal).finally(() => treeReads.delete(key));
+  treeReads.set(key, read);
+  return read;
+}
+// Why a read that has just come back is not written, when it is not. Reads can overlap: a turn left over
+// from a run that was replaced, or a second server instance working the same run. The one that lands last
+// must not undo a later one's work, so it is checked against the record as it is at the moment of the write.
+//   another run   the account has moved on to a run after the one this read was for, open or finished.
+//                 The tree is that run's to read, and whatever it saved stays.
+//   a later tree  positions were read or seeded after this read began. They are at least as recent as
+//                 these, so they stay. A failed attempt recorded in that time is no such thing, and a
+//                 read that did return positions replaces it.
+function supersededRead(account: Account, runId: string, began: string) {
+  if (account.run.id !== runId) return 'A later research run started for this account before this read came back. The tree is that run’s to read, and what it saved was kept.';
+  const held = account.orgTree;
+  if (held?.status === 'available' && held.nodes.length > 0 && (held.seededAt ?? held.checkedAt ?? '') > began) return 'Another read of this tree finished while this one was out. Its positions were kept.';
+  return undefined;
+}
+async function readOrgTree(domain: string, current: Account, signal?: AbortSignal): Promise<TreeNote> {
+  const saved = current.orgTree;
+  // Already tried in this run. The test is strictly after the run began: closing a run stamps a read it
+  // left pending with the moment it closed, which is the same moment the run replacing it begins, and that
+  // stamp is the earlier run's attempt and not this one's.
+  if (saved && saved.status !== 'pending' && saved.triedAt && saved.triedAt > current.run.startedAt) return treeNote(saved);
+  const done = await startStep(domain, 'Read reporting lines for ' + (current.identity.name ?? domain), THE_ORG_SOURCE);
+  // The page says the tree is being read only where there is none to show yet, and only when a call follows.
+  if (theOrgStatus().ready)
+    await updateAccount(domain, (a) => {
+      if (a.run.id !== current.run.id || (a.orgTree && a.orgTree.status !== 'not_run')) return false;
+      a.orgTree = { status: 'pending', provider: 'theorg', source: THE_ORG_SOURCE, endpoint: orgTreeEndpoint(domain), nodes: [] };
+    });
+  const began = now();
+  const result = await fetchOrgTree(domain, { signal });
+  let superseded: string | undefined;
+  const account = await updateAccount(domain, (a) => {
+    // The change can be applied more than once (see updateAccount), so each attempt decides afresh.
+    superseded = supersededRead(a, current.run.id, began);
+    if (superseded) return false;
+    saveOrgTree(a, result);
+  });
+  if (superseded) {
+    // Nothing of this read is on the record. The caller is told what the record holds.
+    await done('skipped', superseded);
+    return treeNote(account.orgTree);
+  }
+  const tree = account.orgTree!;
+  if (result.status === 'available') {
+    // How many positions are joined to people on the account is left to the page: the roster is read at
+    // the same moment, so a count taken here would depend on which of the two finished first.
+    const lines = result.fetched.kept - result.fetched.tops - result.fetched.unlinked;
+    await done('done', `${result.fetched.kept} ${result.fetched.kept === 1 ? 'position' : 'positions'}, ${lines} reporting ${lines === 1 ? 'line' : 'lines'}`);
+  } else await done(result.status === 'error' ? 'failed' : 'skipped', result.detail + (tree.status === 'available' ? ' The tree already on the page was kept.' : ''));
+  return treeNote(tree);
+}
+// The tree for a run whose turn ended without reading it, such as an agent pass that never opened the org
+// chart. `own` names the run the caller is acting for, as in completeContacts: a turn that ends after
+// another run has started reads nothing.
+export async function completeOrgTree(domain: string, signal?: AbortSignal, own?: { runId?: string; sessionId?: string }) {
+  const account = await openAccount(domain);
+  if (own && (own.runId ? own.runId !== account.run.id : Boolean(own.sessionId && account.run.sessionId && own.sessionId !== account.run.sessionId)))
+    throw new Error(`The open run for ${domain} is not this turn’s run. Nothing was read.`);
+  // A domain that did not resolve to a company has no chart to ask for.
+  if (account.identity.status !== 'resolved') return treeNote(account.orgTree);
+  return loadOrgTree(domain, signal);
+}
+
+// Puts a tree into a saved account without a research run: from a saved response of The Org's request, or
+// from a read the caller just made (scripts/org-tree.mjs). It changes `orgTree` and nothing else on the
+// record: no person, row, contact detail or run is added, removed or rewritten, and the store stamps
+// the record's update time as it does for any write. It never creates an account. Without `write` it
+// returns what the record would hold and saves nothing.
+//
+// It stands aside when research is open for the account, when the read holds no positions, and when the
+// record already holds a tree read later than this one, unless `force` says to replace it.
+export type TreeSeed = { result: OrgTreeResult; from: TreeOrigin; write?: boolean; force?: boolean };
+export async function seedOrgTree(domain: string, seed: TreeSeed): Promise<{ written: boolean; reason?: string; account: Account | null }> {
+  const account = await readAccount(domain);
+  if (!account) return { written: false, reason: `No saved account for ${domain}. A tree is added to an account research has already made, never to a new one.`, account: null };
+  const readAt = seed.from.origin === 'file' ? seed.from.readAt : now();
+  const refusal = (a: Account) => {
+    if (isOpen(a.run)) return `Research is open for ${domain}. Let it finish, then seed the tree.`;
+    if (seed.result.status !== 'available') return seed.result.detail;
+    const held = a.orgTree;
+    if (!seed.force && held?.status === 'available' && held.checkedAt && held.checkedAt > readAt)
+      return `The account already holds a tree read on ${held.checkedAt.slice(0, 10)}, later than this one (${readAt.slice(0, 10)}). Use --force to replace it.`;
+    return undefined;
+  };
+  const preview = structuredClone(account);
+  const reason = refusal(preview);
+  if (reason) return { written: false, reason, account };
+  saveOrgTree(preview, seed.result, seed.from);
+  if (!seed.write) return { written: false, account: preview };
+  // Decided again under the account's lock, on the record as it is at the moment of the write.
+  // Set afresh each time the change is applied, as any change that reports to its caller must be.
+  const decided: { refused?: string } = {};
+  const after = await updateAccount(domain, (a) => {
+    decided.refused = refusal(a);
+    if (decided.refused) return false;
+    saveOrgTree(a, seed.result, seed.from);
+  });
+  return decided.refused ? { written: false, reason: decided.refused, account: after } : { written: true, account: after };
 }
 
 // ---------------------------------------------------------------- Outcome

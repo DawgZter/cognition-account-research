@@ -774,6 +774,183 @@ export function OrgChart({
   );
 }
 
+// ---------------------------------------------------------------- Reporting tree
+// The chart of an account researched from a domain, when a provider states its reporting lines. It is the
+// same picture as the chart above, drawn from what the provider returned: any number of levels, more than
+// one top when the provider gives more than one, and positions that are not people of the account, which
+// are a name and a title and open nothing. A line is drawn only where `kids` says the provider put one.
+//
+// The server passes each position already rendered. This piece owns which branches are open. That view is
+// kept per chart, as the one above keeps its own, so it survives the re-mount when a person is opened and
+// the re-read when a refresh lands. `closed` is how the chart opens before anyone has touched it.
+const treeViews: Record<string, string[]> = {};
+export type TreeNode = { name: string; title: string; href?: string; person?: string; kids: string[]; vacant?: boolean; tag?: string; portrait: ReactNode; role: ReactNode };
+export function ReportingTree({
+  nodes,
+  roots,
+  title,
+  count,
+  meta,
+  selected,
+  full,
+  swap,
+  openHref,
+  groupOnly = false,
+  closed: closedAtFirst,
+  viewKey,
+  children,
+}: {
+  nodes: Record<string, TreeNode>;
+  roots: { id: string; outline: boolean }[];
+  title: string;
+  count?: number;
+  meta?: ReactNode;
+  selected?: string;
+  full?: boolean;
+  swap?: boolean;
+  openHref?: string;
+  // Narrows the chart to the buying group. A position stays when it, or anyone under it, is in the group,
+  // so everyone shown still hangs from the manager the provider gave them.
+  groupOnly?: boolean;
+  closed: string[];
+  viewKey: string;
+  children?: ReactNode;
+}) {
+  const replaces = Boolean(selected && full) || Boolean(swap);
+  const [closed, keepClosed] = useState<string[]>(treeViews[viewKey] ?? closedAtFirst);
+  const setClosed = (next: string[]) => keepClosed((treeViews[viewKey] = next));
+  // The positions with someone from the account's people at or under them.
+  const holds = useMemo(() => {
+    const found = new Set<string>();
+    const visit = (k: string): boolean => {
+      let any = Boolean(nodes[k].person);
+      for (const child of nodes[k].kids) if (nodes[child] && visit(child)) any = true;
+      if (any) found.add(k);
+      return any;
+    };
+    for (const root of roots) if (nodes[root.id]) visit(root.id);
+    return found;
+  }, [nodes, roots]);
+  const shown = (k: string) => Boolean(nodes[k]) && (!groupOnly || holds.has(k));
+  const kidsOf = (k: string) => nodes[k].kids.filter(shown);
+  const managers = Object.keys(nodes).filter((k) => shown(k) && kidsOf(k).length > 0);
+  const anyOpen = managers.some((k) => !closed.includes(k));
+  // On its own tab the open person is brought into view, as on the chart above.
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!full || !selected) return;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    wrap.current?.querySelector('.node.selected')?.scrollIntoView({ block: 'nearest', behavior: still ? 'auto' : 'smooth' });
+  }, [full, selected]);
+  const node = (k: string) => {
+    const p = nodes[k],
+      kids = kidsOf(k),
+      open = !closed.includes(k),
+      on = p.person != null && p.person === selected;
+    return (
+      <div className={'node' + (p.href ? ' rowlink' : '') + (p.person ? ' in-group' : '') + (p.vacant ? ' unknown' : '') + (on ? ' selected' : '')}>
+        {p.portrait}
+        <div className="node-body">
+          {p.href ? (
+            <Link className="stretch name" href={p.href} scroll={false} prefetch={false} replace={replaces} data-swap={replaces ? '' : undefined} aria-current={on ? 'true' : undefined}>
+              {p.name}
+            </Link>
+          ) : (
+            <span className="name">{p.name}</span>
+          )}
+          <span className="sub">{p.title}</span>
+          {(p.role || p.tag || kids.length > 0) && (
+            <div className="node-foot">
+              {p.role ?? (p.tag ? <span className="node-tag">{p.tag}</span> : <span />)}
+              {kids.length > 0 && (
+                <button
+                  className="reports"
+                  aria-expanded={open}
+                  aria-label={`${p.name}, ${kids.length} ${kids.length === 1 ? 'report' : 'reports'}`}
+                  onClick={() => setClosed(open ? [...closed, k] : closed.filter((key) => key !== k))}
+                >
+                  {kids.length}
+                  <Icon name={open ? 'down' : 'right'} size={12} />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+  // Everyone under a position, level by level. The first level under a branch is the column the chart
+  // above draws. Deeper levels are indented under their own manager, so a report is never mistaken for
+  // a colleague of the person it reports to.
+  const below = (k: string, depth: number): ReactNode => {
+    const kids = kidsOf(k);
+    if (closed.includes(k) || !kids.length) return null;
+    return (
+      <ul className={'reports-list' + (depth > 1 ? ' deep' : '')}>
+        {kids.map((child) => (
+          <li key={child}>
+            {node(child)}
+            {below(child, depth + 1)}
+          </li>
+        ))}
+      </ul>
+    );
+  };
+  const heads = roots.filter((root) => shown(root.id));
+  if (!heads.length && !children) return null;
+  return (
+    <section className="panel">
+      <header className="panel-head">
+        <h2>
+          <Icon name="org" />
+          {title}
+          {count != null && <span className="count">{count}</span>}
+        </h2>
+        {meta && <span className="panel-meta">{meta}</span>}
+        <div className="panel-actions">
+          {managers.length > 0 && (
+            <button className="chip-link" onClick={() => setClosed(anyOpen ? [...managers] : [])}>
+              {anyOpen ? 'Collapse all' : 'Expand all'}
+            </button>
+          )}
+          {openHref && (
+            <Link className="chip-link" href={openHref}>
+              Full chart
+              <Icon name="right" size={12} />
+            </Link>
+          )}
+        </div>
+      </header>
+      <div className="surface">
+        {heads.length > 0 && (
+          <div className="tree-wrap" ref={wrap}>
+            {heads.map((root) => {
+              const branches = kidsOf(root.id),
+                open = !closed.includes(root.id) && branches.length > 0;
+              return (
+                <div className={'tree' + (open ? '' : ' closed') + (root.outline ? ' outline' : '')} key={root.id}>
+                  <div className="tree-root">{node(root.id)}</div>
+                  {open && (
+                    <ul className="branches">
+                      {branches.map((k) => (
+                        <li className="branch" key={k}>
+                          {node(k)}
+                          {below(k, 1)}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {children}
+      </div>
+    </section>
+  );
+}
+
 // ---------------------------------------------------------------- Sheet width
 // The sheet's leading edge drags to resize it, and the same handle answers the keyboard. The chosen width is a
 // preference: it is saved, applied before first paint by the script in app/layout.tsx, and outlives stepping

@@ -1,10 +1,10 @@
 // Rows for each kind of record, and the inspector that opens them.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
+import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
-import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, RowTools, SheetResizer, type OrgNode } from './client.tsx';
-import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, srcHref, type Keep } from './parts.tsx';
+import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
+import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, When, Who, srcHref, type Keep } from './parts.tsx';
 
 // `sheet` is set on the overview, where a record's address is a query on the overview instead of its own tab.
 type Ctx = { keep?: Keep; sheet?: boolean };
@@ -12,10 +12,11 @@ type Ctx = { keep?: Keep; sheet?: boolean };
 // ---------------------------------------------------------------- Org chart
 // Renders each person on the server and hands the chart only what it needs to open and close branches.
 // On its own tab the chart carries the tab's filter: `groupOnly` narrows it and `count` is who it then shows.
-// An account with no reporting lines has no tree to draw. Its overview shows a slice of its tier rows instead.
+// An account researched from a domain draws the tree a provider states for it, when one was read. With no
+// such tree there are no reporting lines to draw, and its overview shows a slice of its tier rows instead.
 export function OrgPanel({ selected, full, keep, sheet, openHref, groupOnly, count }: Ctx & { selected?: string; full?: boolean; openHref?: string; groupOnly?: boolean; count?: number }) {
   const { account, buyingGroup, people, reportsOf, sheetHref, to } = model();
-  if (account.org.kind === 'tiers') return <TierPreview selected={selected} />;
+  if (account.org.kind === 'tiers') return account.org.tree ? <TreePanel selected={selected} sheet={sheet} openHref={openHref} /> : <TierPreview selected={selected} />;
   const nodes: Record<string, OrgNode> = {};
   for (const k of Object.keys(people)) {
     nodes[k] = {
@@ -157,6 +158,56 @@ function TierPreview({ selected }: { selected?: string }) {
     </Panel>
   );
 }
+// The reporting lines a provider states, as the expandable tree the sample's chart is. On the overview it is
+// the Org chart block, a card opens the person's sheet there, and the block leads to the tab. On the tab it
+// is the first panel, above the roster it replaces none of. A position that is someone in the account's
+// people opens their inspector. Any other is a name and a title, as the provider gives them.
+// Under the tree sit the positions the provider's chart holds without a line, in a row of their own.
+function TreePanel({ selected, full, sheet, keep, openHref, groupOnly }: Ctx & { selected?: string; full?: boolean; openHref?: string; groupOnly?: boolean }) {
+  const { account, base, people, sheetHref, to } = model();
+  const tree: TreeData = account.org.tree;
+  const href = (key: string) => (sheet ? sheetHref({ person: key }) : to('org', key, keep));
+  const nodes: Record<string, TreeNode> = {};
+  for (const [id, card] of Object.entries(tree.nodes))
+    nodes[id] = {
+      name: card.name,
+      title: card.title,
+      href: card.person ? href(card.person) : undefined,
+      person: card.person,
+      kids: card.kids,
+      vacant: card.vacant,
+      tag: card.tag,
+      portrait: card.vacant ? (
+        <span className="portrait vacant s32">
+          <Icon name="person" />
+        </span>
+      ) : (
+        <Face src={card.photo} name={card.name} lazy />
+      ),
+      // No role on record shows no pill, and leaves the card without an empty foot.
+      role: card.person && people[card.person].role ? <Role k={card.person} /> : null,
+    };
+  const loose = groupOnly ? tree.loose.filter((card) => card.person) : tree.loose;
+  return (
+    <ReportingTree
+      nodes={nodes}
+      roots={tree.roots}
+      title="Org chart"
+      // The tab counts the positions the chart holds, or how many of them are the buying group's.
+      count={full ? (groupOnly ? tree.inGroup : tree.count) : undefined}
+      meta={full ? undefined : `Reporting lines from ${tree.source}`}
+      selected={selected}
+      full={full}
+      swap={sheet && Boolean(selected)}
+      openHref={openHref}
+      groupOnly={groupOnly}
+      closed={full ? tree.closed.full : tree.closed.overview}
+      viewKey={base + (full ? '#tab' : '#overview')}
+    >
+      {loose.length > 0 && <TierRows bands={[{ label: 'On the chart with no reporting line', cards: loose }]} href={href} selected={selected} />}
+    </ReportingTree>
+  );
+}
 // How many people a department shows on the full chart before it offers the rest.
 const TIER_PREVIEW = 12;
 const takeCards = (bands: TierBand[], most: number) => {
@@ -175,9 +226,25 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
   const { account, to } = model();
   const chart: TierChart = account.org;
   const href = (key: string) => to('org', key, keep);
+  // The reporting tree, when a provider states one, leads the tab with the line that says whose it is.
+  // It is the whole company's, so a department filter, which narrows the rows, sets it aside.
+  const tree = chart.tree;
+  const lines = tree && !dept && (
+    <>
+      <p className="org-meta">{tree.note}</p>
+      <TreePanel selected={selected} full keep={keep} groupOnly={groupOnly} />
+      {/* The buying group's people the provider's chart does not name. They are shown as that, with no line. */}
+      {tree.unplaced.length > 0 && chart.available && (
+        <Panel title="Reporting line not stated" kind="people" n={tree.unplaced.length} meta="Not named on the chart above">
+          <TierRows bands={[{ label: 'Buying group', cards: tree.unplaced }]} href={href} selected={selected} />
+        </Panel>
+      )}
+    </>
+  );
   if (!chart.available)
     return (
       <>
+        {lines}
         <p className="org-meta">{chart.blank}</p>
         {chart.groups.map((group) => (
           <Panel title={chart.title} kind="org" n={group.count} meta={chart.meta} key={group.name}>
@@ -221,6 +288,7 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
         </nav>
         <p className="org-meta">{chart.note}</p>
       </div>
+      {lines}
       {groups.map((group) => (
         <Panel
           title={chart.grouped ? group.name : chart.title}
@@ -933,6 +1001,20 @@ const FactLines = ({ lines, className }: { lines: FactSection['lines']; classNam
     ))}
   </dl>
 );
+// The manager a provider's chart states for a person of an account researched from a domain: the name and
+// title as that chart gives them, and whose chart it is. A manager who is in the account's people opens
+// their own record: in the inspector when `at` gives its address there, and as a page from a person's page.
+type StatedLine = { name: string; title?: string; person?: string; source: string };
+export const StatedManager = ({ line, at }: { line: StatedLine; at?: (person: string) => string }) => {
+  const note = [line.title, line.source].filter(Boolean).join(' · ');
+  if (line.person && at) return <SheetWho k={line.person} href={at(line.person)} note={note} />;
+  return (
+    <span className="sheet-stack">
+      {line.person ? <Who k={line.person} /> : <span>{line.name}</span>}
+      <span className="quiet">{note}</span>
+    </span>
+  );
+};
 function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: ReactNode; from?: DraftOrigin }) {
   const { account, contactNote, draftChannel, draftHref, evidence, hasDraft, orgRoot, people, posts, reportsOf, signals, sourceKind, to, topKey } = model();
   const p = people[k],
@@ -1003,9 +1085,13 @@ function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: 
               ))}
             </span>,
           ],
-          // An account with no reporting lines says so. Otherwise everyone but the top of the chart has a line, confirmed or not.
-          account.reportingNote
-            ? ['Reports to', <Unknown key="m">{account.reportingNote}</Unknown>]
+          // A manager a provider states for this person is shown as stated, with whose chart it is. An account
+          // with no line for them says so, in the person's own words where their record has some.
+          // Otherwise everyone but the top of the chart has a line, confirmed or not.
+          p.reportsTo
+            ? ['Reports to', <StatedManager line={p.reportsTo} at={nav.at} key="m" />]
+            : account.reportingNote
+            ? ['Reports to', <Unknown key="m">{p.reportingNote ?? account.reportingNote}</Unknown>]
             : k !== orgRoot() && [
                 'Reports to',
                 p.manager ? <SheetWho k={p.manager} href={nav.at(p.manager)} note={people[p.manager].title} key="m" /> : <span className="quiet" key="m">Unconfirmed</span>,

@@ -31,7 +31,9 @@ Every published person gets a work email and a phone lookup. `finish_pass` runs 
 
 ## Reporting lines
 
-You cannot record who reports to whom. Tiers from the org chart rank people inside a department and say nothing about managers, and no lookup in this pass returns a reporting relationship. A people list has no tiers at all, so it says nothing about seniority either beyond what each title states. Never state or imply a manager from a tier, a title, a team name or something you read on the web. If the rep would need a reporting line, record it as an open question.
+You cannot record who reports to whom. Tiers from the org chart rank people inside a department and say nothing about managers, and no lookup in this pass hands you a reporting relationship. A people list has no tiers at all, so it says nothing about seniority either beyond what each title states. Never state or imply a manager from a tier, a title, a team name or something you read on the web. If the rep would need a reporting line, record it as an open question.
+
+`read_org_chart` also saves The Org’s reporting tree for the company when the server can read it, and says so in `reportingLines`. The account page draws that tree exactly as The Org states it. It is not yours to extend and it is not a list of candidates: a person on it joins the buying group only when `find_people` or an org chart row returns them. When `reportingLines.status` is `available`, do not record “who reports to whom” as an open question on the grounds that no source exists. Say that the page shows The Org’s tree.
 
 ## Finishing
 

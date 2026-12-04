@@ -99,8 +99,53 @@ export type Employment = {
   employmentType?: string;
   currentEmployers?: number;
 };
-// A person-to-manager edge a provider returned. No provider in this slice returns one, so nothing writes these yet.
+// A person-to-manager edge between two rows of the chart. Neither rows provider returns one, so nothing
+// writes these. The reporting lines a provider does state are The Org's, and they are kept whole, with
+// their own provenance, in the account's `orgTree` below.
 export type ReportingLine = { person: string; manager: string; provider: string; recordedAt: string };
+// One position on the reporting tree, as The Org returned it.
+export type OrgTreeNode = {
+  id: string;
+  // The provider's own number for the position, kept so a line can be traced back to its record.
+  positionId?: number;
+  // Absent for a position the provider lists with nobody named in it. The position stays, so the chain
+  // of managers through it is the one the provider stated.
+  name?: string;
+  title: string;
+  // The position this one reports to, exactly as given. Null at the top of the chart. Never inferred.
+  managerId: string | null;
+  nodeType?: string;
+  // Set by the agent, never by the provider: the looked-up person and the roster row this position is.
+  // The Org gives a name and a title and no profile, so a position is joined only on its whole name, and
+  // only when one position, at most one person and at most one row carry it (see linkOrgTree).
+  personKey?: string;
+  rowId?: string;
+};
+// The reporting tree of the company: who reports to whom, as one provider states it. It is saved beside
+// the roster in `orgChart` and replaces none of it. Everyone already on the account stays where they are,
+// and a person the tree does not name is simply not on it.
+export type OrgTree = {
+  status: 'not_run' | 'pending' | 'available' | 'unavailable' | 'error';
+  provider: 'theorg';
+  source: string;
+  // The request the positions came from. It carries the domain and no credential.
+  endpoint?: string;
+  // "api": this server read them. "file": they were seeded from a saved response of the same request,
+  // named in `file`, without a new call.
+  origin?: 'api' | 'file';
+  file?: string;
+  // When the positions shown were read from the provider. A failed refresh keeps the earlier tree and
+  // this date with it. `triedAt` is the latest attempt, whatever came of it, and `seededAt` is when a
+  // saved response was written into the record.
+  checkedAt?: string;
+  triedAt?: string;
+  seededAt?: string;
+  detail?: string;
+  // How many requests the latest read took, counting retries.
+  attempts?: number;
+  fetched?: { returned: number; kept: number; unnamed: number; repeated: number; dropped: number; tops: number; unlinked: number };
+  nodes: OrgTreeNode[];
+};
 // Which provider the rows came from. ZoomInfo places people in departments and tiers. Deepline's people
 // index lists who works at the company, with a title and no placement, so those rows carry no tier at all.
 export type OrgProvider = 'zoominfo' | 'deepline';
@@ -184,6 +229,9 @@ export type Account = {
   people: Record<string, Person>;
   searches: Search[];
   orgChart: OrgChart;
+  // Absent on an account no run has read a reporting tree for, which includes every record saved before
+  // the tree existed. A refresh reads it.
+  orgTree?: OrgTree;
   recommendation?: { person: string; rationale: string; basis: 'agent' | 'scripted'; at: string };
   coverage: Coverage[];
   gaps: Gap[];

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), 'hosted-test-'));
-for (const name of ['VERCEL', 'ZOOMINFO_ORG_CHART', 'RESEARCH_MODEL', 'ORG_CHART_SOURCE', 'ORG_PHOTO_PASS', 'DEEPLINE_API_KEY', 'ACCOUNT_STORE_PREFIX', 'BLOB_READ_WRITE_TOKEN']) delete process.env[name];
+for (const name of ['VERCEL', 'ZOOMINFO_ORG_CHART', 'RESEARCH_MODEL', 'ORG_CHART_SOURCE', 'ORG_PHOTO_PASS', 'DEEPLINE_API_KEY', 'ACCOUNT_STORE_PREFIX', 'BLOB_READ_WRITE_TOKEN', 'THE_ORG_API_KEY']) delete process.env[name];
 Object.assign(process.env, {
   ACCOUNT_STORE: 'blob',
   // Set, so a write to the files by mistake would be visible below.

@@ -19,7 +19,8 @@ Object.assign(process.env, {
   ZOOMINFO_ORG_CHART_MAX_ROWS: '200',
   DEEPLINE_STUB_PHOTOS: '1',
 });
-for (const name of ['VERCEL', 'ZOOMINFO_ORG_CHART', 'RESEARCH_MODEL', 'DEEPLINE_STUB_FAIL']) delete process.env[name];
+// THE_ORG_API_KEY is cleared so no test here asks The Org for a reporting tree. test/org-tree.test.mjs covers that.
+for (const name of ['VERCEL', 'ZOOMINFO_ORG_CHART', 'RESEARCH_MODEL', 'DEEPLINE_STUB_FAIL', 'THE_ORG_API_KEY']) delete process.env[name];
 
 const { normalizeDomain, sameSite } = await import('../lib/domain.ts');
 const { modelChoice, requestedDomain, scriptedModel } = await import('../lib/model.ts');

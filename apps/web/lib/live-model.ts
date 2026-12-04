@@ -26,6 +26,7 @@ import {
   orgPhotos,
   photoSrc,
   portraitOf,
+  reportingTree,
   rowTitleGroups,
   runLabel,
   seniorityRank,
@@ -35,13 +36,15 @@ import {
   tierOf,
   time,
   titleGroups,
+  treeSource,
   words,
   type Field,
   type LiveAccount,
   type LivePerson,
   type OrgRow,
+  type OrgTreeNode,
 } from './live.ts';
-import type { Dataset, TierBand, TierCard, TierChart, TierGroup } from './model.ts';
+import type { Dataset, ReportingTree, TierBand, TierCard, TierChart, TierGroup, TreeCard } from './model.ts';
 
 // The Logo Link service needs a public client id. Without one the account shows its monogram.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
@@ -67,6 +70,13 @@ const coverageLabel: Record<string, string> = { covered: 'Supported', searched: 
 // How many people an overview band shows before it offers the rest, and how many bands the overview shows.
 const PER_BAND = 4;
 const PREVIEW_BANDS = 4;
+// A reporting tree opens whole up to this many positions: fewer on the overview, where it is one block
+// among several, than on its own tab. A larger one opens to its top levels and the rest is a click away.
+const TREE_OPEN = { overview: 40, full: 150 };
+// A top with more branches than this, or a tree deeper than this many levels, is drawn as an indented
+// list. Side by side, the columns would be too narrow to read.
+const TREE_BRANCHES = 6;
+const TREE_LEVELS = 5;
 const plural = (n: number, one: string, many = one + 's') => n + ' ' + (n === 1 ? one : many);
 const standingWords: Record<string, string> = {
   corroborated: 'On the staff, corroborated',
@@ -85,6 +95,13 @@ export function fromLive(account: LiveAccount): Dataset {
   const published = new Map(group.map((person) => [person.key, person]));
   const rowOf = new Map(account.orgChart.rows.filter((row) => row.personKey).map((row) => [row.personKey!, row]));
   const listed = isPeopleList(account);
+  // The reporting tree a provider states, when one is saved, and the position on it of each published
+  // person the agent joined to one by name. Nobody else has a reporting line, and none is worked out here.
+  const shape = reportingTree(account);
+  const lineSource = shape?.tree.source ?? '';
+  const positionOf = new Map<string, OrgTreeNode>();
+  if (shape) for (const node of shape.byId.values()) if (node.personKey && published.has(node.personKey) && !positionOf.has(node.personKey)) positionOf.set(node.personKey, node);
+  const positionName = (node: OrgTreeNode) => node.name ?? (node.title ? `${node.title} (nobody named)` : 'A position with nobody named');
 
   // ---------------------------------------------------------------- People
   const fieldText = (field: Field) => {
@@ -110,6 +127,10 @@ export function fromLive(account: LiveAccount): Dataset {
     const role = person.buyingRole;
     // On a people list, what the index confirms about this person working here.
     const employment = listed && row ? employmentOf(account, row) : undefined;
+    // Their position on the reporting tree, the position it reports to and the ones that report to it.
+    const position = positionOf.get(person.key);
+    const manager = position && shape!.managerOf(position.id);
+    const reports = position ? shape!.reportsOf(position.id) : [];
     people[person.key] = {
       name: person.name,
       title: person.title || 'Title not listed',
@@ -129,7 +150,20 @@ export function fromLive(account: LiveAccount): Dataset {
       evidence: [],
       // On the chart: the department the Org chart tab opens for them.
       department: row ? placement?.department || undefined : undefined,
-      onChart: Boolean(row),
+      onChart: Boolean(row) || Boolean(position),
+      // Who this person reports to, when the provider's chart says: the manager's name and title as the
+      // chart gives them, and their own record when they are in the buying group too. Where the chart
+      // says nothing for this person, the note says which kind of nothing.
+      reportsTo: manager ? { name: positionName(manager), title: manager.name ? manager.title || undefined : undefined, person: manager.personKey && published.has(manager.personKey) ? manager.personKey : undefined, source: treeSource(shape!.tree) } : undefined,
+      reportingNote: !shape
+        ? undefined
+        : !position
+          ? `Not stated. ${lineSource}’s chart lists no position under this exact name.`
+          : manager
+            ? undefined
+            : position.managerId
+              ? `Not shown. ${lineSource} gives this position a manager it did not return with the chart.`
+              : `${lineSource}’s chart states no manager for this position.`,
       rows: [
         // Why this person was suggested as the first contact, in the words of whoever suggested them. It is
         // kept here, with the person, and the overview only names them.
@@ -154,6 +188,12 @@ export function fromLive(account: LiveAccount): Dataset {
           value: placement && tierOf(placement) != null ? `${tierLabel(placement)} in the department` : undefined,
           note: placement ? placement.source + (placement.lastUpdated ? ', record updated ' + day(placement.lastUpdated) : '') : undefined,
           unknown: account.orgChart.status === 'available' ? 'Not placed on the org chart' : 'Unknown',
+        },
+        // The positions the provider's chart puts under this person, named as the chart names them.
+        reports.length > 0 && {
+          label: 'Direct reports',
+          value: `${plural(reports.length, 'position')} on ${lineSource}’s chart`,
+          note: reports.slice(0, 6).map(positionName).join(', ') + (reports.length > 6 ? ` and ${reports.length - 6} more` : ''),
         },
         person.location && { label: 'Location', value: person.location },
         person.needsReview && { label: 'Match', value: 'Needs review', tone: 'amber' },
@@ -188,6 +228,72 @@ export function fromLive(account: LiveAccount): Dataset {
       .slice(0, PREVIEW_BANDS)
       .map((band) => ({ label: band.label, cards: head(band.cards), more: band.cards.length > PER_BAND ? { count: band.cards.length - PER_BAND, group: groupName } : undefined }));
   const byTitle = (list: LivePerson[]): TierBand[] => titleGroups(list).map((band) => ({ label: band.label, cards: band.people.map(personCard) }));
+
+  // ---------------------------------------------------------------- Reporting tree
+  // The provider's chart as cards: every position it returned, under the position it says it reports to.
+  // A card carries the provider's own name and title for the position. Where the agent joined the position
+  // to someone on the account, the card shows their portrait, and opens their record if they are in the
+  // buying group. Nobody is put on the tree who is not on the provider's chart, and the buying group's
+  // people it does not name are listed apart as what they are: people with no reporting line stated.
+  let tree: ReportingTree | undefined;
+  if (shape) {
+    const rowById = new Map(chart.rows.map((row) => [row.id, row]));
+    const treeCard = (node: OrgTreeNode): TreeCard => {
+      const person = node.personKey ? published.get(node.personKey) : undefined;
+      return {
+        id: node.id,
+        name: node.name ?? 'Nobody named',
+        title: node.title || 'Title not listed',
+        photo: photoSrc(account, portraitOf(person, node.rowId ? rowById.get(node.rowId) : undefined)) ?? undefined,
+        // The provider names a manager for this position and did not return that position.
+        tag: node.managerId && !shape.managerOf(node.id) ? 'Manager not on the chart' : undefined,
+        person: person?.key,
+        vacant: node.name ? undefined : true,
+        kids: shape.reportsOf(node.id).map((report) => report.id),
+      };
+    };
+    const nodes: Record<string, TreeCard> = {};
+    const level = new Map<string, number>();
+    const place = (node: OrgTreeNode, depth: number) => {
+      nodes[node.id] = treeCard(node);
+      level.set(node.id, depth);
+      for (const report of shape.reportsOf(node.id)) place(report, depth + 1);
+    };
+    for (const root of shape.roots) place(root, 0);
+    const drawn = Object.keys(nodes);
+    const count = drawn.length + shape.loose.length;
+    // Closed to begin with: every position with reports from this level down.
+    const closedFrom = (depth: number) => drawn.filter((id) => nodes[id].kids.length > 0 && level.get(id)! >= depth);
+    const joined = [...shape.byId.values()].filter((node) => node.rowId || node.personKey).length;
+    const unlinked = [...shape.byId.values()].filter((node) => node.managerId && !shape.managerOf(node.id)).length;
+    const source = treeSource(shape.tree);
+    tree = {
+      source,
+      note:
+        [
+          `Reporting lines from ${source}`,
+          plural(count, 'position'),
+          `${joined} matched by whole name to people on this account`,
+          unlinked ? `${plural(unlinked, 'position')} with a manager ${lineSource} did not return` : '',
+          // A refresh that could not read the chart again says so, with the date of the one shown.
+          shape.tree.origin !== 'file' && shape.tree.detail ? shape.tree.detail : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') + ' · No line is inferred.',
+      nodes,
+      roots: shape.roots.map((root) => ({ id: root.id, outline: shape.reportsOf(root.id).length > TREE_BRANCHES || shape.depth(root.id) > TREE_LEVELS })),
+      loose: shape.loose.map((node) => {
+        const { kids, vacant, ...card } = treeCard(node);
+        return card;
+      }),
+      count,
+      inGroup: positionOf.size,
+      unplaced: group.filter((person) => !positionOf.has(person.key)).map(personCard),
+      closed: { overview: count > TREE_OPEN.overview ? closedFrom(1) : [], full: count > TREE_OPEN.full ? closedFrom(2) : [] },
+    };
+  }
+  // What each kind of roster says about reporting lines: that it has none, or whose the ones above it are.
+  const lineNote = tree ? `Reporting lines are ${lineSource}’s, drawn above for the positions its chart names.` : '';
   let org: TierChart;
   if (chart.status !== 'available')
     org = {
@@ -266,7 +372,7 @@ export function fromLive(account: LiveAccount): Dataset {
       kind: 'tiers',
       available: true,
       blank: '',
-      note: `Deepline people index, ${total} · ${counts} · ${day(chart.checkedAt)} · ${photoNote}${over} · ${stated ? 'Function and seniority are the index’s reading of each position.' : 'Grouped by job title.'} No departments, tiers or reporting lines.`,
+      note: `Deepline people index, ${total} · ${counts} · ${day(chart.checkedAt)} · ${photoNote}${over} · ${stated ? 'Function and seniority are the index’s reading of each position.' : 'Grouped by job title.'} ${tree ? 'No departments or tiers. ' + lineNote : 'No departments, tiers or reporting lines.'}`,
       grouped: true,
       title: 'People at the company',
       groups: listGroups,
@@ -290,7 +396,7 @@ export function fromLive(account: LiveAccount): Dataset {
       kind: 'tiers',
       available: true,
       blank: '',
-      note: `ZoomInfo, ${chartScope(account)} · ${day(chart.checkedAt)} · ${photoNote} · Tiers rank within a department. No reporting lines.`,
+      note: `ZoomInfo, ${chartScope(account)} · ${day(chart.checkedAt)} · ${photoNote} · Tiers rank within a department. ${tree ? 'They are not reporting lines. ' + lineNote : 'No reporting lines.'}`,
       grouped: true,
       title: 'Org chart',
       groups: groups.map((department) => ({
@@ -302,6 +408,8 @@ export function fromLive(account: LiveAccount): Dataset {
       preview,
     };
   }
+  // The tree is drawn above whichever roster the account has, and with no roster at all. It replaces no row.
+  if (tree) org.tree = tree;
 
   // ---------------------------------------------------------------- Research runs
   // A person is a run's record when they were published while it ran.
@@ -440,8 +548,10 @@ export function fromLive(account: LiveAccount): Dataset {
       summary: { tools: [] },
       openSeat: null,
       org,
-      // No provider used here says who reports to whom, and nothing a model writes is accepted as a reporting line.
-      reportingNote: 'Not known. No provider used here returns reporting lines.',
+      // What a person's record says under "Reports to" when the account holds no line for them. Reporting
+      // lines come only from the tree a provider states, never from a tier, a title or anything a model
+      // writes. With a tree saved, each person's own record says where they stand on it instead.
+      reportingNote: account.orgTree ? 'Not known. No reporting tree is saved for this account.' : 'Not known. No provider used here returns reporting lines.',
       contactLabel: active ? 'Finding contacts' : 'Contact details',
       emptyPeople: active ? 'Finding people.' : 'No people found.',
       // Each of these keeps its tab and its block on the overview, and says this there in place of rows.

@@ -14,8 +14,9 @@ import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/doma
 import { modelChoice } from '../../lib/model.ts';
 import { peopleLimit } from '../../lib/people.ts';
 import { startDurablePhotoPass } from '../../lib/photo-pass-start.ts';
-import { admitRun, completeContacts, contactAllowance, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
+import { admitRun, completeContacts, completeOrgTree, contactAllowance, orgChartSource, photoPassMode, runsStartedSince, settleRun } from '../../lib/research.ts';
 import { newRun, storeKind, updateAccount } from '../../lib/store.ts';
+import { theOrgStatus } from '../../lib/theorg.ts';
 import { orgChartLimit } from '../../lib/zoominfo.ts';
 
 // An open run that has written nothing for this long is treated as stopped, so a refresh can replace it.
@@ -95,7 +96,8 @@ export default defineChannel<SessionState, { state: SessionState }>({
         mode: choice.mode,
         model: choice.label,
         store: storeKind(),
-        providers: { deepline: deeplineStatus().via, people: orgChartSource(), photoPass: photoPassMode() },
+        // Research runs without The Org. An account then has no reporting tree, and its page says so.
+        providers: { deepline: deeplineStatus().via, people: orgChartSource(), photoPass: photoPassMode(), reportingLines: theOrgStatus().via },
         limits: {
           runsPerDay: dailyRuns(),
           peopleMaxRows: peopleLimit(),
@@ -181,6 +183,9 @@ export default defineChannel<SessionState, { state: SessionState }>({
       // remembering to finish. After a pass that did finish there is nothing left and this does nothing.
       // Only for this turn's own run: a turn that ends after a newer run has started looks nothing up.
       if (outcome === 'completed' && (own.runId || own.sessionId)) await completeContacts(domain, AbortSignal.timeout(120_000), own).catch(() => undefined);
+      // The same for the reporting tree: a pass that never opened the org chart has not read it. One read,
+      // for this turn's own run, and nothing when the pass already made it.
+      if (outcome === 'completed' && (own.runId || own.sessionId)) await completeOrgTree(domain, AbortSignal.timeout(45_000), own).catch(() => undefined);
       if (outcome === 'completed') await settleRun(domain, 'completed', { ...own, summary: replyOf(ctx.view, turnId) });
       else if (error || outcome === 'failed') await settleRun(domain, 'failed', { ...own, error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
       else await settleRun(domain, 'cancelled', own);
