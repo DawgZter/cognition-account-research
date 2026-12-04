@@ -71,10 +71,10 @@ export type ConnectSdk = {
 };
 export type AccountDeps = { env?: NodeJS.ProcessEnv; http?: Http; connect?: ConnectSdk };
 // Loaded on first use, so a server that never sends never loads it.
-const connectSdk = async (deps: AccountDeps): Promise<ConnectSdk> => deps.connect ?? ((await import('@vercel/connect')) as unknown as ConnectSdk);
+export const connectSdk = async (deps: AccountDeps): Promise<ConnectSdk> => deps.connect ?? ((await import('@vercel/connect')) as unknown as ConnectSdk);
 const said = (error: unknown) => String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 200);
 // Connect's answers for a person who has not signed in, or whose grant is gone.
-const needsSignIn = (error: unknown) => {
+export const needsSignIn = (error: unknown) => {
   const { name, code } = (error ?? {}) as { name?: string; code?: string };
   return name === 'NoValidTokenError' || name === 'UserAuthorizationRequiredError' || code === 'no_token' || code === 'user_authorization_required';
 };
