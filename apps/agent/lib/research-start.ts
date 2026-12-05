@@ -58,7 +58,7 @@ export type ResearchStart =
 // Said to whoever asked for research while a re-evaluation of the account is open. It closes when its turn
 // ends, which is usually well inside the time given.
 const REEVALUATION_OPEN = (domain: string, minutes: number) =>
-  `The recommended outreach for ${domain} is being re-evaluated from the saved record, and research started now would take that turn over part-way. Nothing was started. Ask again when it has finished, which is within ${minutes} minute${minutes === 1 ? '' : 's'} at the latest.`;
+  `The recommended outreach for ${domain} is being re-evaluated from the saved record, and research does not start while that is open. Nothing was started. Ask again when it has finished, which is within ${minutes} minute${minutes === 1 ? '' : 's'} at the latest.`;
 
 export async function startResearch(domain: string, deliver: ResearchDelivery, options: { outreach?: boolean } = {}): Promise<ResearchStart> {
   // Nothing is admitted, and no record is made, on a server that cannot finish the work.
