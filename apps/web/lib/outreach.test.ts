@@ -887,12 +887,19 @@ test('every signal has its own “Draft outreach”, and the popup asks by the s
   for (const used of ['draftReadHref(href, who, from)', 'draftAsk(who, from)', 'draftAnswers(body, from)', 'setChosen(choice)']) assert.ok(popup.includes(used), used);
   assert.equal(popup.split('!href || !who').length - 1, 2, 'the read and the request both wait for a person');
 
-  // The Signals tab is the one list, with the filter under it. There is no list of posts and no Posts
-  // destination: the old tab still only redirects.
+  // The Signals tab is the one list, with the filter under its heading and above its rows: the panel
+  // draws it between the two. There is no list of posts and no Posts destination: the old tab still
+  // only redirects.
   const tab = source('app', '[account]', '(account)', 'signals', '[[...id]]', 'page.tsx');
-  const [list, filter] = [tab.indexOf('</Panel>'), tab.indexOf('<SignalFilters filter={feed} />')];
-  assert.ok(list > 0 && filter > list, 'the filter is drawn after the list');
+  const [filter, rows, end] = [tab.indexOf('tools={held > 0 && <SignalFilters filter={feed} />}'), tab.indexOf('<SignalHead owner />'), tab.indexOf('</Panel>')];
+  assert.ok(filter > 0 && filter < rows && rows < end, 'the filter is drawn in the panel, before the rows');
   assert.equal(tab.split('<SignalFilters').length - 1, 1);
+  const parts = source('components', 'parts.tsx');
+  const panel = parts.slice(parts.indexOf('export function Panel('), parts.indexOf('export function SheetStepper('));
+  const [head, tools, surface] = [panel.indexOf('</header>'), panel.indexOf('{tools}'), panel.indexOf('<div className="surface">')];
+  assert.ok(head > 0 && tools > head && surface > tools, 'what narrows a panel is drawn under its heading and above its surface');
+  // The live account's address draws the same page.
+  assert.ok(source('app', 'accounts', '[domain]', '(account)', 'signals', '[[...id]]', 'page.tsx').includes("from '../../../../../[account]/(account)/signals/[[...id]]/page.tsx'"));
   assert.ok(tab.includes('<SignalRow k={k} owner selected={id} feed={feed} key={k} />') && tab.includes('<SignalSheet k={id} view={view} keep={keep} keys={keys} />'));
   const posts = source('app', '[account]', '(account)', 'posts', '[[...id]]', 'page.tsx');
   assert.ok(posts.includes("redirect(m.to('posts', id?.[0]));"));

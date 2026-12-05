@@ -131,7 +131,8 @@ export const More = ({ href, children }: { href: string; children: ReactNode }) 
     <Icon name="right" size={12} />
   </Link>
 );
-export function Panel({ title, kind, n, meta, action, className, children }: { title: string; kind?: string; n?: number; meta?: ReactNode; action?: ReactNode; className?: string; children: ReactNode }) {
+// `tools` is what narrows the panel's list, such as the Signals tab's filter: under the heading, above the surface.
+export function Panel({ title, kind, n, meta, action, tools, className, children }: { title: string; kind?: string; n?: number; meta?: ReactNode; action?: ReactNode; tools?: ReactNode; className?: string; children: ReactNode }) {
   return (
     <section className={('panel ' + (className || '')).trim()}>
       <header className="panel-head">
@@ -143,6 +144,7 @@ export function Panel({ title, kind, n, meta, action, className, children }: { t
         {meta && <span className="panel-meta">{meta}</span>}
         {action}
       </header>
+      {tools}
       <div className="surface">{children}</div>
     </section>
   );

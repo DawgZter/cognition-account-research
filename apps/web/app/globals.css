@@ -1102,7 +1102,8 @@ html[data-refreshing] .bar i {
   }
 }
 /* The Signals filter: where signals come from, then their type. Two groups of chips that wrap as one
-   toolbar, each with the mark of its source where it has one. It sits under the list it narrows. */
+   toolbar, each with the mark of its source where it has one. It sits in the panel, under the heading and
+   above the rows it narrows. */
 .feed-filters {
   justify-content: flex-start;
   gap: 8px 20px;
@@ -1113,6 +1114,15 @@ html[data-refreshing] .bar i {
 @media (max-width: 720px) {
   .feed-filters .chips + .chips {
     margin-top: 8px;
+  }
+  /* On a phone the panel is a tray. Each row scrolls between the tray's own edges and starts on the
+     heading's edge, with room before the rows. */
+  .panel > .feed-filters {
+    padding-bottom: 8px;
+  }
+  .panel > .feed-filters .chips {
+    margin-inline: -4px;
+    padding-inline: 18px;
   }
 }
 
