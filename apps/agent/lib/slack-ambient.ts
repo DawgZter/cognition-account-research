@@ -21,13 +21,18 @@
 //   5. A rep who asked for a draft to someone at a company, before the thread had that company's
 //      account, is not made to ask twice (`CARRIED_DRAFT`). Their pick carries the request, once. For an
 //      account with saved research the turn that took the pick goes on and writes the draft, as any
-//      request in that account's thread is written. For one with no research to draft from, the request
-//      is kept with the thread under a message that offers it as a button, and that rep's own press, once
-//      research has finished, starts the turn that writes it (`pressDraft`). Either way an email that
-//      turn writes is handed to the rep as its private review, of that exact version, and not as text
-//      (lib/slack-outreach.ts): the agent is told so in so many words, since the turn a pick started
-//      carries none of an account thread's guidance. Nothing here sends anything, and a pick or a press
-//      of this kind is never a request to send.
+//      request in that account's thread is written. For a company with no research to draft from, the
+//      card is the one answer: it says the research comes first and offers research and that draft as
+//      one button, and the rep who presses it is shown the review of the draft when the run has closed,
+//      as for research and drafts asked together (lib/slack-account.ts and lib/slack-review.ts). Their
+//      own words go with that run as the direction for the draft. Only while a run someone else started
+//      is still filling the record, when the card has no button to offer, is the request kept with the
+//      thread under a message that offers it as a button, and that rep's own press, once research has
+//      finished, starts the turn that writes it (`pressDraft`). Whichever way, an email is handed to the
+//      rep as its private review, of that exact version, and not as text (lib/slack-outreach.ts): the
+//      agent is told so in so many words, since the turn a pick started carries none of an account
+//      thread's guidance. Nothing here sends anything, and a pick or a press of this kind is never a
+//      request to send.
 //
 // A server with no model cannot judge who a message is for, so there it hears nothing
 // (agent/channels/slack.ts).
@@ -35,7 +40,7 @@
 // The text here is authored and holds nothing a person wrote. A message's own words reach the model only
 // as the message.
 import { outreachReadback } from './outreach.ts';
-import { channelAllowed, holdDraft, openAccount, readThread, standingAsk, takeDraft, threadAccount, threadKey, type SlackCall, type Thread } from './slack-account.ts';
+import { channelAllowed, draftable, holdDraft, openAccount, readThread, researchFirst, standingAsk, takeDraft, threadAccount, threadKey, type Ask, type SlackCall, type Thread } from './slack-account.ts';
 import { accountUrl, type Block, type SlackMessage } from './slack-report.ts';
 import { now, readAccount, type Account } from './store.ts';
 
@@ -103,7 +108,7 @@ export const FIND_COMPANY = [
 export const CARRIED_DRAFT = [
   'A rep can also ask for outreach to someone at a company that this thread does not hold yet: an email, a LinkedIn note or message, or drafts. That asks for two things, the company and then the draft, and the company comes first. When they gave a name with no website domain, find which company they mean and offer it exactly as described above, and write nothing yet.',
   'When the rep then picks the company, the pick still carries that request, so never make them ask for the draft again. Call open_account_card with the domain and with `then` set to “draft”. It goes with the domain, and it goes only when the request that led to the pick, in this conversation, asked for a draft. The same holds when the message that asks for the draft gave the company’s website domain itself. A request to research, look into or open a company carries nothing, and `then` is left out. A request for research and drafts together is `outreach` and not `then`: give one of the two and never both.',
-  'With `then` the card is not the whole answer, and the tool’s result says what comes next. Do exactly that. For a company with saved research it tells you to go on in this same turn and write the draft as a request in that account’s thread is written: what is said here about holding no account then no longer applies to that draft. For a company with no research to draft from yet, it leaves the request under the card for the rep to take up once research has finished, and your turn ends there.',
+  'With `then` the tool’s result says what comes next. Do exactly that. For a company with saved research it tells you to go on in this same turn and write the draft as a request in that account’s thread is written: what is said here about holding no account then no longer applies to that draft. For a company with no research to draft from yet, the card itself tells the rep that the research comes first and offers research and the draft they asked for as one button, so the card is the whole answer and your turn ends there: add nothing to it. Only while research that someone else started is still running does the request wait under the card, as a button for the rep to press once it has finished, and your turn ends there too.',
   'The draft is written once. Never write it before the rep has picked, never write it again because a later message confirms the company again, and never promise to write it later yourself.',
   'A pick says which company and nothing else. It is never a request to send, save, reply or connect, and it approves nothing. A rep who asked for something to be sent to someone at a company they named gets the draft, handed to them as any draft in an account’s thread is. Showing them an email’s review sends nothing: only their own press on it does.',
 ].join(' ');
@@ -133,40 +138,52 @@ type Attributes = Readonly<Record<string, string | readonly string[]>>;
 export const heardAuth = <Auth extends { readonly attributes: Attributes }>(auth: Auth, messageTs: string): Auth => ({ ...auth, attributes: { ...auth.attributes, [MESSAGE_TS]: messageTs } });
 
 export type TurnAuth = { readonly authenticator?: string; readonly attributes?: Readonly<Record<string, unknown>> } | null | undefined;
-// `opened` says the card was posted for this call. With no draft carried it ends the turn: the card is
-// the answer, and otherwise `note` tells the agent what to say. `draft` is there only when the rep's pick
-// carried a request for one (`then`), and says what became of it:
+// `opened` says the card was posted for this call. With no draft carried beyond the card it ends the
+// turn: the card is the answer, and otherwise `note` tells the agent what to say. `draft` is there only
+// when a request for one is answered by more than the card, and says what became of it:
 //   now      the account has research to draft from. The turn goes on and writes it, as `note` says
-//   waiting  it has none yet. The request is under the card as a button, and the turn ends
-//   told     it has none yet and the request could not be kept. The turn goes on to say so in a sentence
+//   waiting  a run someone else started is still filling the record, so the card has no button to offer.
+//            The request is under the card as a button, and the turn ends
+//   told     the same, and the request could not be kept. The turn goes on to say so in a sentence
+// A draft asked for of a company with nothing to draft from and no run at work has no `draft` here: the
+// card offers research and that draft as one button, and is the whole answer.
 export type CardFromTurn = { opened: boolean; draft?: 'now' | 'waiting' | 'told'; note: string };
 // Whether the turn ends on this result, for the tool (agent/tools/open_account_card.ts).
 export const cardEndsTurn = (output: CardFromTurn) => (output.draft ? output.draft === 'waiting' : output.opened);
 
 // A rep can ask for a draft in two ways before a thread has its account, and each ask is answered one
-// way, so a draft is never offered twice or written twice:
+// way, so a draft is never offered twice or written twice, and never in a second message:
 //
 //   “draft an email to someone at modal”   a draft, of a company named on the way. The agent carries it
-//       with `then`. Where the account has research it is written in this turn, and where it has none
-//       it waits under the card as “Write the draft” (carryDraft below).
+//       with `then`. Where the account has research it is written in this turn. Where there is nothing
+//       to draft from, the card says the research comes first and offers research and that draft as one
+//       button (`research-first`): one message, one press, and the review follows the run.
 //   “research Acme and draft outreach”     research and drafts, together. Where there is nothing to draft
 //       from yet the card offers both as one button, the rep's press starts the one run that does both,
 //       and they are shown the review when it has closed (lib/slack-account.ts and lib/slack-review.ts).
 //       Nothing waits under the card and nothing is written in this turn, whatever else the tool was handed.
 //
 // Which it is comes from the rep's own words about research and drafts in this thread, where they are on
-// record (standingAsk in lib/slack-account.ts), and otherwise from the agent's word, `options.drafts`.
-// “Research only”, said since, takes back a draft of either kind. An account that already has research
-// needs none to draft from: there a draft asked for either way is written now, from the saved record, and
-// the card offers what it always offered. And while a run someone else started is still filling the
-// record, the card has no button to offer, so the draft waits for it as “Write the draft”.
-type Carry = { carried: 'both' | 'draft' | 'none'; now: boolean };
-export function carryFor(account: Account | null, said: 'drafts' | 'research' | null, then: 'draft' | undefined, agentSaysBoth: boolean): Carry {
-  const both = said ? said === 'drafts' : agentSaysBoth;
-  const wanted = said === 'research' ? false : then === 'draft' || both;
-  const now = wanted && draftable(account);
-  if (!wanted) return { carried: 'none', now: false };
-  return { carried: both && !now && !(account && atWork(account)) ? 'both' : 'draft', now };
+// record (standingAsk in lib/slack-account.ts), and otherwise from the agent's word, `then` and
+// `options.drafts`. “Research only”, said since, takes back a draft of either kind. An account that
+// already has research needs none to draft from: there a draft asked for either way is written now, from
+// the saved record, and the card offers what it always offered. And while a run someone else started is
+// still filling the record, the card has no button to offer, so the draft waits for it as “Write the
+// draft” (carryDraft below). That is the one case left with a message under the card.
+//
+// The rep's words can say a draft alone too (`draft`). Without the agent's `then` they decide only what
+// costs nothing: of a company with nothing to draft from, the card offers research and the draft as one
+// button. They never start a draft in this turn by themselves: that takes the agent's word.
+type Carry = { carried: 'both' | 'research-first' | 'draft' | 'none'; now: boolean };
+export function carryFor(account: Account | null, said: Ask | null, then: 'draft' | undefined, agentSaysBoth: boolean): Carry {
+  if (said === 'research') return { carried: 'none', now: false };
+  const both = said === 'drafts' || (!said && agentSaysBoth);
+  // A draft is carried on the agent's word, or on the rep's own words for research and drafts together.
+  const wanted = both || then === 'draft' || agentSaysBoth;
+  const first = researchFirst(account);
+  if (!wanted) return { carried: said === 'draft' && first ? 'research-first' : 'none', now: false };
+  if (draftable(account)) return { carried: 'draft', now: true };
+  return { carried: !first ? 'draft' : both ? 'both' : 'research-first', now: false };
 }
 export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain: string, follow: (key: string, follower: string) => Promise<unknown>, then?: 'draft', options: { drafts?: boolean } = {}): Promise<CardFromTurn> {
   const attributes: Readonly<Record<string, unknown>> = auth?.authenticator === 'slack-webhook' ? (auth.attributes ?? {}) : {};
@@ -189,13 +206,15 @@ export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain:
     });
   const bound = await threadAccount(channelId, threadTs);
   // A request is carried by the one message that opened the card, and by no later one. A step of that
-  // message's turn that runs twice finds its own card and ends where the first run did: on the card,
-  // where it was opened for research and drafts together, and with the draft it carried otherwise. Any
-  // other message in a thread that has its account is a message in that account's thread, and carries nothing.
+  // message's turn that runs twice finds its own card and ends where the first run did, by what the card
+  // was opened with: on the card, where it offers research and drafts as one button, and with the draft
+  // it carried otherwise. It never adds a message under a card that was the whole answer. Any other
+  // message in a thread that has its account is a message in that account's thread, and carries nothing.
   if (bound) {
     const own = bound.domain === domain && bound.mentionTs === messageTs;
     if (own && bound.carried === 'both') return { opened: true, note: BOTH(domain) };
-    return own && (then === 'draft' || bound.carried === 'draft') ? carried(false) : { opened: false, note: another(bound.domain) };
+    if (own && bound.carried === 'research-first') return { opened: true, note: RESEARCH_FIRST(domain) };
+    return own && bound.carried === 'draft' ? carried(false) : { opened: false, note: another(bound.domain) };
   }
   try {
     // What the rep asked for, settled once, before the card is drawn: the card then offers research and
@@ -208,7 +227,7 @@ export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain:
     // A run someone else started is filling the record, so the card is kept current, as after a mention.
     if (opened.follow) await follow(opened.thread.key, opened.follow).catch((error) => console.error(`The Slack card for ${domain} is not being followed: ${String((error as Error)?.message ?? error).slice(0, 300)}`));
     if (carry.carried === 'draft') return carried(true);
-    return { opened: true, note: carry.carried === 'both' ? BOTH(domain) : `The card for ${domain} is posted under the message. It is the whole answer.` };
+    return { opened: true, note: carry.carried === 'both' ? BOTH(domain) : carry.carried === 'research-first' ? RESEARCH_FIRST(domain) : `The card for ${domain} is posted under the message. It is the whole answer.` };
   } catch (error) {
     console.error(String((error as Error)?.message ?? error).slice(0, 300));
     return { opened: false, note: `Slack did not take the account card for ${domain}. Tell the rep so in one sentence and give the account page: ${accountUrl(domain)}` };
@@ -216,12 +235,11 @@ export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain:
 }
 
 // ---------------------------------------------------------------- A draft carried through the pick
-// Whether an account can be drafted from today: research has identified the company, and no first run is
-// still filling the record. It is the test the outreach route applies before it starts a drafting turn
-// (agent/channels/outreach.ts), with the first run held back so that a draft is not written from half of
-// it. A refresh leaves the saved record in place while it runs, so a draft is written beside one.
+// Whether an account can be drafted from today is asked where a card is opened too, so the test is kept
+// with the card (draftable in lib/slack-account.ts): research has identified the company, and no first
+// run is still filling the record.
 const atWork = (account: Account) => account.run.status === 'running' || account.run.status === 'queued';
-export const draftable = (account: Account | null): boolean => account?.identity.status === 'resolved' && !(atWork(account) && account.run.kind === 'first');
+export { draftable };
 
 // What the agent is told when the pick carried a draft and the account can be drafted from. The turn is
 // the one the rep's own message started, so everything that follows a draft in an account's thread
@@ -239,6 +257,13 @@ const DRAFT_NOW = (domain: string) =>
 // as one button. The card is the whole answer, and the turn ends on it.
 const BOTH = (domain: string) =>
   `The card for ${domain} is posted under the message, and it is the whole answer. The rep asked for research and drafts together, so the card offers both as one button, and nothing is researched or written until they press it. When that research has finished they are shown the review of the draft, where only they see it, without asking again. Write no draft now, offer none for later, and say nothing about the card.`;
+// What the agent is told where the rep asked for a draft, with nothing said of research, of a company
+// with nothing to draft from. The card says that and offers research and the draft as one button, so it
+// is the whole answer, and the turn ends on it. Nothing is posted under it.
+const RESEARCH_FIRST = (domain: string) =>
+  `The card for ${domain} is posted under the message, and it is the whole answer. ${domain} has no research to draft from yet, so the draft the rep asked for was not written: the card tells them the research comes first and offers research and that draft as one button, and nothing is researched or written until they press it. When that research has finished, the rep who pressed is shown the review of the draft, where only they see it, without asking again. Write no draft now, offer none for later, and say nothing about the card.`;
+// The one case left with a message under the card: a run someone else started is still filling the
+// record, so the card has no button to offer.
 const DRAFT_WAITS = (domain: string) =>
   `The card for ${domain} is in this thread. ${domain} has no finished research to draft from, so the draft the rep asked for was not written. A message under the card offers it to them as a button, to press once the card shows that research has finished. That message and the card are the whole answer. Write nothing now, and do not write that draft later unless the rep presses the button or asks again.`;
 const DRAFT_TOLD = (domain: string) =>

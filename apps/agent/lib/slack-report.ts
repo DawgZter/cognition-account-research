@@ -39,6 +39,10 @@ export type ReportOptions = {
   // The rep who named the account asked for outreach drafts with the research. The card then leads with
   // the button that starts both, and keeps the one that starts research alone beside it.
   drafts?: boolean;
+  // With `drafts`: what the rep asked for was a draft, with nothing said of research, of a company with
+  // nothing to draft from. The offer then says the research comes first, in the same message, so the one
+  // button answers the whole ask and nothing is posted beside the card.
+  draftAsked?: boolean;
   // Why the last request to start research was refused, shown until the next one is made.
   note?: string;
   env?: NodeJS.ProcessEnv;
@@ -238,13 +242,20 @@ const noteBlocks = (note: string | undefined): Block[] => (note ? [warning('Rese
 // When the rep asked for outreach drafts with the research, the control that leads starts both, and the
 // one that starts research alone stays beside it: the rep's own press decides which, whatever was read
 // into their message.
+//
+// When what the rep asked for was a draft, and nothing of research, the offer is still this one message.
+// It says what stands in the way and what the button does about it: the company has not been researched,
+// and one press researches it and then writes the draft they asked for. Nothing else is posted for that
+// ask. The sentence is authored and holds none of the rep's words.
+const RESEARCH_FIRST = 'I can research it and then write the draft you asked for.';
 export function proposal(domain: string, options: ReportOptions = {}): SlackMessage {
   const start = options.drafts
     ? [researchButton(domain, 'Research and draft outreach', { primary: true, drafts: true }), researchButton(domain, 'Research only')]
     : [researchButton(domain, 'Research', { primary: true })];
+  const first = options.drafts && options.draftAsked ? ' ' + RESEARCH_FIRST : '';
   return {
-    text: options.drafts ? `${domain} has not been researched yet. Research it and draft outreach?` : `${domain} has not been researched yet. Research it?`,
-    blocks: [section(`*${esc(domain)}* has not been researched yet.`), ...noteBlocks(options.note), actions([...start, { type: 'button', action_id: ACTION.dismiss, value: domain, text: plain('Not now') }])],
+    text: first ? `${domain} has not been researched yet.${first}` : options.drafts ? `${domain} has not been researched yet. Research it and draft outreach?` : `${domain} has not been researched yet. Research it?`,
+    blocks: [section(`*${esc(domain)}* has not been researched yet.${first}`), ...noteBlocks(options.note), actions([...start, { type: 'button', action_id: ACTION.dismiss, value: domain, text: plain('Not now') }])],
   };
 }
 // A card the rep turned down. Nothing was researched, and the message says who decided.
