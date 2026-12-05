@@ -1,10 +1,15 @@
-// No message goes out with an em dash. Prose is told so with every request, and since nothing in a
-// request can make it obey, the text is read wherever words come in or go out. These tests hold both
-// halves against saved records: what Prose is sent, and what the write, the review, a rep's own edit and
-// the read for sending each do with a text that holds one. Nothing here reaches a provider: the account
-// is written to a temporary store and Prose is a replaced request.
+// What Prose writes is what the rep sees. Prose is told the lengths, to leave no placeholder and to use
+// no em dash with every request, and nothing in a request can make it obey. These tests hold what is done
+// with a text that misses one, against saved records: it is saved as Prose wrote it, after one ask, it is
+// what the review shows, and the rep can edit it. They also hold what is still kept back: a text that is
+// no message a review could show, or that holds an address or a key.
 //
-// What they cannot show is that Prose heeds the line it is sent. That is why the checks exist.
+// Showing is not sending. No message goes out with an em dash, and that is read where words go out: the
+// rep's own press on the review, on exactly the words that would go. Nothing here reaches a provider:
+// the account is written to a temporary store, Prose is a replaced request, and Gmail and LinkedIn are
+// objects that note what they were asked to write.
+//
+// What they cannot show is that Prose heeds the lines it is sent.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -20,6 +25,7 @@ const store = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const outreach = await import('../lib/outreach.ts');
 const prose = await import('../lib/prose.ts');
+const { actOnOffer, prepareOffer } = await import('../lib/outreach-delivery.ts');
 const libDir = fileURLToPath(new URL('../lib/', import.meta.url));
 
 // ---------------------------------------------------------------- One invented account, and copy with no figure in it
@@ -34,7 +40,15 @@ const COPY = { subject: SUBJECT, body: BODY, linkedin: NOTE };
 // The same sentence with the comma after the name set as an em dash: the same words, another mark.
 const dashed = (text) => text.replace('Nadia, your', 'Nadia — your');
 const DASHED_SUBJECT = 'Old queue — the move';
-const RULE = 'It uses an em dash (—), and no message goes out with one. Write a comma, a full stop or the words the sentence needs in its place.';
+// Each part past the length Prose is told for it, and well inside what a message runs to.
+const LONG_SUBJECT = 'Moving the last consumers off the old queue this year';
+const LONG_BODY = 'Nadia, ' + 'the old queue is still in use and '.repeat(25) + 'is it worth a look?';
+const LONG_NOTE = 'Nadia, ' + 'the old queue is still in use and '.repeat(10) + 'worth connecting?';
+// What a text that cannot be kept is told, for an email that is not one.
+const NOT_EMAIL = 'It is not an email as asked for: the subject on the first line, an empty line, then the body.';
+// What the rep is told when a press would send words with an em dash, and under a field of their own edit.
+const HOLD = 'This text uses an em dash (—), and no message goes out with one, so nothing was sent. Edit it to write a comma, a full stop or the words the sentence needs in its place, or ask for a new draft.';
+const NO_DASH = 'uses an em dash (—), and no message goes out with one. Write a comma, a full stop or the words the sentence needs in its place.';
 
 // One passage of Cognition's knowledge to offer, and the knowledge it is found in.
 const WHAT = 'Devin is deployed at some of the largest and most complex institutions in the world.';
@@ -51,15 +65,16 @@ const answering = (reply) => async (_url, init) => {
 };
 const email = (subject, body) => subject + '\n\n' + body;
 const clean = (kind) => (kind === 'email' ? email(SUBJECT, BODY) : NOTE);
+// Prose answering with one copy, each part as given.
+const writing = (copy) => (kind) => (kind === 'email' ? email(copy.subject, copy.body) : copy.linkedin);
 const write = (reply = clean, over = {}) => outreach.writeDraft(domain, { person: PERSON, capabilities: [WHAT], ...over }, { knowledge, nowMs: NOW, prose: { env, http: answering(reply) } });
-const CHECKED = 'Each statement is the engineering pages’ own, as the passage has it.';
-const approved = { decision: 'approve', reason: CHECKED };
-const review = (id, over = {}) => outreach.reviewDraft(domain, PERSON, { findings: ['move'], email: approved, linkedin: approved, ...over }, NOW, id);
+const asked = () => lines.map((line) => line.kind).sort();
+const askedAgain = () => lines.filter((line) => /YOUR LAST TEXT COULD NOT BE USED/.test(line.user));
 const file = () => join(storeDir, 'outreach', domain + '.json');
 const saved = () => JSON.parse(readFileSync(file(), 'utf8'));
 const stored = () => saved().drafts.at(-1);
-// A version as it could have been saved before the rule, written straight to the record. By default it
-// is one written the earlier way, when a model wrote the draft and Prose reworded it.
+// A version as it could have been saved while a model wrote the draft and Prose reworded it, written
+// straight to the record.
 const earlier = (over) => {
   const doc = saved();
   const last = doc.drafts.at(-1);
@@ -69,10 +84,41 @@ const earlier = (over) => {
   return `${PERSON}-v${version}`;
 };
 const record = (over) => ({ status: 'kept', provider: 'Prose', at, asks: 1, parts: { email: { result: 'unchanged' }, linkedin: { result: 'unchanged' } }, ...over });
-// The record of a version Prose wrote, as the write keeps it, with the review given.
-const authored = (reviewed) => ({ by: 'Prose', at, asks: 2, forms: { email: 'first', linkedin: 'note' }, given: { findings: ['move'], capabilities: [], notes: [] }, ...(reviewed ? { review: { at, email: approved, linkedin: approved } } : {}) });
+// A rep's own edit of one part of a version: the email with its subject, or the LinkedIn text.
+const edit = (from, body, subject = SUBJECT) => outreach.saveRevision(domain, { draft: from }, { subject, body }, { nowMs: NOW });
+const editNote = (from, body) => outreach.saveRevision(domain, { draft: from, part: 'linkedin' }, { body }, { nowMs: NOW });
 
-test('Prose is told to use no em dash in the system line of every request, for every text it is asked to write', async () => {
+// ---------------------------------------------------------------- The rep's own accounts, as stand-ins
+// One rep, one place, and a sandbox recipient of this file's own on each channel. `writes` is every write
+// Gmail or LinkedIn was asked to make.
+const REP = { teamId: 'T0EXAMPLE', userId: 'U0REP00001' };
+const PLACE = { channelId: 'C0PILOT001', threadTs: '1765250000.000100' };
+const writes = [];
+const gmail = {
+  latestThread: async () => null,
+  signature: async () => '',
+  send: async (mime) => (writes.push(['send', mime]), { ok: true, id: 'gmail-' + writes.length }),
+  saveDraft: async (mime) => (writes.push(['save', mime]), { ok: true, id: 'gmail-' + writes.length }),
+};
+const linkedin = {
+  member: async (_account, slug) => ({ providerId: 'provider-' + slug, name: 'Nadia Brandt', relation: 'not_connected' }),
+  invite: async (...args) => (writes.push(['invite', ...args]), { ok: true, id: 'li-' + writes.length }),
+};
+const delivery = {
+  settings: { gmailConnector: 'accounts.google.com/test', senderDomains: [], sendEmail: true, sendLinkedin: true, linkedin: new Map(), sandbox: { email: 'nadia.brandt@sandbox.example.com', linkedin: 'nadia-brandt-sandbox' } },
+  mailbox: async () => ({ ok: true, address: 'rep@cognition.example', client: gmail }),
+  seat: async () => ({ ok: true, accountId: 'acc_rep00001', name: 'Rep Example', client: linkedin }),
+};
+let clicks = 0;
+const press = (act) => ({ act, userId: REP.userId, teamId: REP.teamId, channelId: PLACE.channelId, click: 'click-' + ++clicks });
+const review = async (channel) => {
+  const prepared = await prepareOffer({ domain, channel, person: PERSON }, REP, PLACE, delivery);
+  assert.equal(prepared.ok, true, prepared.note);
+  return prepared.offer;
+};
+const written = () => writes.map(([name]) => name);
+
+test('Prose is told the lengths, to leave no placeholder and to use no em dash in the system line of every request, for every text it is asked to write', async () => {
   const lengths = outreach.LIMITS;
   const asks = [
     { kind: 'email', forms: { email: 'first', linkedin: 'note' }, lengths },
@@ -87,11 +133,14 @@ test('Prose is told to use no em dash in the system line of every request, for e
     // The documented request and nothing beside it: the model and the messages, a system line and the brief.
     assert.deepEqual([Object.keys(request), request.model, request.messages.map((message) => message.role), request.messages[1].content], [['model', 'messages'], 'prose', ['system', 'user'], 'Brief.'], what);
     // The rule stands between what Prose is told of its task and what it is asked to return, whole.
-    assert.match(request.messages[0].content, /no markdown\. Never use an em dash \(—\)\. Where a sentence would take one, write a comma, a full stop or the words the sentence needs\. Write a /, what);
+    assert.match(request.messages[0].content, /No placeholder, no signature block, no note to the rep and no markdown\. Never use an em dash \(—\)\. Where a sentence would take one, write a comma, a full stop or the words the sentence needs\. Write a /, what);
+    // The lengths are said with what is asked for: this is where they are held now, and nowhere after.
+    if (ask.kind === 'email') assert.match(request.messages[0].content, /at most 6 words, with no label[\s\S]*at most 120 words/, what);
+    else assert.match(request.messages[0].content, /At most 300 characters, spaces included\./, what);
     // A text handed back to be written again goes with the same line.
-    const again = prose.proseRequest('Brief.', { ...ask, again: { text: 'A text.', problem: RULE } });
+    const again = prose.proseRequest('Brief.', { ...ask, again: { text: 'A text.', problem: NOT_EMAIL } });
     assert.equal(again.messages[0].content, request.messages[0].content, what);
-    assert.equal(again.messages[1].content, 'Brief.\n\nYOUR LAST TEXT COULD NOT BE USED\nA text.\n\nWhy: ' + RULE + ' Write it again from the brief, without that.', what);
+    assert.equal(again.messages[1].content, 'Brief.\n\nYOUR LAST TEXT COULD NOT BE USED\nA text.\n\nWhy: ' + NOT_EMAIL + ' Write it again from the brief, without that.', what);
   }
   // One line for every text, so none can be asked for without it: everything up to the end of the rule
   // is the same whatever is asked for, and only what follows says which text to return.
@@ -112,12 +161,12 @@ test('Prose is told to use no em dash in the system line of every request, for e
   assert.equal(prose.emDashIn('Ask nadia.brandt@example.com, or see (https://example.com/old—queue).'), false);
   assert.equal(prose.emDashIn('See https://example.com/old—queue — it is short.'), true);
 
-  // The rule is held by reading. Nothing replaces a character in anybody's text, in either module.
+  // Nothing replaces a character in anybody's text, in either module.
   for (const name of ['prose.ts', 'outreach.ts']) assert.doesNotMatch(readFileSync(join(libDir, name), 'utf8'), /replace(?:All)?\([^\n)]*(?:—|\\u2014|EM_DASH)/, name);
   assert.doesNotMatch(readFileSync(join(libDir, 'prose.ts'), 'utf8'), /^import /m);
 });
 
-test('a text Prose writes with an em dash is handed back to it once with why, and no version is saved while a part still holds one', async () => {
+test('what Prose writes is saved and shown as it wrote it after one ask, whatever its length, its punctuation or what it leaves to fill in', async () => {
   await research.admitRun(domain, (kind) => store.newRun(kind, 'agent', 'test model'), 900_000);
   await store.updateAccount(domain, (account) => {
     account.identity = { status: 'resolved', source: 'test', name: 'Marlow Freight', industry: 'Logistics', headcount: 400 };
@@ -133,130 +182,155 @@ test('a text Prose writes with an em dash is handed back to it once with why, an
   });
   await research.settleRun(domain, 'completed');
 
-  // Prose writes the mark in one part, also when it is told what was wrong and asked once more. Whichever
-  // part holds it, the subject, the email or the LinkedIn text, nothing is saved, and the answer says why.
-  const kept = (part) => `${part} could not be kept. ${RULE}`;
-  for (const [reply, parts, detail, asked] of [
-    [(kind) => (kind === 'email' ? email(SUBJECT, dashed(BODY)) : NOTE), { email: 'refused', linkedin: 'written' }, kept('The email'), ['email', 'email', 'linkedin']],
-    [(kind) => (kind === 'email' ? email(DASHED_SUBJECT, BODY) : NOTE), { email: 'refused', linkedin: 'written' }, kept('The email'), ['email', 'email', 'linkedin']],
-    [(kind) => (kind === 'email' ? email(SUBJECT, BODY) : dashed(NOTE)), { email: 'written', linkedin: 'refused' }, kept('The LinkedIn text'), ['email', 'linkedin', 'linkedin']],
+  // What is still kept back is a text no review could show, or one holding what is never saved: an email
+  // with no body under its subject, an address, a key. Prose is handed it once more with why, and when it
+  // comes back the same nothing is saved. The key is put together here so that none is written in this file.
+  const key = 'dl_' + 'a1b2c3'.repeat(3);
+  const kept = (part, why) => `${part} could not be kept. ${why}`;
+  for (const [reply, parts, why] of [
+    [(kind) => (kind === 'email' ? SUBJECT : NOTE), { email: 'refused', linkedin: 'written' }, NOT_EMAIL],
+    [(kind) => (kind === 'email' ? email(SUBJECT, BODY) : NOTE + ' Write to nadia.brandt@dash.example.com.'), { email: 'written', linkedin: 'refused' }, 'It is not a message to a prospect: the copy holds an email address.'],
+    [(kind) => (kind === 'email' ? email(SUBJECT, BODY + '\n\nThe key is ' + key + '.') : NOTE), { email: 'refused', linkedin: 'written' }, 'It is not a message to a prospect: the copy holds what looks like a key.'],
   ]) {
     lines.length = 0;
+    const part = parts.email === 'refused' ? 'email' : 'linkedin';
     const refused = await write(reply);
-    assert.deepEqual([refused.written, refused.saved, refused.processing, refused.parts, refused.detail, refused.copy], [false, false, 'refused', parts, detail, undefined]);
-    assert.deepEqual(lines.map((line) => line.kind).sort(), asked);
-    // Every request carried the rule, and the second ask of the part handed Prose its own text with why.
-    for (const line of lines) assert.match(line.system, / Never use an em dash \(—\)\. /, line.kind);
-    const again = lines.filter((line) => /YOUR LAST TEXT COULD NOT BE USED/.test(line.user));
-    assert.deepEqual([again.length, again[0].kind, again[0].user.includes(' — '), again[0].user.endsWith('\n\nWhy: ' + RULE + ' Write it again from the brief, without that.')], [1, parts.email === 'refused' ? 'email' : 'linkedin', true, true]);
+    assert.deepEqual([refused.written, refused.saved, refused.processing, refused.parts, refused.detail, refused.copy], [false, false, 'refused', parts, kept(part === 'email' ? 'The email' : 'The LinkedIn text', why), undefined]);
+    assert.deepEqual(asked(), part === 'email' ? ['email', 'email', 'linkedin'] : ['email', 'linkedin', 'linkedin']);
+    const again = askedAgain();
+    assert.deepEqual([again.length, again[0].kind, again[0].user.endsWith('\n\nWhy: ' + why + ' Write it again from the brief, without that.')], [1, part, true]);
   }
   // Nothing was written to the record for any of them.
   assert.equal(existsSync(file()), false);
-
-  // Told what was wrong, Prose writes it with a comma. That text is kept, as Prose wrote it the second
-  // time: nothing was replaced in the first, which is nowhere on the record.
+  // Told what was wrong, Prose returns an email. That text is kept, as Prose wrote it the second time.
   lines.length = 0;
-  const first = await write((kind, nth) => (kind === 'email' ? email(SUBJECT, nth === 1 ? dashed(BODY) : BODY) : NOTE));
-  assert.deepEqual([first.written, first.processing, first.email, first.linkedin, first.copy], [true, 'waiting', { subject: SUBJECT, body: BODY }, NOTE, undefined]);
-  assert.deepEqual([lines.map((line) => line.kind).sort(), stored().written.asks, JSON.stringify(saved()).includes('—')], [['email', 'email', 'linkedin'], 3, false]);
-  const settled = await review(first.id);
-  assert.deepEqual([settled.processing, settled.copy], ['reviewed', COPY]);
+  const second = await write((kind, nth) => (kind === 'email' ? (nth === 1 ? SUBJECT : email(SUBJECT, BODY)) : NOTE));
+  assert.deepEqual([second.written, second.processing, second.copy, asked(), stored().written.asks], [true, 'written', COPY, ['email', 'email', 'linkedin'], 3]);
+
+  // Everything else Prose writes is the version, as written, from the first answer. Each of these was
+  // once handed back to Prose or kept from the rep. None is now: the text is saved word for word, Prose
+  // is asked for each part once and is never handed its text back, and the read a review is made from
+  // gives the same words.
+  assert.deepEqual([LONG_SUBJECT.split(' ').length > 6, LONG_BODY.split(' ').length > 120, LONG_NOTE.length > 300], [true, true, true]);
+  for (const [what, over] of [
+    ['an em dash in the email', { body: dashed(BODY) }],
+    ['an em dash in the subject', { subject: DASHED_SUBJECT }],
+    ['an em dash in the LinkedIn text', { linkedin: dashed(NOTE) }],
+    ['an email past its length', { body: LONG_BODY }],
+    ['a subject past its length', { subject: LONG_SUBJECT }],
+    ['a LinkedIn text past its length', { linkedin: LONG_NOTE }],
+    ['a placeholder in the email', { body: BODY.replace('Nadia,', '[First Name],') }],
+    ['a placeholder in braces in the LinkedIn text', { linkedin: NOTE.replace('Nadia,', '{first_name},') }],
+    ['a line that reads as a note', { body: BODY + '\n\nNote: the old queue is theirs to name.' }],
+    ['all of it at once', { subject: DASHED_SUBJECT, body: dashed(LONG_BODY.replace('Nadia, the', 'Nadia, your [Team] says the')), linkedin: dashed(NOTE) }],
+  ]) {
+    const wrote = { ...COPY, ...over };
+    assert.notDeepEqual(wrote, COPY, what);
+    lines.length = 0;
+    const made = await write(writing(wrote));
+    assert.deepEqual([made.written, made.saved, made.processing, made.copy], [true, true, 'written', wrote], what);
+    assert.deepEqual([asked(), askedAgain().length, stored().written.asks], [['email', 'linkedin'], 0, 2], what);
+    // The lines that tell Prose how to write went with the request, as with every one. They are guidance.
+    for (const line of lines) assert.match(line.system, line.kind === 'email' ? / Never use an em dash \(—\)\. [\s\S]*at most 120 words/ : / Never use an em dash \(—\)\. [\s\S]*At most 300 characters/, what);
+    assert.deepEqual([stored().id, stored().email, stored().linkedin], [made.id, { subject: wrote.subject, body: wrote.body }, wrote.linkedin], what);
+    const shown = await outreach.latestDraft(domain, PERSON);
+    assert.deepEqual([shown.ready, shown.draft?.id, shown.copy, shown.note], [true, made.id, wrote, undefined], what);
+  }
 
   // A link is copied as it is. One made with that character, which the rep gave, is not the copy's
-  // punctuation: the version is saved, and the link is in the copy exactly as Prose wrote it.
+  // punctuation, so it holds nothing back at the send either.
   const linked = BODY + '\n\nIt is written up at https://dash.example.com/old—queue.';
-  const second = await write((kind) => (kind === 'email' ? email(SUBJECT, linked) : NOTE), { direction: 'Point to https://dash.example.com/old—queue for the write-up.', revise: true });
-  assert.deepEqual([second.written, second.email.body], [true, linked]);
-  await review(second.id);
-  const sendable = await outreach.latestDraft(domain, PERSON);
-  assert.deepEqual([sendable.ready, sendable.draft.id, sendable.copy.body], [true, second.id, linked]);
+  const withLink = await write(writing({ ...COPY, body: linked }), { direction: 'Point to https://dash.example.com/old—queue for the write-up.' });
+  assert.deepEqual([withLink.written, withLink.copy.body, outreach.sendHold(SUBJECT, linked)], [true, linked, null]);
 });
 
-test('the review keeps no em dash either: a correction that holds one is not kept, and a text that waited since before the rule is not approved with one', async () => {
+test('showing is not sending: the review shows a text with an em dash as Prose wrote it, the press that would send it sends nothing, and the rep’s own edit goes', async () => {
+  // Prose writes the mark in the email. The version is saved with it, and the rep's review is of those words.
   lines.length = 0;
-  const waiting = await write();
-  assert.deepEqual([waiting.written, waiting.processing], [true, 'waiting']);
-  // A correction that sets the mark in the email, in its subject or in the LinkedIn text is refused, and
-  // the version goes on waiting as Prose wrote it.
-  const fixing = (text, more = {}) => ({ decision: 'correct', text, reason: 'Put the hedge back as the passage has it.', ...more });
-  await assert.rejects(review(waiting.id, { email: fixing(dashed(BODY)) }), /The corrected email is not kept\. It uses an em dash \(—\), and no message goes out with one\./);
-  await assert.rejects(review(waiting.id, { email: fixing(BODY, { subject: DASHED_SUBJECT }) }), /The corrected email is not kept\. It uses an em dash \(—\), and no message goes out with one\./);
-  await assert.rejects(review(waiting.id, { linkedin: fixing(dashed(NOTE)) }), /The corrected LinkedIn text is not kept\. It uses an em dash \(—\), and no message goes out with one\./);
-  assert.deepEqual([stored().id, stored().written.review, stored().written.email, stored().email.body], [waiting.id, undefined, undefined, BODY]);
-  // The same correction with the sentence written out is kept, and is the copy.
-  const better = BODY.replace('Would it help to compare notes', 'Would it be useful to compare notes');
-  const corrected = await review(waiting.id, { email: fixing(better) });
-  assert.deepEqual([corrected.processing, corrected.copy], ['reviewed', { ...COPY, body: better }]);
+  const first = await write(writing({ ...COPY, body: dashed(BODY) }));
+  assert.deepEqual([first.written, first.copy], [true, { ...COPY, body: dashed(BODY) }]);
+  const shown = await review('email');
+  assert.deepEqual([shown.draft, shown.subject, shown.text, shown.state], [first.id, SUBJECT, dashed(BODY), 'offered']);
+  // The press to send is the rep's own, and it is where the words are read. Nothing is sent, the review
+  // stands as it was, and the rep is told why. A second press is told the same.
+  for (const _ of [1, 2]) {
+    const held = await actOnOffer(shown.id, press('send'), delivery);
+    assert.deepEqual([held.kind, held.why, held.offer?.state, held.offer?.text, writes.length], ['again', HOLD, 'offered', dashed(BODY), 0]);
+  }
+  // The rep edits it. Their own text is read before it is saved: with the mark still in it, or set in the
+  // subject, it is refused under the field that holds it, and nothing they typed is replaced.
+  const inBody = await edit(first.id, dashed(BODY));
+  assert.deepEqual([inBody.ok, inBody.reason, inBody.why, inBody.problems], [false, 'refused', 'The email ' + NO_DASH, [{ field: 'body', text: 'The email ' + NO_DASH }]]);
+  const inSubject = await edit(first.id, BODY, DASHED_SUBJECT);
+  assert.deepEqual([inSubject.ok, inSubject.problems], [false, [{ field: 'subject', text: 'The subject ' + NO_DASH }]]);
+  assert.equal(stored().id, first.id);
+  // Written with the comma, it is saved exactly as they wrote it, with Prose asked nothing. What Prose
+  // wrote stays on the record as it was written.
+  const prompts = lines.length;
+  const theirs = await edit(first.id, BODY);
+  assert.equal(theirs.ok, true, theirs.why);
+  assert.deepEqual([stored().id, stored().email, stored().edited.from, saved().drafts.at(-2).email.body, lines.length], [theirs.draft, { subject: SUBJECT, body: BODY }, first.id, dashed(BODY), prompts]);
+  // The review made of the earlier words no longer shows what would go, so it closes. One made of the
+  // rep's text sends it, once.
+  assert.deepEqual([(await actOnOffer(shown.id, press('send'), delivery)).kind, writes.length], ['closed', 0]);
+  const sent = await actOnOffer((await review('email')).id, press('send'), delivery);
+  assert.deepEqual([sent.kind, sent.offer?.state, written()], ['done', 'sent', ['send']]);
 
-  // A text Prose wrote before the rule, with the mark in it, and reviewed only now. It is not approved as
-  // it is, in whichever part the mark is. A correction that writes the comma is kept, and what Prose
-  // wrote stays on the record as it was written: nothing is replaced in it.
-  const before = earlier({ email: { subject: SUBJECT, body: dashed(BODY) }, written: authored(false) });
-  await assert.rejects(review(before), /The email cannot be approved as it is\. It uses an em dash \(—\), and no message goes out with one\..* Correct it with the em dash written out, or reject the text\./);
-  assert.deepEqual([stored().id, stored().written.review], [before, undefined]);
-  const mended = await review(before, { email: fixing(BODY) });
-  assert.deepEqual([mended.processing, mended.copy, stored().email.body, stored().written.email], ['reviewed', COPY, dashed(BODY), BODY]);
-  assert.equal((await outreach.latestDraft(domain, PERSON)).ready, true);
-  const inNote = earlier({ linkedin: dashed(NOTE), written: authored(false) });
-  await assert.rejects(review(inNote), /The LinkedIn text cannot be approved as it is\. It uses an em dash \(—\)/);
-  // Rejecting it needs no correction: the version then has no copy at all.
-  const rejected = await review(inNote, { findings: undefined, linkedin: { decision: 'reject', reason: 'It only sets the comma as an em dash.' } });
-  assert.deepEqual([rejected.processing, rejected.copy], ['rejected', undefined]);
-});
-
-test('the copy of a version saved before the rule is not put in a review to send while it holds an em dash, a rep’s own edit is not saved with one, and a new version is sent', async () => {
-  const note = /^The latest draft to Nadia Brandt uses an em dash \(—\), and no message goes out with one\. Have outreach write a new version without it, and give the rep the draft it returns\.$/;
-  // Written the earlier way, and through Prose as it stood then.
-  earlier({ email: { subject: SUBJECT, body: dashed(BODY) }, polish: record() });
-  const written = await outreach.latestDraft(domain, PERSON);
-  assert.deepEqual([written.ready, written.copy, note.test(written.note)], [false, undefined, true], written.note);
-  // In the subject alone, and in the note alone: the one read covers every part that can go out.
-  earlier({ email: { subject: DASHED_SUBJECT, body: BODY }, polish: record() });
-  assert.match((await outreach.latestDraft(domain, PERSON)).note, note);
-  const inNote = earlier({ linkedin: dashed(NOTE), polish: record() });
-  assert.match((await outreach.latestDraft(domain, PERSON)).note, note);
-
-  // A rep cannot edit their way round it. The LinkedIn copy is not theirs to change in the editor, so an
-  // edit of the email of that version is not saved, and they are told what stands in the way.
-  const edit = (from, text, subject = SUBJECT) => outreach.saveRevision(domain, { draft: from }, { subject, body: text }, { nowMs: NOW });
+  // The mark in the LinkedIn text alone. It holds back neither the email of that version nor an edit of
+  // it: the rep changes the email, and the LinkedIn text goes into the next version as they were shown it.
+  const second = await write(writing({ ...COPY, linkedin: dashed(NOTE) }));
+  assert.deepEqual([outreach.sendHold(second.copy.subject, second.copy.body), outreach.sendHold(second.copy.linkedin)], [null, HOLD]);
   const mine = BODY.replace('Would it help to compare notes', 'Could we compare notes');
-  const held = await edit(inNote, mine);
-  assert.deepEqual([held.ok, held.reason, held.why], [false, 'superseded', 'The draft this review was made from uses an em dash (—) in its LinkedIn copy, which is not edited here, and no message goes out with one. Nothing was changed. Ask for a new draft.']);
-  assert.equal(stored().id, inNote);
+  const edited = await edit(second.id, mine);
+  assert.equal(edited.ok, true, edited.why);
+  assert.deepEqual([stored().id, stored().email.body, stored().linkedin], [edited.draft, mine, dashed(NOTE)]);
+  // Its review as a connection note shows the text as Prose wrote it, and the press sends no invitation.
+  const note = await review('linkedin');
+  assert.deepEqual([note.draft, note.kind, note.text], [edited.draft, 'note', dashed(NOTE)]);
+  const heldNote = await actOnOffer(note.id, press('invite'), delivery);
+  assert.deepEqual([heldNote.kind, heldNote.why, written()], ['again', HOLD, ['send']]);
+  // The rep writes the comma in the LinkedIn text, from a version whose email is their own, and it goes.
+  const theirNote = await editNote(edited.draft, NOTE);
+  assert.equal(theirNote.ok, true, theirNote.why);
+  assert.deepEqual([stored().email.body, stored().linkedin, stored().edited.part], [mine, NOTE, 'linkedin']);
+  const invited = await actOnOffer((await review('linkedin')).id, press('invite'), delivery);
+  assert.deepEqual([invited.kind, invited.offer?.state, written(), writes.at(-1).at(-1)], ['done', 'sent', ['send', 'invite'], NOTE]);
 
-  // In a rewrite the agent accepted then, which is the copy of that version.
-  earlier({ polish: record({ status: 'accepted', parts: { email: { result: 'candidate' }, linkedin: { result: 'unchanged' } }, candidate: { email: dashed(BODY) }, email: dashed(BODY), review: { at, email: { decision: 'accept', reason: 'Same two statements and the same ask.' } } }) });
-  const reviewed = await outreach.latestDraft(domain, PERSON);
-  assert.deepEqual([reviewed.ready, note.test(reviewed.note)], [false, true], reviewed.note);
-  // And in a text Prose wrote and the review approved before the rule.
-  earlier({ email: { subject: SUBJECT, body: dashed(BODY) }, written: authored(true), polish: undefined });
-  const approvedThen = await outreach.latestDraft(domain, PERSON);
-  assert.deepEqual([approvedThen.ready, note.test(approvedThen.note)], [false, true], approvedThen.note);
-  // Nothing was replaced in any of them: each is on record as it was saved.
-  assert.deepEqual([stored().email.body, saved().drafts.at(-2).polish.email], [dashed(BODY), dashed(BODY)]);
-
-  // Both places a review is made from, and acted on, read the copy through that one function.
-  assert.equal(readFileSync(join(libDir, 'outreach-delivery.ts'), 'utf8').match(/await latestDraft\(/g).length, 2);
-
-  // The way on is a new version, which Prose writes without one and which can be sent.
-  lines.length = 0;
-  const fresh = await write();
-  await review(fresh.id);
+  // The reverse: the mark in the email, and the rep edits the LinkedIn text. That is saved too, with the
+  // email as they were shown it, which is still not sent as it is.
+  const third = await write(writing({ subject: DASHED_SUBJECT, body: dashed(BODY), linkedin: LONG_NOTE }));
+  const shorter = await editNote(third.id, NOTE);
+  assert.equal(shorter.ok, true, shorter.why);
   const now = await outreach.latestDraft(domain, PERSON);
-  assert.deepEqual([now.ready, now.draft.id, now.copy], [true, fresh.id, COPY]);
-  assert.equal(prose.emDashIn([now.copy.subject, now.copy.body, now.copy.linkedin].join('\n')), false);
+  assert.deepEqual([now.ready, now.draft?.id, now.copy], [true, shorter.draft, { subject: DASHED_SUBJECT, body: dashed(BODY), linkedin: NOTE }]);
+  assert.deepEqual([outreach.sendHold(now.copy.subject, now.copy.body), outreach.sendHold('', BODY), outreach.sendHold(now.copy.linkedin)], [HOLD, null, null]);
+  // Saving it to the rep's own Gmail drafts sends nothing to anyone, so that press is not held.
+  const forDrafts = await review('email');
+  assert.deepEqual([forDrafts.subject, forDrafts.text], [DASHED_SUBJECT, dashed(BODY)]);
+  const kept = await actOnOffer(forDrafts.id, press('save'), delivery);
+  assert.deepEqual([kept.kind, kept.offer?.state, written()], ['done', 'saved', ['send', 'invite', 'save']]);
 
-  // The rep's own edit of that email is read the same way before it is saved. With the mark in the text
-  // or in the subject it is refused under the field that holds it, and nothing they typed is replaced.
-  const noDash = 'uses an em dash (—), and no message goes out with one. Write a comma, a full stop or the words the sentence needs in its place.';
-  const inBody = await edit(fresh.id, dashed(mine));
-  assert.deepEqual([inBody.ok, inBody.reason, inBody.why, inBody.problems], [false, 'refused', 'The email ' + noDash, [{ field: 'body', text: 'The email ' + noDash }]]);
-  const inSubject = await edit(fresh.id, mine, DASHED_SUBJECT);
-  assert.deepEqual([inSubject.ok, inSubject.problems], [false, [{ field: 'subject', text: 'The subject ' + noDash }]]);
-  assert.equal(stored().id, fresh.id);
-  // Written with a comma, it is saved exactly as they wrote it, with Prose asked nothing, and can be sent.
-  const asked = lines.length;
-  const theirs = await edit(fresh.id, mine);
-  const last = await outreach.latestDraft(domain, PERSON);
-  assert.deepEqual([theirs.ok, last.ready, last.draft.id, last.copy, stored().edited.from, lines.length], [true, true, theirs.draft, { ...COPY, body: mine }, fresh.id, asked]);
+  // Both places a review is made from, and acted on, read the copy through the one function.
+  assert.equal(readFileSync(join(libDir, 'outreach-delivery.ts'), 'utf8').match(/await latestDraft\(/g).length, 2);
+});
+
+test('a version saved the earlier way is shown with the em dash it was saved with, and nothing is replaced in it', async () => {
+  // Written the earlier way, and through Prose as it stood then: in the email, in the subject, in the note.
+  for (const over of [{ email: { subject: SUBJECT, body: dashed(BODY) } }, { email: { subject: DASHED_SUBJECT, body: BODY } }, { linkedin: dashed(NOTE) }]) {
+    const id = earlier({ ...over, polish: record() });
+    const read = await outreach.latestDraft(domain, PERSON);
+    assert.deepEqual([read.ready, read.draft?.id, read.copy, read.note], [true, id, { ...COPY, ...(over.email ?? {}), ...(over.linkedin ? { linkedin: over.linkedin } : {}) }, undefined]);
+  }
+  // In a rewrite the agent accepted then, which is the copy of that version.
+  const accepted = earlier({ polish: record({ status: 'accepted', parts: { email: { result: 'candidate' }, linkedin: { result: 'unchanged' } }, candidate: { email: dashed(BODY) }, email: dashed(BODY), review: { at, email: { decision: 'accept', reason: 'Same two statements and the same ask.' } } }) });
+  const reviewed = await outreach.latestDraft(domain, PERSON);
+  assert.deepEqual([reviewed.ready, reviewed.draft?.id, reviewed.copy], [true, accepted, { ...COPY, body: dashed(BODY) }]);
+  assert.deepEqual([stored().email.body, stored().polish.email], [BODY, dashed(BODY)]);
+  // What stands between any of them and the person is the press, as for a version Prose wrote today.
+  assert.equal(outreach.sendHold(reviewed.copy.subject, reviewed.copy.body), HOLD);
+  // One that never came through then has no copy, as before: that is its record, and not its punctuation.
+  earlier({ polish: undefined });
+  const never = await outreach.latestDraft(domain, PERSON);
+  assert.deepEqual([never.ready, never.copy], [false, undefined]);
+  assert.match(never.note, /has not come through its review, so it has no copy to send\./);
 });

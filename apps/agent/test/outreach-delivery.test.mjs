@@ -391,8 +391,9 @@ test('a draft Prose wrote is put in a review to send as it wrote it, with no che
   assert.deepEqual([sent.kind, sent.offer.state, sent.offer.text, mail.writes().length], ['done', 'sent', NEXT, 1]);
 
   // A version saved while the outreach agent still reviewed Prose’s text is read like any other Prose
-  // wrote, whatever that review recorded then: a part it rejected is the text Prose wrote, and a part
-  // it corrected is the text the rep was shown. Nothing is rewritten on the record to read it so.
+  // wrote, whatever that review recorded then: a part it rejected is the text Prose wrote, and so is a
+  // part it corrected. The text it put in that part's place stays on the record and is not read, for the
+  // readback or for a review to send. Nothing is rewritten on the record to read it so.
   const then = 'reviewed-then.example';
   await drafted(then);
   const file = join(process.env.ACCOUNT_STORE_DIR, 'outreach', then + '.json');
@@ -402,10 +403,11 @@ test('a draft Prose wrote is put in a review to send as it wrote it, with no che
   writeFileSync(file, JSON.stringify(record));
   const original = readFileSync(file, 'utf8');
   const [stood] = (await outreach.outreachReadback(then)).drafts;
-  assert.deepEqual([stood.processing.state, stood.copy], ['written', { subject: SUBJECT, body: BODY, linkedin: fixedNote }]);
+  assert.notEqual(fixedNote, NOTE);
+  assert.deepEqual([stood.processing.state, stood.copy], ['written', { subject: SUBJECT, body: BODY, linkedin: NOTE }]);
   const earlier = await offered({ domain: then, channel: 'email' }, deps);
   assert.deepEqual([earlier.draft, earlier.subject, earlier.text], ['ada-lovelace-v1', SUBJECT, BODY]);
-  assert.equal((await offered({ domain: then, channel: 'linkedin' }, deps)).text, fixedNote);
+  assert.equal((await offered({ domain: then, channel: 'linkedin' }, deps)).text, NOTE);
   assert.equal(readFileSync(file, 'utf8'), original);
 });
 

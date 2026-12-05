@@ -168,7 +168,7 @@ test('a brief is read from the saved records, with no run open, and says when th
   await assert.rejects(write('quiet.example'), /rests on at least one published finding/);
 });
 
-test('Prose writes only to a published person, from published findings and Cognition’s own words, and what it writes is saved as it wrote it, read for the form of a message and for nothing it claims', async () => {
+test('Prose writes only to a published person, from published findings and Cognition’s own words, and what it writes is saved as it wrote it, read for nothing it claims and for nothing of how it is written', async () => {
   const domain = 'example.com';
   // A lookup returned an address for Grace that is not at the account's domain.
   await store.updateAccount(domain, (account) => void (account.people['grace-hopper'].email = { status: 'found', value: 'grace.hopper@gmail.com' }));
@@ -189,21 +189,23 @@ test('Prose writes only to a published person, from published findings and Cogni
   assert.deepEqual([off.written, off.saved, off.processing, off.parts, off.detail, off.copy, off.email], [false, false, 'skipped', { email: 'skipped', linkedin: 'skipped' }, 'Prose is not set up: PROSE_API_KEY is not set.', undefined, undefined]);
   assert.match(off.note, /^No version was saved and nothing was sent\. Prose was not asked, and `detail` says why\. .* Write no draft yourself\./);
 
-  // What Prose writes is read for the form of a message, and for nothing else. A text that is not one
-  // goes back to Prose once with what was wrong, and when that one is not one either nothing is saved.
+  // What Prose returns is kept unless it is no message a review could show, or holds what is never saved.
+  // Such a text goes back to Prose once with what was wrong, and when it comes back the same nothing is
+  // saved: an email with no body under its subject, a text many times the length of a message, and an
+  // address, a number to call or a key in either part. The key is put together here so that none is
+  // written in this file.
   const unkept = async (texts, over = {}) => {
     const { sent, prose: asked } = standIn(texts);
     return { answer: await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PROOF], ...over }, { knowledge, prose: asked }), sent };
   };
   const swapNote = (from, to) => ({ ...TEXT, linkedin: NOTE.replace(from, to) });
+  const key = 'dl_' + 'a1b2c3'.repeat(3);
   for (const [texts, part, why] of [
-    // The format: a short subject, a short body, a note that fits a connection request, nothing left to fill in.
-    [{ ...TEXT, email: 'Your ' + TEXT.email }, 'email', /^The email could not be kept\. The subject is 7 words and the limit is 6\.$/],
-    [{ ...TEXT, email: TEXT.email + '\n\n' + 'really '.repeat(120) }, 'email', /^The email could not be kept\. The email body is \d+ words and the limit is 120\.$/],
     [{ ...TEXT, email: SUBJECT }, 'email', /^The email could not be kept\. It is not an email as asked for: the subject on the first line, an empty line, then the body\.$/],
-    [{ ...TEXT, linkedin: NOTE + ' really'.repeat(40) }, 'linkedin', /^The LinkedIn text could not be kept\. The LinkedIn note is \d+ characters and the limit is 300\.$/],
-    [swapNote('Ada', '[Name]'), 'linkedin', /It still has a placeholder in it\.$/],
-    [swapNote('Ada', '{Name}'), 'linkedin', /It is not a message to a prospect: the copy holds working notes\.$/],
+    [{ ...TEXT, linkedin: 'really '.repeat(400) }, 'linkedin', /^The LinkedIn text could not be kept\. It is not a message to a prospect: the copy is longer than a message\.$/],
+    [swapNote('Would value connecting.', 'Write to me at rep.name@cognition.ai.'), 'linkedin', /^The LinkedIn text could not be kept\. It is not a message to a prospect: the copy holds an email address\.$/],
+    [swapNote('Would value connecting.', 'Call me on +1 415 555 0134.'), 'linkedin', /^The LinkedIn text could not be kept\. It is not a message to a prospect: the copy holds a phone number\.$/],
+    [{ ...TEXT, email: TEXT.email + '\n\nThe key is ' + key + '.' }, 'email', /^The email could not be kept\. It is not a message to a prospect: the copy holds what looks like a key\.$/],
   ]) {
     const { answer, sent } = await unkept(texts);
     assert.deepEqual([answer.written, answer.saved, answer.processing, answer.parts, answer.copy], [false, false, 'refused', { email: 'written', linkedin: 'written', [part]: 'refused' }, undefined], String(why));
@@ -218,39 +220,82 @@ test('Prose writes only to a published person, from published findings and Cogni
   const addressed = await unkept({ ...TEXT, email: TEXT.email + '\n\nWrite to me at rep.name@cognition.ai.' });
   assert.match(addressed.answer.detail, /It is not a message to a prospect: the copy holds an email address\.$/);
   assert.ok(!JSON.stringify(addressed.sent.map((entry) => entry.body)).includes('rep.name@cognition.ai'));
-  // A figure about Cognition is one an offered passage states: with the proof not offered, it is in no brief.
-  const unproven = await unkept(TEXT, { capabilities: [WHAT] });
-  assert.match(unproven.answer.detail, /^The email could not be kept\. These figures are in it and in nothing it rests on: 59\. The LinkedIn text could not be kept\. These figures are in it and in nothing it rests on: 59\.$/);
-  assert.deepEqual([unproven.answer.parts, unproven.sent.length], [{ email: 'refused', linkedin: 'refused' }, 4]);
-  assert.match(unproven.answer.note, /^No version was saved and nothing was sent\. Prose wrote a text that could not be kept, also after it was told what was wrong\./);
+  assert.match(addressed.answer.note, /^No version was saved and nothing was sent\. Prose wrote a text that could not be kept, also after it was told what was wrong\. `detail` says what was wrong, which is its form and never what it claims/);
   assert.equal(existsSync(join(storeDir, 'outreach', domain + '.json')), false);
 
-  // A second ask that comes back right is kept. The version is saved as Prose wrote it, addressed from the
-  // record, and waits: it has no copy until the review has approved it.
-  const retried = standIn((kind, asks) => (kind === 'linkedin' && asks === 1 ? NOTE + ' really'.repeat(40) : TEXT[kind]));
+  // What the text claims is not read. A figure nothing in the brief states, a name it does not hold, a
+  // link nobody gave, the day a source was published and a figure about Cognition from a passage that
+  // was not offered are each saved as Prose wrote them, on one ask of each part: nothing compares the
+  // text with the brief or with any source, so nothing is handed back to Prose and nothing is withheld.
+  await researched('unchecked.example', { name: 'Unchecked Example' });
+  let kept = 0;
+  for (const texts of [
+    swapNote('Would value connecting.', 'Wayfair merged 40,000+ Devin PRs.'),
+    swapNote('stood out', 'across 900 repositories stood out'),
+    swapNote('Would value connecting.', 'I hear Wayfair did the same.'),
+    swapNote('Would value connecting.', 'More at https://devin.ai/customers if useful.'),
+    { ...TEXT, linkedin: 'Ada, your March 2 post on retiring every Java 8 service by June 30 stood out. Would value connecting.' },
+  ]) {
+    const { sent, prose: asked } = standIn(texts);
+    // Only what Devin is was offered, and the email states the Itaú figures all the same.
+    const answer = await outreach.writeDraft('unchecked.example', { person: 'ada-lovelace', capabilities: [WHAT] }, { knowledge, prose: asked });
+    assert.deepEqual([answer.written, answer.saved, answer.id, answer.processing, answer.copy, sent.length], [true, true, 'ada-lovelace-v' + ++kept, 'written', { subject: SUBJECT, body: BODY, linkedin: texts.linkedin }, 2], texts.linkedin);
+    assert.ok(!sent.some((entry) => entry.brief.includes('YOUR LAST TEXT COULD NOT BE USED')), texts.linkedin);
+    // And it is what a rep is read back and could send, at once.
+    const latest = await outreach.latestDraft('unchecked.example', 'ada-lovelace');
+    assert.deepEqual([latest.ready, latest.draft.id, latest.copy.linkedin], [true, answer.id, texts.linkedin], texts.linkedin);
+  }
+  // Nor is how the text is written. Prose is told the lengths, to leave nothing to fill in and to use no
+  // em dash, and a text that misses one is a draft all the same: a subject of seven words, an email and
+  // a note past their lengths, a placeholder in brackets or in braces, and an em dash are each saved
+  // word for word on one ask of each part, with nothing handed back to Prose, and are what a rep is
+  // read back at once.
+  for (const [what, texts, copy] of [
+    ['a subject of seven words', { ...TEXT, email: 'Your ' + TEXT.email }, { ...COPY, subject: 'Your ' + SUBJECT }],
+    ['an email past its length', { ...TEXT, email: TEXT.email + '\n\n' + 'really '.repeat(120) }, { ...COPY, body: BODY + '\n\n' + 'really '.repeat(120).trim() }],
+    ['a note past its length', { ...TEXT, linkedin: NOTE + ' really'.repeat(40) }, { ...COPY, linkedin: NOTE + ' really'.repeat(40) }],
+    ['a placeholder in brackets', swapNote('Ada', '[Name]'), { ...COPY, linkedin: NOTE.replace('Ada', '[Name]') }],
+    ['a placeholder in braces', swapNote('Ada', '{Name}'), { ...COPY, linkedin: NOTE.replace('Ada', '{Name}') }],
+    ['an em dash', swapNote('stood out. Itaú', 'stood out — Itaú'), { ...COPY, linkedin: NOTE.replace('stood out. Itaú', 'stood out — Itaú') }],
+  ]) {
+    assert.notDeepEqual(copy, COPY, what);
+    const { sent, prose: asked } = standIn(texts);
+    const answer = await outreach.writeDraft('unchecked.example', { person: 'ada-lovelace', capabilities: [WHAT] }, { knowledge, prose: asked });
+    assert.deepEqual([answer.written, answer.saved, answer.id, answer.processing, answer.copy, sent.length], [true, true, 'ada-lovelace-v' + ++kept, 'written', copy, 2], what);
+    assert.ok(!sent.some((entry) => entry.brief.includes('YOUR LAST TEXT COULD NOT BE USED')), what);
+    const latest = await outreach.latestDraft('unchecked.example', 'ada-lovelace');
+    assert.deepEqual([latest.ready, latest.draft?.id, latest.copy], [true, answer.id, copy], what);
+  }
+  // Each of the first three is past the length Prose is told for it: six words, 120 words, 300 characters.
+  assert.deepEqual([('Your ' + SUBJECT).split(' ').length, (BODY + '\n\n' + 'really '.repeat(120).trim()).split(/\s+/).length > 120, (NOTE + ' really'.repeat(40)).length > 300], [7, true, true]);
+
+  // A second ask that comes back right is kept: the first answer for the note held an address, and the
+  // one after it is a message. The version is saved as Prose wrote it, addressed from the record, and
+  // that text is its copy from this write: nothing else has to happen before a rep is shown it.
+  const retried = standIn((kind, asks) => (kind === 'linkedin' && asks === 1 ? NOTE + ' Write to me at rep.name@cognition.ai.' : TEXT[kind]));
   const first = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PROOF, WHAT] }, { knowledge, prose: retried.prose });
-  assert.deepEqual([first.written, first.saved, first.id, first.version, first.processing, first.copy], [true, true, 'ada-lovelace-v1', 1, 'waiting', undefined]);
-  assert.match(first.note, /^Saved as version 1\. Nothing was sent\. Prose wrote it\. It is not the copy yet, and nothing of it is shown to the rep\. Check `email` and `linkedin` against `evidence`/);
+  assert.deepEqual([first.written, first.saved, first.id, first.version, first.processing, first.copy], [true, true, 'ada-lovelace-v1', 1, 'written', COPY]);
+  assert.match(first.note, /^Saved as version 1\. Nothing was sent\. `copy` is what Prose wrote, and it is what to show the rep, exactly as it reads\. Nothing checked it against the sources/);
   assert.deepEqual(retried.sent.map((entry) => entry.kind), ['email', 'linkedin', 'linkedin']);
   assert.deepEqual(first.to, { name: 'Ada Lovelace', title: 'VP Engineering', email: 'ada@example.com', linkedinUrl: 'https://www.linkedin.com/in/ada-lovelace' });
   assert.deepEqual([first.email, first.linkedin, first.findings, first.feedback], [{ subject: SUBJECT, body: BODY }, NOTE, [JAVA], []]);
-  // It comes with what it was written from, to check each statement against: the finding with its source
-  // and whose words it is, the passages offered, and the account agent's note, which is no source.
-  assert.deepEqual(first.evidence.findings.map((entry) => [entry.id, entry.people, entry.sources]), [[JAVA, ['Grace Hopper'], [{ publisher: 'example.com', relation: 'company_engineering', author: undefined, date: '2026-03-02', passage: finding.sources[0].passage }]]]);
-  assert.deepEqual(first.evidence.capabilities.map((entry) => [entry.quote, entry.source, /^\d{4}-\d\d-\d\d$/.test(entry.snapshot)]), [[PROOF, 'cognition-proof', true], [WHAT, 'cognition-messaging', true]]);
-  assert.equal(first.evidence.recommended, 'Ada leads engineering. Ask her how the last Java 8 services are staffed.');
+  // It comes with the source a rep opens for each finding it was written from, and with nothing to check
+  // it against: the answer hands the specialist no evidence, since there is no check for it to make.
+  assert.deepEqual(first.references, [{ finding: JAVA, title: finding.title, url: SOURCE, date: '2026-06-30' }]);
+  assert.deepEqual([first.evidence, first.proof], [undefined, undefined]);
   // It records the knowledge it was written from, and says when Cognition's pages were not compared.
   assert.deepEqual([first.knowledge, /have not been checked on this server.* Tell the rep\.$/.test(first.knowledgeNote)], [{ snapshot: BASELINE.snapshot, freshness: 'never_checked' }, true]);
-  // The record says who wrote it and what its brief held. There is no record of a rewrite, because there was none.
+  // The record says who wrote it and what its brief held. There is no record of a rewrite or of a review,
+  // because there was neither.
   const record = saved(domain).drafts.at(-1);
-  assert.deepEqual([record.written.by, record.written.asks, record.written.forms, record.written.given.findings, record.written.given.capabilities.map((entry) => entry.quote), record.written.given.notes, record.written.given.recommended, record.written.review, record.polish], ['Prose', 3, { email: 'first', linkedin: 'note' }, [JAVA], [PROOF, WHAT], [], true, undefined, undefined]);
+  assert.deepEqual([record.written.by, record.written.asks, record.written.forms, record.written.given.findings, record.written.given.capabilities.map((entry) => entry.quote), record.written.given.notes, record.written.given.recommended, record.written.review, record.written.grounds, record.polish], ['Prose', 3, { email: 'first', linkedin: 'note' }, [JAVA], [PROOF, WHAT], [], true, undefined, undefined, undefined]);
+  assert.deepEqual(record.written.given.capabilities.map((entry) => [entry.source, /^\d{4}-\d\d-\d\d$/.test(entry.snapshot)]), [['cognition-proof', true], ['cognition-messaging', true]]);
 
-  // The review approves it, naming the finding and the proof it rests on. Only now is there copy, with the
-  // source a rep opens for each finding.
-  const settled = await approve(domain, 'ada-lovelace', { proof: { quote: PROOF } });
-  assert.deepEqual([settled.id, settled.processing, settled.copy, settled.findings, settled.proof.quote, settled.proof.source], ['ada-lovelace-v1', 'reviewed', COPY, [JAVA], PROOF, 'cognition-proof']);
-  assert.deepEqual(settled.references, [{ finding: JAVA, title: finding.title, url: SOURCE, date: '2026-06-30' }]);
-  assert.equal(settled.note, 'Settled. `copy` is what to show the rep, exactly as it reads.');
+  // It is read back as the copy, and is what the rep's own press could send, with no step in between.
+  const readback = (await outreach.outreachReadback(domain)).drafts[0];
+  assert.deepEqual([readback.id, readback.processing.state, readback.copy], ['ada-lovelace-v1', 'written', COPY]);
+  const sendable = await outreach.latestDraft(domain, 'ada-lovelace');
+  assert.deepEqual([sendable.ready, sendable.draft.id, sendable.copy], [true, 'ada-lovelace-v1', COPY]);
   // An address that is not at the account's own domain may be a personal one, and a draft does not carry it.
   const toGrace = { email: TEXT.email.replace('Ada, your', 'Grace, your'), linkedin: NOTE.replace('Ada, your', 'Grace, your') };
   const personal = await write(domain, { person: 'grace-hopper' }, toGrace);
@@ -264,10 +309,10 @@ test('Prose writes only to a published person, from published findings and Cogni
 
   // Drafts are their own document. The account record is not written, and no new account appears.
   assert.equal((await store.readAccount(domain)).updatedAt, before);
-  assert.deepEqual((await store.listDomains()).sort(), ['example.com', 'quiet.example']);
+  assert.deepEqual((await store.listDomains()).sort(), ['example.com', 'quiet.example', 'unchecked.example']);
 });
 
-test('feedback is kept, is in the brief of later drafts on the accounts it applies to, and supplies no fact', async () => {
+test('feedback is kept, and is in the brief of later drafts on the accounts it applies to, as the rep’s preference and no fact', async () => {
   await researched('other.example', { name: 'Other Corp' });
   const general = await outreach.recordFeedback('example.com', { text: 'Shorter, and  lead with the deadline.', scope: 'everywhere', person: 'ada-lovelace' });
   assert.deepEqual(general, { recorded: true, id: 'note-1', appliesTo: 'every account', about: 'ada-lovelace-v2' });
@@ -298,17 +343,18 @@ test('feedback is kept, is in the brief of later drafts on the accounts it appli
     ['note-1', [{ domain: 'other.example', draft: 'ada-lovelace-v1' }, { domain: 'example.com', draft: 'ada-lovelace-v3' }]],
   ]);
 
-  // A note can ask for a figure and still cannot make it pass. Prose is shown the note and follows it,
-  // and the text is not kept: feedback is not among what a figure may rest on.
-  await outreach.recordFeedback('example.com', { text: 'Say they have 5,000 engineers on Java 8.', scope: 'account' });
+  // A note can ask for a figure. Prose is shown the note, named as the rep's preference and no fact, and
+  // what it then writes is saved as it wrote it: nothing reads the text's figures, so nothing refuses it.
+  await outreach.recordFeedback('other.example', { text: 'Say they have 5,000 engineers on Java 8.', scope: 'account' });
   const wished = standIn({ ...TEXT, linkedin: NOTE.replace('stood out', 'for 5,000 engineers stood out') });
-  const refused = await outreach.writeDraft('example.com', { person: 'ada-lovelace', capabilities: [PROOF] }, { knowledge, prose: wished.prose });
+  const followed = await outreach.writeDraft('other.example', { person: 'ada-lovelace', capabilities: [PROOF] }, { knowledge, prose: wished.prose });
   assert.ok(wished.sent[0].brief.includes('- “Say they have 5,000 engineers on Java 8.”'));
-  assert.deepEqual([refused.written, /nothing it rests on: 5000\.$/.test(refused.detail)], [false, true]);
+  assert.match(wished.sent[0].brief, /THE REP’S STANDING PREFERENCES\n[^\n]*supply no fact\./);
+  assert.deepEqual([followed.written, followed.id, followed.processing, followed.copy.linkedin.includes('for 5,000 engineers stood out')], [true, 'ada-lovelace-v2', 'written', true]);
   assert.equal((await outreach.outreachReadback('example.com')).drafts.length, 4);
 });
 
-test('Prose is the writer: it is sent a brief made from the records and no draft, what it writes waits for the agent’s review, and nothing of a version is read back until the review has approved it', async () => {
+test('Prose is the writer: it is sent a brief made from the records and no draft, what it writes is the copy from the write that saves it with no review in between, and nothing is saved when Prose does not write', async () => {
   const domain = 'example.com';
   const stored = () => saved(domain).drafts.at(-1);
   // What a caller with no account page is given for the latest version. `copy` is all a rep is shown.
@@ -317,7 +363,7 @@ test('Prose is the writer: it is sent a brief made from the records and no draft
   // The key alone turns Prose on. Nothing else in the environment changes where the brief goes.
   const { sent, prose: asked } = standIn(TEXT, { PROSE_API_KEY: 'test-key', PROSE_API_URL: 'https://elsewhere.example/v1', PROSE_MODEL: 'other' });
   const written = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PROOF, WHAT], direction: 'Keep it to three short paragraphs.' }, { knowledge, prose: asked });
-  assert.deepEqual([written.written, written.id, written.processing, written.copy], [true, 'ada-lovelace-v4', 'waiting', undefined]);
+  assert.deepEqual([written.written, written.id, written.processing, written.copy], [true, 'ada-lovelace-v4', 'written', COPY]);
 
   // What left the server: two requests as Prose documents them, to its one address, with a redirect
   // refused. Each is a fixed instruction for its channel, and the one brief.
@@ -362,40 +408,21 @@ test('Prose is the writer: it is sent a brief made from the records and no draft
   // there is no draft to send, and the version the rep already has is handed over only for a revision.
   for (const kept of ['ada@example.com', 'gmail.com', 'linkedin.com/in', 'https://', SOURCE, JAVA, 'Alan Turing', 'test-key', 'stood out', 'THE TEXT THE REP HAS NOW']) assert.ok(!JSON.stringify(sent.map((entry) => entry.body)).includes(kept), kept);
 
-  // While it waits it has no copy, and the text nobody approved is not in the readback at all.
-  const waiting = await shown();
-  assert.deepEqual([waiting.id, waiting.processing.state, waiting.copy, waiting.email, waiting.linkedin], ['ada-lovelace-v4', 'waiting', undefined, { subject: '', body: '' }, '']);
-  // A turn that finds it waiting is handed the text and the evidence, so the review is settled and Prose is not asked again.
-  const before = (await outreach.outreachBrief(domain)).lastDraft;
-  assert.deepEqual([before.id, before.writtenBy, before.processing, before.shown, before.awaitingReview.draftId, before.awaitingReview.email, before.awaitingReview.linkedin, before.awaitingReview.evidence.findings.map((entry) => entry.id)], ['ada-lovelace-v4', 'Prose', 'waiting', undefined, 'ada-lovelace-v4', { subject: SUBJECT, body: BODY }, NOTE, [JAVA]]);
-  assert.match(before.notShown, /^Prose wrote it and the outreach agent has not reviewed it, so nothing of this version is shown to a rep yet\. .* settle it with review_draft\.$/);
-  // And it is not sent, though the version before it could be: no earlier version stands in for it.
-  const unsent = await outreach.latestDraft(domain, 'ada-lovelace');
-  assert.deepEqual([unsent.ready, unsent.copy, unsent.draft], [false, undefined, undefined]);
-  assert.match(unsent.note, /^The latest draft to Ada Lovelace has not come through its review, so it has no copy to send\. Prose wrote it and the outreach agent has not reviewed it/);
-
-  // Nothing settles it by default: both parts need a decision and what was checked, and unless a part is
-  // rejected, the findings the copy rests on, from the ones its brief held.
-  const settle = (given) => outreach.reviewDraft(domain, 'ada-lovelace', given);
-  await assert.rejects(settle({}), /The email waits for your review\. Approve it, correct it or reject it\./);
-  await assert.rejects(settle({ findings: [JAVA], email: { decision: 'approve', reason: CHECKED } }), /The LinkedIn text waits for your review/);
-  await assert.rejects(settle(review({ email: { decision: 'approve', reason: 'fine' } })), /Say what you checked it against, or what it says that no source does/);
-  await assert.rejects(settle(review({ findings: undefined })), /Name the findings the copy rests on/);
-  await assert.rejects(settle(review({ findings: ['invented'] })), /Not findings this text was written from: invented/);
-  await assert.rejects(settle(review({ proof: { quote: 'Wayfair: 40,000+ PRs merged by Devin' } })), /That proof is not one of the passages this text was written from/);
-  await assert.rejects(outreach.reviewDraft(domain, 'alan-turing', review()), /No text is waiting for review for “alan-turing”/);
-  assert.deepEqual([stored().written.review, (await shown()).copy], [undefined, undefined]);
-
-  // Approved, what Prose wrote is the copy, word for word. The version then cites what the review named.
-  const settled = await settle(review({ proof: { quote: PROOF } }));
-  assert.deepEqual([settled.processing, settled.copy], ['reviewed', COPY]);
-  assert.deepEqual([stored().email.body, stored().linkedin, stored().written.review.email, stored().written.review.linkedin.decision, stored().written.email, stored().findings, stored().proof.quote], [BODY, NOTE, { decision: 'approve', reason: CHECKED }, 'approve', undefined, [JAVA], PROOF]);
-  const reviewed = await shown();
-  assert.deepEqual([reviewed.processing.state, reviewed.copy, reviewed.email.body], ['reviewed', COPY, BODY]);
-  const after = (await outreach.outreachBrief(domain)).lastDraft;
-  assert.deepEqual([after.processing, after.shown, after.notShown, after.awaitingReview], ['reviewed', COPY, undefined, undefined]);
-  // A review that was made stands: the copy changes only with a new version.
-  await assert.rejects(settle(review()), /No text is waiting for review for “ada-lovelace” at example\.com, so there is nothing to settle\. A review that was made stands/);
+  // It is read back at once, word for word as Prose wrote it: by the readback, by the brief of the next
+  // draft, and by the send path. Nothing waits, and no turn has anything left to settle.
+  const read = await shown();
+  assert.deepEqual([read.id, read.processing.state, read.copy, read.email, read.linkedin], ['ada-lovelace-v4', 'written', COPY, { subject: SUBJECT, body: BODY }, NOTE]);
+  assert.equal(read.processing.note, 'Prose wrote it, and what Prose wrote is the copy. Nothing checked it against the sources.');
+  const last = (await outreach.outreachBrief(domain)).lastDraft;
+  assert.deepEqual([last.id, last.writtenBy, last.processing, last.shown, last.notShown, last.awaitingReview, last.findings], ['ada-lovelace-v4', 'Prose', 'written', COPY, undefined, undefined, [JAVA]]);
+  const sendable = await outreach.latestDraft(domain, 'ada-lovelace');
+  assert.deepEqual([sendable.ready, sendable.draft.id, sendable.copy], [true, 'ada-lovelace-v4', COPY]);
+  // The record holds what Prose wrote and what its brief held, and no review: none was made. The version
+  // cites the finding its brief held, which is what ties it to the signal it was written from.
+  assert.deepEqual([stored().email.body, stored().linkedin, stored().written.review, stored().written.email, stored().findings, stored().proof], [BODY, NOTE, undefined, undefined, [JAVA], undefined]);
+  // And there is no review to make: the library has no way to approve, correct or reject a text, and none
+  // of what once compared a text with its sources.
+  for (const gone of ['reviewDraft', 'notACorrection', 'unknownNames', 'knownWords']) assert.equal(outreach[gone], undefined, gone);
 
   // When Prose fails, redirects, answers without a text or cannot be reached, nothing was written, so
   // nothing is saved. The version the rep had before stands as it was, and can still be sent.
@@ -457,16 +484,14 @@ test('who is writing and what was already said reach Prose from the place the re
   assert.match(thread.sent[1].told, /Write a LinkedIn message to this person, whom the rep is already connected with/);
   // Nothing else of the rep, and no address or number from the pasted message, left the server.
   for (const kept of ['klarsson', 'karin.larsson', 'cognition.ai', 'U0REP', 'ada@example.com', '555-0100']) assert.ok(!JSON.stringify(thread.sent.map((entry) => entry.body)).includes(kept), kept);
-  // The answer hands the review the same messages Prose was given, and says whose name the brief gave.
-  assert.deepEqual([written.sender, written.evidence.correspondence, written.processing, written.copy], ['Karin Larsson', MESSAGES, 'waiting', undefined]);
-  // The version keeps that these were in its brief and the figures the messages state, and not the
-  // messages or the name.
+  // The answer says whose name the brief gave, and holds what Prose wrote as the copy, sign-off and all.
+  assert.deepEqual([written.sender, written.processing, written.copy.subject, written.copy.body.endsWith('\n\nKarin'), written.copy.linkedin], ['Karin Larsson', 'written', 'Re: the Itaú write-up', true, reply.linkedin]);
+  // It hands back none of the earlier messages: there is no check to make against them.
+  assert.ok(!JSON.stringify(written).includes('Thanks for the note'));
+  // The version keeps that these were in its brief, and not the messages or the name.
   const record = saved(domain).drafts.at(-1);
-  assert.deepEqual([record.written.forms, record.written.given.sender, record.written.given.asked, record.written.given.correspondence, record.written.grounds], [{ email: 'reply', linkedin: 'message' }, true, true, true, ['59']]);
+  assert.deepEqual([record.written.forms, record.written.given.sender, record.written.given.asked, record.written.given.correspondence, record.written.grounds], [{ email: 'reply', linkedin: 'message' }, true, true, true, undefined]);
   assert.ok(!JSON.stringify(saved(domain)).includes('Thanks for the note') && !JSON.stringify(record.written).includes('Karin'));
-  // The review holds the answer to the messages too: the figure the person asked about is one they state.
-  const settled = await approve(domain, 'ada-lovelace', { proof: { quote: PROOF } });
-  assert.deepEqual([settled.processing, settled.copy.subject, settled.copy.body.endsWith('\n\nKarin'), settled.copy.linkedin], ['reviewed', 'Re: the Itaú write-up', true, reply.linkedin]);
 
   // What Prose would be sent, read off a request it does not answer, so that nothing more is saved.
   const briefFor = async (over = {}, deps = {}) => {
@@ -524,9 +549,10 @@ test('who is writing and what was already said reach Prose from the place the re
   assert.ok(!outreachRequest('example.com', { person: 'ada-lovelace', note: 'Reply to her.', correspondence: true }).includes('Thanks for the note'));
 });
 
-test('a text with the right names and figures that says what no source says is rejected or corrected by the review, and Prose is handed a rejected text with why', async () => {
+test('a text that says what its source does not is saved and shown as Prose wrote it all the same: nothing reviews what Prose writes, and a change is the rep’s to ask for', async () => {
   // Seen live, when Prose reworded a draft: it kept “Atlas”, “12” and “Monday” and moved Monday from the
   // meeting where progress is reviewed onto the migration. Writing from the source, it can do the same.
+  // Such a text was once held back by a review. It is not any more: the rep is shown what Prose wrote.
   const DRIFT = 'Are the 12 services part of the Atlas migration on Monday?';
   const domain = 'atlas.example';
   const atlas = {
@@ -543,72 +569,32 @@ test('a text with the right names and figures that says what no source says is r
   const note = 'Ada, your post on the Atlas migration covering 12 services stood out. Would value connecting.';
   const drifted = { email: subject + '\n\n' + opening + '\n\n' + DRIFT, linkedin: note };
   const stored = () => saved(domain).drafts.at(-1);
-  const copies = async () => (await outreach.outreachReadback(domain)).drafts.map((entry) => entry.copy);
-  const settle = (given, id) => outreach.reviewDraft(domain, 'ada-lovelace', { findings: [atlas.id], linkedin: { decision: 'approve', reason: CHECKED }, ...given }, undefined, id);
+  const wrote = { subject, body: opening + '\n\n' + DRIFT, linkedin: note };
 
-  // The server's checks cannot see it: every name and figure is in the brief. So it is saved, and waits
-  // beside the source that says what Monday is.
+  // It is saved, and it is the copy: the answer hands it over to be shown, with the source to read it beside.
   const first = await write(domain, { capabilities: [WHAT] }, drifted);
-  assert.deepEqual([first.written, first.id, first.processing, first.email.body, first.copy], [true, 'ada-lovelace-v1', 'waiting', opening + '\n\n' + DRIFT, undefined]);
-  assert.deepEqual(first.evidence.findings[0].sources.map((source) => source.passage), ['The Atlas migration covers 12 services. We review progress at Monday planning.']);
-
-  // Rejected: the version has no copy, on either part, and says why. None of its text is read back.
-  const moved = 'Monday is when progress is reviewed. The text puts the migration itself on Monday, which no source says.';
-  const rejected = await settle({ email: { decision: 'reject', reason: moved } });
-  assert.deepEqual([rejected.id, rejected.processing, rejected.copy], ['ada-lovelace-v1', 'rejected', undefined]);
-  assert.match(rejected.note, /^Settled as rejected, so this version has no copy and none of its text is shown\. Call write_draft once more/);
+  assert.deepEqual([first.written, first.id, first.processing, first.copy], [true, 'ada-lovelace-v1', 'written', wrote]);
+  assert.deepEqual(first.references, [{ finding: atlas.id, title: atlas.title, url: 'https://example.com/engineering/atlas', date: '2026-11-20' }]);
+  // Read back, it is that text, and nothing says it failed a check: there is none.
   const read = (await outreach.outreachReadback(domain)).drafts[0];
-  assert.deepEqual([read.processing.state, read.copy, read.email.body, read.linkedin], ['rejected', undefined, '', '']);
-  assert.ok(read.processing.note.endsWith(moved));
-  assert.ok(!JSON.stringify(await outreach.outreachReadback(domain)).includes('migration on Monday'));
+  assert.deepEqual([read.id, read.processing.state, read.copy, read.email.body], ['ada-lovelace-v1', 'written', wrote, opening + '\n\n' + DRIFT]);
+  assert.doesNotMatch(JSON.stringify(read.processing), /reject|review found|sources do not/);
   const last = (await outreach.outreachBrief(domain)).lastDraft;
-  assert.deepEqual([last.processing, last.shown, last.awaitingReview, /Have a new version written with write_draft\.$/.test(last.notShown)], ['rejected', undefined, undefined, true]);
-  const unsent = await outreach.latestDraft(domain, 'ada-lovelace');
-  assert.deepEqual([unsent.ready, /the outreach agent’s review found that it says what the sources do not/.test(unsent.note)], [false, true]);
-  await assert.rejects(settle({ email: { decision: 'approve', reason: CHECKED } }), /No text is waiting for review/);
+  assert.deepEqual([last.processing, last.shown, last.notShown], ['written', wrote, undefined]);
+  // It is what the rep's own press could send. Whether it goes is theirs to decide, having read it.
+  const sendable = await outreach.latestDraft(domain, 'ada-lovelace');
+  assert.deepEqual([sendable.ready, sendable.draft.id, sendable.copy], [true, 'ada-lovelace-v1', wrote]);
 
-  // The next write hands Prose the rejected text with the review's reason, so it is not written again.
+  // The rep reads it, sees what is wrong and says so. That is a direction for a new version: Prose is
+  // handed the copy they have with their words, and what it writes is the copy in turn. No text is set
+  // aside for Prose with a reason, since nothing sets one aside.
   const ASK = 'With regard to the Atlas migration, are the 12 services on the agenda for Monday?';
   const again = standIn({ email: subject + '\n\n' + opening + '\n\n' + ASK, linkedin: note });
-  const second = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [WHAT] }, { knowledge, prose: again.prose });
-  assert.deepEqual([second.id, second.processing, stored().written.given.unused], ['ada-lovelace-v2', 'waiting', 'ada-lovelace-v1']);
-  assert.match(again.sent[0].brief, /A TEXT THAT WAS NOT USED\n[^\n]+\nSubject: Atlas migration and Monday planning\n[\s\S]*Are the 12 services part of the Atlas migration on Monday\?[\s\S]*\nWhy it was set aside: Monday is when progress is reviewed\./);
-  const approved = await settle({ email: { decision: 'approve', reason: 'Monday is the planning agenda, as the passage has it.' } });
-  assert.deepEqual([approved.processing, approved.copy.body], ['reviewed', opening + '\n\n' + ASK]);
-
-  // Or corrected in place: the review puts Monday back where the source has it and changes nothing else.
-  const third = await write(domain, { capabilities: [WHAT] }, drifted);
-  assert.deepEqual([third.id, third.processing], ['ada-lovelace-v3', 'waiting']);
-  const fix = (text) => ({ email: { decision: 'correct', text, reason: 'Put Monday back on the planning review, where the source has it.' } });
-  const corrected = opening + '\n\nAre the 12 services of the Atlas migration on the agenda for Monday planning?';
-  // A correction is held to the sources like any text, and to what Prose wrote: it mends a statement and
-  // writes no message.
-  await assert.rejects(settle(fix(undefined)), /To correct, give the corrected text, whole/);
-  await assert.rejects(settle(fix(corrected.replace('the 12 services', 'the 14 services'))), /The corrected email is not kept\. These figures are in it and in nothing it rests on: 14\./);
-  await assert.rejects(settle(fix(opening + '\n\nI hear Wayfair planned theirs the same way, for a Monday.')), /The corrected email is not kept\. It names what nothing it rests on names: Wayfair\./);
-  await assert.rejects(settle(fix('Ada, a different thought entirely: would your platform group welcome a short conversation about how agents take on repetitive upgrade work this quarter?')), /The corrected email is not kept\. Too much of it is new wording: that is a rewrite and not a correction\./);
-  assert.deepEqual([stored().written.review, (await copies())[0]], [undefined, undefined]);
-  const refined = await settle(fix(corrected));
-  assert.deepEqual([refined.processing, refined.copy], ['reviewed', { subject, body: corrected, linkedin: note }]);
-  // What Prose wrote is kept beside the correction, and only the correction is read back.
-  assert.deepEqual([stored().email.body, stored().written.email, stored().written.subject, stored().written.review.email.decision, (await copies())[0]], [opening + '\n\n' + DRIFT, corrected, undefined, 'correct', { subject, body: corrected, linkedin: note }]);
-  assert.ok(!JSON.stringify(await copies()).includes('migration on Monday'));
-});
-
-test('a name the brief does not hold is told from an ordinary word, and a correction from a rewrite', () => {
-  const known = outreach.knownWords('Ada Lovelace runs the Platform team at Example Systems. Itaú moved .NET services to Java with Devin.');
-  // A greeting, a contraction, a weekday, a month and the first word of a sentence name nobody.
-  assert.deepEqual(outreach.unknownNames('Hi Ada, I’m glad the Platform team moved to Java. Curious whether Thursday works, or early in June?', known), []);
-  assert.deepEqual(outreach.unknownNames('Hey Ada, your team’s write-up says the .NET services moved with Devin’s help. Worth a look at PRs and CI?', known), []);
-  // A customer, a company or a product brought in from nowhere is one, once each.
-  assert.deepEqual(outreach.unknownNames('Ada, I hear Wayfair and Nubank did the same on AWS, and Wayfair twice.', known), ['Wayfair', 'Nubank', 'AWS']);
-  // The first word of a sentence has its capital whatever it is, so it is not read: the review checks the statement.
-  assert.deepEqual(outreach.unknownNames('Wayfair did the same. Worth a look?', known), []);
-
-  const wrote = 'Ada, your engineering blog says the Atlas migration covers 12 services. Are the 12 services part of the Atlas migration on Monday?';
-  assert.equal(outreach.notACorrection(wrote, wrote.replace('part of the Atlas migration on Monday', 'of the Atlas migration on the agenda for Monday planning')), null);
-  assert.equal(outreach.notACorrection(wrote, 'Ada, would your platform group welcome a short conversation about agents this quarter?'), 'Too much of it is new wording: that is a rewrite and not a correction.');
-  assert.equal(outreach.notACorrection(wrote, 'Ada, your engineering blog says.'), 'It leaves out most of what Prose wrote.');
+  const second = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [WHAT], revise: true, direction: 'Monday is the planning meeting, not the migration.' }, { knowledge, prose: again.prose });
+  assert.deepEqual([second.id, second.processing, second.copy.body, stored().written.given.previous, stored().written.given.unused], ['ada-lovelace-v2', 'written', opening + '\n\n' + ASK, 'ada-lovelace-v1', undefined]);
+  assert.match(again.sent[0].brief, /THE TEXT THE REP HAS NOW\n[^\n]+\nSubject: Atlas migration and Monday planning\n[\s\S]*Are the 12 services part of the Atlas migration on Monday\?/);
+  assert.ok(again.sent[0].brief.includes('- “Monday is the planning meeting, not the migration.”') && !again.sent[0].brief.includes('A TEXT THAT WAS NOT USED'));
+  assert.deepEqual((await outreach.outreachReadback(domain)).drafts.map((entry) => [entry.id, entry.processing.state, entry.copy.body]), [['ada-lovelace-v2', 'written', opening + '\n\n' + ASK], ['ada-lovelace-v1', 'written', opening + '\n\n' + DRIFT]]);
 });
 
 test('Prose is on with its key alone, at one fixed address and model, is told it is the writer, and a brief that holds an address or a key is never sent', async () => {
@@ -637,7 +623,7 @@ test('Prose is on with its key alone, at one fixed address and model, is told it
   assert.match(each[3], /whom the rep is already connected with: a follow-up, with no request to connect and nothing that reads as a first approach\. At most 300 characters/);
   assert.match(each[4], /Write a public comment under a LinkedIn post of this person’s: a short reply to what the post says, with no pitch and no ask for a meeting/);
   // Asked again, it is handed its own text and why that could not be used, after the brief.
-  assert.equal(prose.proseRequest('Brief.', { ...ask('linkedin'), again: { text: 'Old text.', problem: 'It holds a link, and the rep gave none to use.' } }).messages[1].content, 'Brief.\n\nYOUR LAST TEXT COULD NOT BE USED\nOld text.\n\nWhy: It holds a link, and the rep gave none to use. Write it again from the brief, without that.');
+  assert.equal(prose.proseRequest('Brief.', { ...ask('linkedin'), again: { text: 'Old text.', problem: 'The LinkedIn note is 320 characters and the limit is 300.' } }).messages[1].content, 'Brief.\n\nYOUR LAST TEXT COULD NOT BE USED\nOld text.\n\nWhy: The LinkedIn note is 320 characters and the limit is 300. Write it again from the brief, without that.');
 
   // What comes back: a text, and for an email its subject on the first line and its body after it.
   assert.equal(prose.proseText({ choices: [{ message: { content: ' “Hello there.” ' } }] }), 'Hello there.');
@@ -763,27 +749,24 @@ test('the brief keeps whose words a source is, how far it goes and how it stands
   assert.equal(proseBrief(many, 10).placed, 1);
 });
 
-test('where a version stands is read from its record: only the review’s approval of both parts gives copy, and a version saved the earlier way is read as it was and replaced by one Prose writes', async () => {
-  // A version Prose wrote. Only what its review recorded is honoured: a decision for each part, none of
-  // them a rejection.
+test('where a version stands is read from its record: one Prose wrote is its copy as Prose wrote it, whatever a review once left there, and a version saved the earlier way is read as it was and replaced by one Prose writes', async () => {
+  // A version Prose wrote is ready on that record alone. One saved while the outreach agent still
+  // reviewed the text holds that review too, and nothing of it is read: never reviewed, half reviewed,
+  // approved, corrected and rejected all stand the same.
   const authored = (over = {}) => ({ written: { by: 'Prose', at, asks: 2, forms: { email: 'first', linkedin: 'note' }, given: { findings: [JAVA], capabilities: [], notes: [] }, ...over } });
   const decided = (email, linkedin) => ({ review: { at, ...(email ? { email: { decision: email, reason: 'Checked against the passage.' } } : {}), ...(linkedin ? { linkedin: { decision: linkedin, reason: 'Checked against the passage.' } } : {}) } });
   const reads = (draft) => {
     const read = outreach.processingOf(draft);
     return [read.state, read.ready];
   };
-  for (const [over, expected] of [
-    [{}, ['waiting', false]],
-    [decided('approve'), ['waiting', false]],
-    [decided(undefined, 'correct'), ['waiting', false]],
-    [decided('approve', 'fine'), ['waiting', false]],
-    [decided('approve', 'approve'), ['reviewed', true]],
-    [decided('correct', 'approve'), ['reviewed', true]],
-    [decided('approve', 'reject'), ['rejected', false]],
-    [decided('reject'), ['rejected', false]],
-  ])
-    assert.deepEqual(reads(authored(over)), expected, JSON.stringify(over));
-  assert.equal(outreach.processingOf(authored(decided('approve', 'reject'))).note, 'Prose wrote it, and the outreach agent’s review found that it says what the sources do not, so this version is not shown to a rep. Checked against the passage.');
+  for (const over of [{}, decided('approve'), decided(undefined, 'correct'), decided('approve', 'fine'), decided('approve', 'approve'), decided('correct', 'approve'), decided('approve', 'reject'), decided('reject'), decided('reject', 'reject')])
+    assert.deepEqual(reads(authored(over)), ['written', true], JSON.stringify(over));
+  assert.equal(outreach.processingOf(authored(decided('approve', 'reject'))).note, 'Prose wrote it, and what Prose wrote is the copy. Nothing checked it against the sources.');
+  // Its copy is what Prose wrote, word for word. A text that review put in place of a part is on the
+  // record and is not read.
+  const version = (over = {}) => ({ id: 'ada-lovelace-v1', person: 'ada-lovelace', version: 1, at, to: { name: 'Ada Lovelace', title: 'VP Engineering' }, email: { subject: SUBJECT, body: BODY }, linkedin: NOTE, findings: [JAVA], feedback: [], ...authored(over) });
+  assert.deepEqual(outreach.copyOfDraft(version()), COPY);
+  assert.deepEqual(outreach.copyOfDraft(version({ ...decided('correct', 'correct'), subject: 'A corrected subject', email: 'A corrected body.', linkedin: 'A corrected note.' })), COPY);
 
   // A version saved the earlier way, when a model wrote the draft and Prose reworded it. It has a `polish`
   // record, and is read by what that shows: copy only where Prose answered for both parts and every
@@ -823,7 +806,7 @@ test('where a version stands is read from its record: only the review’s approv
   assert.deepEqual(stands({ ...base, status: 'accepted', detail: 'Prose answered 500.', candidate: { email: 'x' }, email: 'x', review: reviewed }), ['earlier', false]);
   assert.deepEqual(stands({ ...base, status: 'accepted', candidate: { email: 'x', linkedin: 'y' }, email: 'x', review: reviewed }), ['earlier', false]);
   // A version Prose wrote is read by its own record, whatever a record of the earlier kind beside it says.
-  assert.deepEqual(reads({ ...authored(), polish: { ...base, status: 'kept', parts: parts('unchanged', 'unchanged') } }), ['waiting', false]);
+  assert.deepEqual(reads({ ...authored(), polish: { ...base, status: 'unavailable', parts: parts('failed', 'failed') } }), ['written', true]);
 
   // An account whose drafts were saved the earlier way, as the document holds them.
   const domain = 'earlier.example';
@@ -851,7 +834,7 @@ test('where a version stands is read from its record: only the review’s approv
   // Nothing brings such a version through now: asking Prose to reword a draft is gone. A turn is told to
   // have a new one written, and is handed none of the old text to work from.
   const brief = (await outreach.outreachBrief(domain, 'grace-hopper')).lastDraft;
-  assert.deepEqual([brief.id, brief.writtenBy, brief.processing, brief.shown, brief.awaitingReview], ['grace-hopper-v2', 'a model, before Prose wrote the copy', 'earlier', undefined, undefined]);
+  assert.deepEqual([brief.id, brief.writtenBy, brief.processing, brief.shown], ['grace-hopper-v2', 'a model, before Prose wrote the copy', 'earlier', undefined]);
   assert.match(brief.notShown, /^It was saved before Prose processed every draft, .* so this version is not shown to a rep\. Nothing brings it through now\. Have a new version written with write_draft\.$/);
   assert.ok(!JSON.stringify(brief).includes('stood out'));
   // What a rep may send is what a rep may be shown: the version that came through then, and not the other.
@@ -861,13 +844,13 @@ test('where a version stands is read from its record: only the review’s approv
   assert.equal(readFileSync(file, 'utf8'), document);
 
   // A revision of the copy a rep was shown then hands Prose that copy, as with any version, and what Prose
-  // writes is a new version that waits for its review.
+  // writes is a new version, which is the copy as written.
   const revising = standIn({ email: SUBJECT + '\n\n' + settledBody.replace('Is it worth', 'Would it be worth'), linkedin: NOTE });
   const next = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PROOF], revise: true, direction: 'Soften the ask.' }, { knowledge, prose: revising.prose });
-  assert.deepEqual([next.id, next.processing, saved(domain).drafts.at(-1).written.given.previous], ['ada-lovelace-v2', 'waiting', 'ada-lovelace-v1']);
+  assert.deepEqual([next.id, next.processing, next.copy.body, saved(domain).drafts.at(-1).written.given.previous], ['ada-lovelace-v2', 'written', settledBody.replace('Is it worth', 'Would it be worth'), 'ada-lovelace-v1']);
   assert.match(revising.sent[0].brief, /THE TEXT THE REP HAS NOW\n[^\n]+\nSubject: Java 8 retirement by June 30\nAda, your engineering blog says[\s\S]*Is it worth 20 minutes to see whether the last libraries fit the same pattern\?\nLinkedIn: Ada, your post on retiring/);
   assert.ok(revising.sent[0].brief.includes('- “Soften the ask.”'));
-  // And the version that never came through is replaced by one Prose writes: once approved, it is the copy.
+  // And the version that never came through is replaced by one Prose writes, which is the copy.
   const graceText = { email: TEXT.email.replace('Ada, your', 'Grace, your'), linkedin: NOTE.replace('Ada, your', 'Grace, your') };
   const replaced = await through(domain, { person: 'grace-hopper' }, graceText);
   const sendable = await outreach.latestDraft(domain, 'grace-hopper');
@@ -876,7 +859,7 @@ test('where a version stands is read from its record: only the review’s approv
   assert.deepEqual(saved(domain).drafts.slice(0, 3), JSON.parse(document).drafts);
 });
 
-test('a passage Cognition’s own pages have changed or retired is refused, and the update’s own passage is what Prose is offered', async () => {
+test('a passage Cognition’s own pages have changed or retired is not offered to Prose, and the update’s own passage is', async () => {
   const domain = 'example.com';
   const JULES = 'Google Jules shutdown | 2026-12-31; displacement angle, use gently';
   // Both are in the skills as written, so until an update says otherwise either can be offered.
@@ -927,23 +910,25 @@ test('a passage Cognition’s own pages have changed or retired is refused, and 
   const fresh = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [NEWER] }, { knowledge, prose: current.prose });
   assert.equal(fresh.written, true, fresh.detail);
   assert.ok(current.sent[0].brief.includes(`1. “${NEWER}” (Cognition’s own page, as of ${today.slice(0, 10)})`));
-  assert.deepEqual(fresh.evidence.capabilities, [{ quote: NEWER, source: 'https://devin.ai/customers/itau', snapshot: today.slice(0, 10) }]);
+  assert.deepEqual(saved(domain).drafts.at(-1).written.given.capabilities, [{ quote: NEWER, source: 'https://devin.ai/customers/itau', snapshot: today.slice(0, 10) }]);
   assert.deepEqual([fresh.knowledge, fresh.knowledgeNote], [{ snapshot: BASELINE.snapshot, freshness: 'current', checkedAt: today }, undefined]);
-  const settled = await approve(domain, 'ada-lovelace', { proof: { quote: NEWER } });
-  assert.deepEqual([settled.processing, settled.proof, settled.knowledgeNote], ['reviewed', { quote: NEWER, source: 'https://devin.ai/customers/itau', snapshot: today.slice(0, 10) }, undefined]);
-  // The old figures are no longer in any brief, so a text that states them is not kept.
+  assert.deepEqual([fresh.processing, fresh.copy.body.includes('64 .NET services to Java 7x faster')], ['written', true]);
+  // That is the whole of the rule: which passages Prose is offered. What Prose then writes is not held
+  // to them, so a text that still states the earlier figures is saved as Prose wrote it, like any other.
   const stale = await write(domain, { capabilities: [NEWER] });
-  assert.deepEqual([stale.written, /nothing it rests on: 59\./.test(stale.detail)], [false, true]);
+  assert.deepEqual([stale.written, stale.processing, stale.copy.body], [true, 'written', BODY]);
 });
 
 test('drafting is its own specialist, asked for by name, and no part of research', () => {
   const entries = (...path) => readdirSync(join(agentDir, ...path)).filter((name) => !name.startsWith('.')).sort();
   const text = (...path) => readFileSync(join(agentDir, ...path), 'utf8');
-  // Four tools of its own. No sandbox, no page reads, no search, and nothing that sends. The tools of the
-  // earlier way, where a model wrote a draft and Prose reworded it, are gone: a file left under one of
-  // those names offers nothing.
-  const RETIRED = ['polish_draft.ts', 'review_polish.ts', 'save_draft.ts'];
-  assert.deepEqual(entries('subagents', 'outreach', 'tools').filter((name) => !RETIRED.includes(name)), ['bash.ts', 'edit_file.ts', 'read_brief.ts', 'read_file.ts', 'record_feedback.ts', 'review_draft.ts', 'web_fetch.ts', 'web_search.ts', 'write_draft.ts', 'write_file.ts']);
+  // Three tools of its own: the brief, the write and the rep's feedback. No sandbox, no page reads, no
+  // search, nothing that sends, and nothing that settles a text. The tools of the earlier ways are gone:
+  // those of a model writing a draft for Prose to reword, and the review that checked what Prose wrote
+  // against its sources. A file left under one of those names offers nothing.
+  const RETIRED = ['polish_draft.ts', 'review_draft.ts', 'review_polish.ts', 'save_draft.ts'];
+  assert.deepEqual(entries('subagents', 'outreach', 'tools').filter((name) => !RETIRED.includes(name)), ['bash.ts', 'edit_file.ts', 'read_brief.ts', 'read_file.ts', 'record_feedback.ts', 'web_fetch.ts', 'web_search.ts', 'write_draft.ts', 'write_file.ts']);
+  assert.deepEqual(Object.keys(outreachTools), ['read_brief', 'write_draft', 'record_feedback']);
   for (const off of [...RETIRED.filter((name) => existsSync(join(agentDir, 'subagents', 'outreach', 'tools', name))), 'bash.ts', 'edit_file.ts', 'read_file.ts', 'web_fetch.ts', 'web_search.ts', 'write_file.ts']) assert.match(text('subagents', 'outreach', 'tools', off), /export default disableTool\(\);/, off);
   assert.deepEqual(entries('subagents', 'outreach', 'skills'), ['cognition-messaging.ts', 'cognition-products.ts', 'cognition-proof.ts']);
   assert.equal(existsSync(join(agentDir, 'subagents', 'outreach', 'subagents')), false);
@@ -959,8 +944,10 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.deepEqual(naming(/from '[./]+(lib\/)?prose-brief\.ts'/), ['lib/outreach.ts']);
   assert.deepEqual(naming(/\bproseWrite\(/), ['lib/outreach.ts', 'lib/prose.ts']);
   assert.deepEqual(naming(/\bwriteDraft\(/), ['agent/subagents/outreach/tools/write_draft.ts', 'lib/outreach.ts']);
-  assert.deepEqual(naming(/\breviewDraft\(/), ['agent/subagents/outreach/tools/review_draft.ts', 'lib/outreach.ts']);
   assert.deepEqual(naming(/\b(?:proseRewrite|polishDraft|reviewPolish|keepsFacts)\b/), []);
+  // Nothing is left of checking what Prose wrote against its sources either: no review of a text, and
+  // none of what compared its figures, names and links with the brief.
+  assert.deepEqual(naming(/\b(?:reviewDraft|notACorrection|unknownNames|knownWords|evidenceOf)\b/), []);
   // The order is held in the write itself, whatever a model does: the brief is made, then Prose is asked
   // for both parts, then the one write that keeps the version with the record of its brief. No tool saves
   // a version any other way, and the tool hands the write nothing but its input and the turn's stop signal.
@@ -982,12 +969,26 @@ test('drafting is its own specialist, asked for by name, and no part of research
   for (const file of ['lib/outreach.ts', 'lib/prose-brief.ts', 'lib/prose.ts', 'lib/outreach-tools.ts', 'agent/subagents/outreach/tools/write_draft.ts', 'agent/subagents/outreach/tools/read_brief.ts', 'agent/channels/outreach.ts'])
     assert.doesNotMatch(readFileSync(join(agentDir, '..', file), 'utf8'), /from '[./]+(?:lib\/)?(?:gmail|unipile|outreach-accounts|outreach-delivery|linkedin-mcp|slack-outreach)\.ts'|latestThread|conversation\(/, file);
   // The write tool has no field for copy: what Prose is sent cannot be a model's draft, and what is saved
-  // cannot be a model's text. The review can correct a part, and that correction is held to what Prose wrote.
-  assert.deepEqual(Object.keys(outreachTools.write_draft.inputSchema.shape), ['domain', 'person', 'recommendationVersion', 'finding', 'findingVersion', 'capabilities', 'findings', 'direction', 'correspondence', 'email', 'linkedin', 'revise', 'sourceDates']);
+  // cannot be a model's text. No other tool takes a text either, so no model can put one in place of
+  // what Prose wrote.
+  assert.deepEqual(Object.keys(outreachTools.write_draft.inputSchema.shape), ['domain', 'person', 'recommendationVersion', 'finding', 'findingVersion', 'capabilities', 'findings', 'direction', 'correspondence', 'email', 'linkedin', 'revise']);
   const input = { domain: 'example.com', person: 'ada-lovelace', capabilities: [PROOF] };
   for (const copy of [{ email: { subject: SUBJECT, body: BODY } }, { email: BODY }, { linkedin: NOTE }]) assert.equal(outreachTools.write_draft.inputSchema.safeParse({ ...input, ...copy }).success, false, JSON.stringify(Object.keys(copy)));
-  assert.deepEqual(Object.keys(outreachTools.review_draft.inputSchema.shape), ['domain', 'draftId', 'person', 'findings', 'proof', 'email', 'linkedin']);
-  assert.match(library, /corrected \? notACorrection\(/);
+  // What Prose's text is read for is that it is a message, with nothing in it that is never saved: an
+  // address, a number to call, a key (unsendable in lib/prose.ts). The one check takes the text and no
+  // record to compare it with, so it reads nothing the text claims, and it reads nothing of how the
+  // text is written: no length, no placeholder and no em dash. The write asks through that check alone,
+  // and the lengths it holds are only what it tells Prose.
+  assert.match(library, /function notKept\(text: string, subject\?: string\): string \| null \{/);
+  const formed = library.slice(library.indexOf('function notKept('), library.indexOf('// What a brief says of a source'));
+  assert.ok(formed.length > 0 && formed.length < 400, 'the check is found, and is the one function');
+  assert.match(formed, /const held = unsendable\(subject === undefined \? text : subject \+ '\\n' \+ text\);/);
+  assert.doesNotMatch(formed, /numbersIn|sourceDaysIn|grounds|findings|account|linksIn/);
+  assert.doesNotMatch(formed, /emDashIn|PLACEHOLDER|LIMITS|words\(/);
+  const asking = library.slice(library.indexOf('async function writePart('), library.indexOf('// What a write that saved nothing tells the specialist to do.'));
+  assert.match(asking, /: notKept\(text, subject\);/);
+  assert.match(asking, /lengths: LIMITS, /);
+  assert.doesNotMatch(asking, /emDashIn|PLACEHOLDER|LIMITS\.|words\(|problemsIn|sendHold/);
   // Sending reads a draft through one function, which hands out copy only for a version that has come through.
   // The ranking readback asks the same function, once, whether the recommended person's draft is ready,
   // and takes the answer's id or note. It reads no copy and no recipient, so it is no second way to a draft's text.
@@ -998,13 +999,20 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.equal([...readback.matchAll(/\blatestDraft\(/g)].length, 1);
   assert.doesNotMatch(readback, /\.copy\b|\.to\b|copyOfDraft|outreach-delivery/);
   assert.match(readback, /draft\.ready \? \{ ready: true as const, id: draft\.draft\.id \} : \{ ready: false as const, note: draft\.note \}/);
-  const sendable = library.slice(library.indexOf('export async function latestDraft('), library.indexOf('// ---------------------------------------------------------------- Readback'));
+  const sendable = library.slice(library.indexOf('export async function latestDraft('), library.indexOf('// Why the words a press would send do not go as they are'));
   assert.match(sendable, /const stands = processingOf\(draft\);\n  if \(!stands\.ready\) return \{ ready: false as const, note: /);
-  // The order inside it: the version has come through, then its copy is read, then that copy is read for
-  // an em dash, and only then is it handed out. There is one way out that carries copy, and it is last.
-  const [gate, reads, dash, hands] = ['if (!stands.ready) return', 'const copy = copyOfDraft(draft);', 'if (emDashIn([copy.subject, copy.body, copy.linkedin].join(', 'return { ready: true as const, draft, copy, '].map((step) => sendable.indexOf(step));
-  assert.ok(gate > 0 && gate < reads && reads < dash && dash < hands, `the checks come before any copy is handed out: ${[gate, reads, dash, hands]}`);
+  // The order inside it: the version has come through, and only then is its copy read and handed out, as
+  // it is saved. There is one way out that carries copy, and it is last. The copy is not read there for
+  // how it is written, so a version is not kept from a rep for its length, a placeholder or an em dash.
+  const [gate, hands] = ['if (!stands.ready) return', 'return { ready: true as const, draft, copy: copyOfDraft(draft), '].map((step) => sendable.indexOf(step));
+  assert.ok(gate > 0 && gate < hands, `the check comes before any copy is handed out: ${[gate, hands]}`);
   assert.deepEqual([[...sendable.matchAll(/ready: true as const/g)].length, [...sendable.matchAll(/copyOfDraft\(/g)].length, sendable.slice(hands).includes('ready: false')], [1, 1, false]);
+  assert.doesNotMatch(sendable, /emDashIn|PLACEHOLDER|LIMITS|words\(|unsendable\(/);
+  // The em dash is read where words go out and nowhere before: by the one function a press asks, on the
+  // words that would go, which the save to the rep's own Gmail drafts does not ask.
+  assert.match(library, /export const sendHold = \(\.\.\.going: string\[\]\): string \| null =>\n  emDashIn\(going\.join\('\\n'\)\) \? /);
+  assert.deepEqual(naming(/\bsendHold\(/), ['lib/outreach-delivery.ts']);
+  assert.match(readFileSync(join(libDir, 'outreach-delivery.ts'), 'utf8'), /const hold = act === 'save' \? null : sendHold\(offer\.channel === 'email' && !offer\.thread \? \(offer\.subject \?\? ''\) : '', offer\.text\);\n  if \(hold\) return \{ kind: 'again', offer, why: hold \};/);
   assert.equal([...library.matchAll(/copyOfDraft\(/g)].length, 6, 'the brief, the copy Prose is handed to revise, a rep’s own edit of a version they were shown, a tool’s answer, the send path and the readback, each behind the same check');
   // A rep's own edit is the one text Prose does not write. It is made from a version that has come
   // through, it is the rep's words as given, and nothing on its way asks Prose or a model: the save holds
@@ -1050,36 +1058,43 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.match(guide, /You are not the writer\. Prose writes every draft, from a brief the server makes out of the saved records\. The angle, the ask and the wording are Prose’s/);
   assert.match(guide, /Never write a draft, a sentence of one or a rewording of one yourself, and never ask Prose to reword something you wrote/);
   assert.match(guide, /do not pick the one you would lead with: that choice is Prose’s/);
-  assert.match(guide, /Prose and your review are not the rep’s to ask for or to waive: Prose writes every version, and you check every one/);
+  assert.match(guide, /Prose is not the rep’s to ask for or to waive: Prose writes every version/);
   assert.match(guide, /Never put outreach text in your reply that did not come back as `copy`/);
-  assert.match(guide, /Give none of the draft’s text, and do not say it was checked/);
+  assert.match(guide, /Write no draft text yourself/);
   assert.doesNotMatch(guide, /save_draft|polish_draft|review_polish|as you wrote it/);
   assert.match(outreachTools.write_draft.description, /You pass no copy and there is nowhere to pass any: Prose is the writer, and the angle, the ask and the wording are its own/);
-  assert.match(outreachTools.write_draft.description, /That text is not the copy and is never shown to the rep: check it and settle it with review_draft/);
+  assert.match(outreachTools.write_draft.description, /What Prose writes is saved as it wrote it, and it is what the rep is shown: nothing compares its figures, its names, its links or its dates with the brief or with any source, and you do not check, correct or reject it/);
+  assert.match(outreachTools.write_draft.description, /`copy` is the text to show the rep, exactly as it reads/);
   assert.match(outreachTools.read_brief.description, /`noProse` means Prose is not set up on this server, so there is nobody to write a draft: do not call write_draft, write none yourself/);
   for (const told of [...Object.values(outreachTools).map((tool) => tool.description), text('subagents', 'outreach', 'agent.ts'), root, text('channels', 'slack.ts')]) assert.doesNotMatch(told, /save_draft|polish_draft|review_polish|rewritten by Prose|Prose rewrites/);
   // Every kind of text a rep could send is a version written there, and the account agent writes none,
   // in a Slack thread as anywhere else.
   assert.match(guide, /a first email, a reply, a follow-up, a LinkedIn message, a connection note, and every revision of one, however small the change/);
   assert.match(root, /\*\*You write no outreach text\.\*\* Every text a rep could send comes from `outreach`, whatever the rep calls it: an email, a reply, a follow-up, a LinkedIn message, a connection note, and every revision of one/);
-  assert.match(root, /Prose writes the draft from a brief of the saved record, and `outreach` checks every statement and whose words it is against the sources before it returns anything\. No draft is written first for Prose to reword, by you or by `outreach`/);
+  assert.match(root, /Prose writes the draft from a brief of the saved record, and what Prose wrote is what `outreach` returns, as Prose wrote it\. Nothing checks it against the sources, and nobody corrects or withholds it for what it says: the rep reads it beside its sources\. No draft is written first for Prose to reword, by you or by `outreach`/);
   assert.match(root, /Never write, shorten, translate or reword a draft yourself/);
-  assert.match(root, /A draft that Prose did not write, or that has not come through `outreach`’s check, is not one to hand the rep/);
-  assert.match(text('channels', 'slack.ts'), /Write and reword no outreach text yourself, however small the change: every version comes from outreach, which has Prose write it and checks what Prose wrote against the sources/);
+  assert.match(root, /A draft that Prose did not write is not one to hand the rep\. There is no check of a draft against its sources, so never tell the rep that one passed or failed such a check/);
+  assert.match(text('channels', 'slack.ts'), /Write and reword no outreach text yourself, however small the change: every version comes from outreach, which has Prose write it and returns what Prose wrote, as Prose wrote it\. Nothing checks a draft against its sources, so never say that one passed or failed such a check/);
   assert.match(text('subagents', 'outreach', 'agent.ts'), /It is the only source of outreach text, whatever the rep calls it/);
   // Earlier messages reach Prose only as the rep gave them, on either surface.
   assert.match(root, /pass it to `outreach` whole and unchanged, say who wrote it and that it is their correspondence, and add nothing the rep did not give/);
   assert.match(guide, /`correspondence` is only what the rep pasted or quoted/);
-  // The review is of fact and attribution, on the final copy, and it is the specialist's own reading.
-  assert.match(guide, /That text is not the copy/);
-  assert.match(guide, /a text with the right figures and names can still say what no source says/);
-  assert.match(guide, /\*\*Every qualifier, and what it attaches to\.\*\*/);
-  assert.match(guide, /\*\*Whose words\.\*\* What one person wrote is theirs, and is not their team’s or their company’s/);
-  assert.match(guide, /`reject` when the text says what no source says and no small correction mends it, or when in doubt/);
-  assert.match(guide, /You do not improve the style, shorten it, or swap its angle for one you prefer/);
-  assert.match(outreachTools.review_draft.description, /It is the only way a text becomes the copy, and it is a check of fact and of attribution, not of style/);
-  const settle = (email) => outreachTools.review_draft.inputSchema.safeParse({ domain: 'example.com', person: 'ada-lovelace', findings: [JAVA], email, linkedin: { decision: 'approve', reason: CHECKED } }).success;
-  assert.deepEqual([settle({ decision: 'reject', reason: 'Monday moved onto the migration.' }), settle({ decision: 'approve', reason: 'ok' }), settle({ decision: 'maybe', reason: 'Monday moved onto the migration.' }), settle({ decision: 'approve' }), settle(undefined)], [true, false, false, false, false]);
+  // Nothing checks what Prose wrote against its sources. The specialist is told so in so many words, is
+  // told to add no verdict of its own, and is told of no tool, field or step that such a check had.
+  assert.match(guide, /What Prose then writes is the copy, and the rep is shown it as Prose wrote it\. You do not check it against the sources, approve it, correct it or reject it, and nothing else does: the rep reads it beside its sources/);
+  assert.match(guide, /There is no step in which a draft passes or fails\. A draft is never withheld, corrected or thrown away for what it says, and you never tell the rep that one was checked, passed or did not pass/);
+  assert.match(guide, /You do not check it, correct it, improve its style, shorten it, or swap its angle for one you prefer/);
+  assert.match(guide, /Add no verdict of your own on what the copy says, and no caveat about it/);
+  // Nor is a draft held to how it is written. The one thing that still keeps a text back is said for
+  // what it is, and the specialist is told a text with an em dash is still the copy to show.
+  assert.match(guide, /`refused`: Prose returned a text that could not be kept at all, also after it was told what was wrong\. `detail` says what: it was not an email with a subject and a body, or it held something no message is saved with, such as an email address, a number to call or a key\. It is never what the text claims, its length or its wording/);
+  assert.match(guide, /a draft that runs past a length, leaves something to fill in or uses an em dash is saved and shown as Prose wrote it/);
+  assert.match(guide, /A text of Prose’s that misses one of those is still the copy: show it as it reads\. The rep can edit it in their review, and a press that would send words with an em dash sends nothing and tells them so/);
+  assert.doesNotMatch(guide, /does not keep a text of Prose’s that holds one/);
+  assert.match(outreachTools.write_draft.description, /Nor is it held to how it is written: Prose is told the lengths \(subject 6 words, email body 120 words, LinkedIn text 300 characters\), to leave no placeholder and to use no em dash \(—\), and a text that misses one of those is saved and shown as written all the same/);
+  assert.match(outreachTools.write_draft.description, /It is read only for being a message that can be kept at all: an email with a subject and a body, with no email address, number to call or key in it/);
+  assert.doesNotMatch(guide, /review_draft|awaitingReview|That text is not the copy|sourceDates|`evidence|Your review|approve only|`reject`/);
+  for (const told of [guide, root, text('channels', 'slack.ts'), text('subagents', 'outreach', 'agent.ts'), ...Object.values(outreachTools).map((tool) => tool.description)]) assert.doesNotMatch(told, /review_draft|awaitingReview|source check|checks every statement|settle it with/);
   assert.match(guide, /It never supplies a fact/);
   assert.match(text('subagents', 'outreach', 'agent.ts'), /Never call it as part of ordinary research/);
 
@@ -1217,26 +1232,27 @@ test('a saved draft that cites a withheld finding is read by nobody, is kept as 
   const candidate = { kind: 'profile', provider: 'Crustdata, through Deepline', person: 'grace-hopper', profileUrl: 'https://www.linkedin.com/in/grace-hopper' };
   const ids = async (nowMs) => (await outreach.outreachReadback(domain, nowMs)).drafts.map((entry) => entry.id);
 
-  // While the handle stood, two versions were written for Ada. The brief of each held both findings, the
-  // post among them as Grace's own words. The review of the first cited the company's own page alone. The
-  // review of the second cited the post too, since that copy rests on it.
+  // While the handle stood, two versions were written for Ada. A version cites the findings its brief
+  // held. The rep's words narrowed the first to the company's own page, so it cites that alone. The brief
+  // of the second held both findings, the post among them as Grace's own words, so it cites the post too.
   await held(confirmed);
   const body = ['Ada, your engineering blog says every Java 8 service retires by June 30, and Grace posted that the last 12 are the hard ones.', 'Worth 20 minutes to see how Devin would take those on?'].join('\n\n');
   const note = 'Ada, Grace’s post on the last 12 Java 8 services stood out. Would value connecting.';
   // Neither makes a claim about Cognition beyond what Devin is, so both are written whatever Cognition’s
   // knowledge holds when this runs: an earlier test publishes an update that replaces the Itaú proof.
   const asked = standIn(PLAIN);
-  const keep = (texts = PLAIN, cited = [JAVA], prose = standIn(texts).prose) =>
-    outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [WHAT] }, { knowledge, prose }).then(async (written) => {
+  // `narrowed` is the findings the rep's own words named, when they named some: the brief then holds those.
+  const keep = (narrowed, prose) =>
+    outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [WHAT], ...(narrowed ? { findings: narrowed } : {}) }, { knowledge, prose }).then((written) => {
       assert.equal(written.written, true, written.detail);
-      return { ...written, ...(await approve(domain, 'ada-lovelace', { findings: cited })) };
+      return written;
     });
-  assert.equal((await keep(PLAIN, [JAVA], standIn(PLAIN, KEY).prose)).id, 'ada-lovelace-v1');
+  assert.equal((await keep([JAVA], standIn(PLAIN, KEY).prose)).id, 'ada-lovelace-v1');
   const withPost = standIn({ email: 'Last 12 Java 8 services\n\n' + body, linkedin: note });
-  assert.equal((await keep(undefined, [JAVA, posted.id], withPost.prose)).id, 'ada-lovelace-v2');
+  assert.equal((await keep(undefined, withPost.prose)).id, 'ada-lovelace-v2');
   // The brief says whose words the post is, and that they are hers and not the company's.
   assert.ok(withPost.sent[0].brief.includes('   Source: X, one employee’s own words, which are theirs and not the company’s. Written by Grace Hopper, who is not the person you are writing to. Published 2026-11-20.'));
-  assert.deepEqual([await ids(), (await outreach.outreachBrief(domain)).lastDraft.id, saved(domain).drafts.map((entry) => entry.findings)], [['ada-lovelace-v2', 'ada-lovelace-v1'], 'ada-lovelace-v2', [[JAVA], [JAVA, posted.id]]]);
+  assert.deepEqual([await ids(), (await outreach.outreachBrief(domain)).lastDraft.id, saved(domain).drafts.map((entry) => [...entry.findings].sort())], [['ada-lovelace-v2', 'ada-lovelace-v1'], 'ada-lovelace-v2', [[JAVA], [JAVA, posted.id].sort()]]);
   const before = saved(domain).drafts.find((entry) => entry.id === 'ada-lovelace-v2');
 
   // The handle is held on a provider's word alone, so the finding is withheld, and the version that cites
@@ -1260,13 +1276,12 @@ test('a saved draft that cites a withheld finding is read by nobody, is kept as 
   assert.deepEqual([third.id, third.findings], ['ada-lovelace-v3', [JAVA]]);
   assert.ok(asked.sent[0].brief.includes('THE TEXT THE REP HAS NOW') && asked.sent[0].brief.includes(PLAIN_NOTE));
   for (const withheld of ['hard ones', 'Grace says', 'Grace’s post', 'Last 12']) assert.ok(!JSON.stringify(asked.sent.map((entry) => entry.body)).includes(withheld), withheld);
-  await approve(domain, 'ada-lovelace');
   assert.deepEqual([saved(domain).drafts.map((entry) => entry.id), await ids()], [['ada-lovelace-v1', 'ada-lovelace-v2', 'ada-lovelace-v3'], ['ada-lovelace-v3', 'ada-lovelace-v1']]);
 
-  // The public check confirms the handle. The version is read again as it was saved: reviewed, with its copy.
+  // The public check confirms the handle. The version is read again as it was saved: what Prose wrote, as its copy.
   await held(confirmed);
   const restored = await outreach.outreachReadback(domain);
-  assert.deepEqual(restored.drafts.map((entry) => [entry.id, entry.processing.state]), [['ada-lovelace-v3', 'reviewed'], ['ada-lovelace-v2', 'reviewed'], ['ada-lovelace-v1', 'reviewed']]);
+  assert.deepEqual(restored.drafts.map((entry) => [entry.id, entry.processing.state]), [['ada-lovelace-v3', 'written'], ['ada-lovelace-v2', 'written'], ['ada-lovelace-v1', 'written']]);
   assert.deepEqual(restored.drafts[1].copy, { subject: 'Last 12 Java 8 services', body, linkedin: note });
 });
 
@@ -1320,10 +1335,8 @@ test('a selected practitioner comparison keeps its dated signal, product angle a
   };
   const writeCopy = (over = {}, texts = copy, asked = standIn(texts)) => outreach.writeDraft(domain, { person: who, recommendationVersion: version, capabilities: [WHAT], ...over }, { knowledge, nowMs: today, prose: asked.prose });
   await assert.rejects(writeCopy({ findings: [JAVA] }), /The selected recommendation cites benchmark, and its draft is written from those/);
-  // A comparison the recommendation asks for is kept in both parts, or the text is not kept.
-  const lost = await writeCopy({}, { ...copy, linkedin: 'Grace, would you like to discuss developer productivity?' });
-  assert.deepEqual([lost.written, lost.processing, lost.parts], [false, 'refused', { email: 'written', linkedin: 'refused' }]);
-  assert.match(lost.detail, /^The LinkedIn text could not be kept\. It leaves out Orbit, which the selected recommendation asks to compare with\.$/);
+  // Prose is handed the recommendation and the tool it asks to compare with. What it then writes is not
+  // held to either: the text is saved as written, whatever it leaves out.
   const asked = standIn(copy);
   const written = await writeCopy({}, copy, asked);
   assert.deepEqual([written.written, written.findings], [true, ['benchmark']]);
@@ -1343,25 +1356,24 @@ test('a selected practitioner comparison keeps its dated signal, product angle a
   assert.deepEqual(saved(domain).requests.find((entry) => entry.id === legacy.request.id).drafts, []);
   assert.deepEqual(saved(domain).requests.find((entry) => entry.id === selected.request.id).drafts, [written.id]);
   assert.equal((await outreach.outreachBrief(domain, who, today, version)).lastDraft.id, written.id);
-  // The review cites the finding the recommendation was recorded on, and no other.
-  await assert.rejects(outreach.reviewDraft(domain, who, review(), today, written.id), /Not findings this text was written from: platform-is-retiring/);
-  const settled = await outreach.reviewDraft(domain, who, review({ findings: ['benchmark'] }), today, written.id);
-  assert.deepEqual([settled.processing, typeof settled.timingNote, saved(domain).drafts.at(-1).findings], ['reviewed', 'string', ['benchmark']]);
-  // Read back, the approved version has the copy a rep uses, and nothing says it was replaced.
+  // The version cites the finding the recommendation was recorded on, and no other: that is what ties it
+  // to the recommendation. The finding has aged, and the answer says so for the rep.
+  assert.deepEqual([written.processing, typeof written.timingNote, saved(domain).drafts.at(-1).findings, written.references.map((entry) => entry.finding)], ['written', 'string', ['benchmark'], ['benchmark']]);
+  // Read back, the version has the copy a rep uses, which is what Prose wrote, and nothing says it was replaced.
   const readback = async () => (await outreach.outreachReadback(domain)).drafts.find((entry) => entry.id === written.id);
   const approved = { subject: written.email.subject, body: written.email.body, linkedin: written.linkedin };
+  assert.deepEqual(written.copy, approved);
   const shown = await readback();
-  assert.deepEqual([shown.processing.state, shown.copy, shown.replaced], ['reviewed', approved, undefined]);
+  assert.deepEqual([shown.processing.state, shown.copy, shown.replaced], ['written', approved, undefined]);
 
   await store.updateAccount(domain, (account) => { account.additionalOutreach[0].message = 'Ask about an entirely different workflow.'; });
   assert.equal((await outreach.outreachBrief(domain, who, today, version)).ready, false);
   await assert.rejects(writeCopy(), /changed or was withdrawn/);
-  await assert.rejects(outreach.reviewDraft(domain, who, review({ findings: ['benchmark'] }), today, written.id), /The recommendation changed/);
-  // The recommendation it was written for is no longer the account's. The version stays on record with
-  // how its review stood, and is read back with no copy: a caller that shows `copy` shows nothing of it,
-  // and is told why. Its approval does not make it something a rep uses for another recommendation.
+  // The recommendation it was written for is no longer the account's. The version stays on record, and is
+  // read back with no copy: a caller that shows `copy` shows nothing of it, and is told why. That Prose
+  // wrote it does not make it something a rep uses for another recommendation.
   const stale = await readback();
-  assert.deepEqual(['copy' in stale, stale.replaced, stale.processing.state, stale.findings], [false, 'It was written for a recommendation that has since changed or been withdrawn.', 'reviewed', ['benchmark']]);
+  assert.deepEqual(['copy' in stale, stale.replaced, stale.processing.state, stale.findings], [false, 'It was written for a recommendation that has since changed or been withdrawn.', 'written', ['benchmark']]);
   const unsent = await outreach.latestDraft(domain, who);
   assert.deepEqual([unsent.ready, /^The latest draft to Grace Hopper is not sent\. It was written for a recommendation that has since changed or been withdrawn\./.test(unsent.note)], [false, true]);
   // Nothing was deleted or rewritten for that. Where the account holds that very recommendation again,
@@ -1381,7 +1393,7 @@ test('a selected practitioner comparison keeps its dated signal, product angle a
   assert.deepEqual(saved(domain).requests.filter((entry) => entry.recommendationKey === nextKey).map((entry) => entry.status), ['failed']);
 });
 
-test('copy refers to what a person said and not to the day they said it: a source’s day is not kept, a deadline stays, and a date the rep asked for is kept with its reason', async () => {
+test('copy refers to what a person said and not to the day they said it: Prose is told so, what it writes is saved as written all the same, and a rep’s own edit is read only for a day the rep added', async () => {
   // Seen live: “on November 2 you posted … and in a separate post on November 2 …”. Two posts from one
   // day, each read back to its author with its date.
   const post = (id, date, passage) => ({ url: `https://x.com/gracehopper/status/${id}`, canonical: `x.com/gracehopper/status/${id}`, publisher: 'X', date, passage, author: { name: 'Grace Hopper', key: 'grace-hopper' }, relation: 'employee_statement', supports: 'Grace Hopper says so in her own words.', readAt: at, checked: 'page' });
@@ -1419,7 +1431,8 @@ test('copy refers to what a person said and not to the day they said it: a sourc
   const ahead = one('2026-12-20', 'The harness goes to every team.');
   assert.deepEqual([days('The harness goes to every team on December 20.', ahead), days('The harness went to every team on December 20.', ahead, Date.UTC(2027, 0, 5))], [[], ['December 20']]);
 
-  // What Prose writes is held to it where every version is written, for the account page and for Slack alike.
+  // Prose is told to leave the day out, where every version is written, for the account page and for
+  // Slack alike. What it then writes is not read for one.
   const domain = 'dated.example';
   await researched(domain, { findings: [harness], name: 'Dated Example' });
   const ask = 'Would it help to compare notes on how other platform teams hand that review to an agent?';
@@ -1435,52 +1448,49 @@ test('copy refers to what a person said and not to the day they said it: a sourc
     const asked = standIn(texts);
     return { answer: await outreach.writeDraft(domain, { person: 'grace-hopper', capabilities: [WHAT], ...over }, { knowledge, nowMs: DEC, prose: asked.prose }), sent: asked.sent };
   };
-  const settle = (over = {}) => outreach.reviewDraft(domain, 'grace-hopper', review({ findings: [harness.id], ...over }), DEC);
   // Prose is told to leave the day out, in its instruction and in the brief, where a source's date is named for what it is.
-  const refused = await writeDated(dated);
-  assert.match(refused.sent[0].told, /Refer to what someone wrote by what it says, never by the day it was published\. Give a date only when the reader acts on it: a deadline, or a day still ahead\./);
-  assert.ok(refused.sent[0].brief.includes('The day a source was published is for judging how fresh it is, and is never given in the message.'));
-  // A text that gives it all the same goes back to Prose with why, and is not kept when it comes back the same.
-  assert.deepEqual([refused.answer.written, refused.answer.processing, refused.sent.length], [false, 'refused', 4]);
-  assert.match(refused.answer.detail, /^The email could not be kept\. It gives the day a source was published: “November 2”\. .* The LinkedIn text could not be kept\. It gives the day a source was published: “November 2”\./);
-  assert.match(refused.sent[2].brief, /\n\nWhy: It gives the day a source was published: “November 2”\. A person does not date someone’s own post or page back to them\./);
-  assert.match(refused.answer.note, /call write_draft again with `sourceDates` and say which\./);
-  // One part is enough, and nothing was saved.
-  assert.match((await writeDated({ ...natural, linkedin: dated.linkedin })).answer.detail, /^The LinkedIn text could not be kept\. It gives the day a source was published: “November 2”/);
-  assert.equal(existsSync(join(storeDir, 'outreach', domain + '.json')), false);
-
-  // Written as a person would, it is saved. The dates are still where a rep checks them: on the references
-  // the review answers with, and on every source in the brief.
-  const plain = (await writeDated(natural)).answer;
-  assert.deepEqual([plain.written, plain.id, plain.sourceDates], [true, 'grace-hopper-v1', undefined]);
-  // The review can put no date in either: a correction is held to the same rule.
-  await assert.rejects(settle({ linkedin: { decision: 'correct', text: dated.linkedin, reason: 'Name the post by its day so she knows which one.' } }), /The corrected LinkedIn text is not kept\. It gives the day a source was published: “November 2”\./);
-  assert.deepEqual((await settle()).references, [{ finding: harness.id, title: harness.title, url: harness.sources[0].url, date: '2026-11-02' }]);
+  const kept = await writeDated(dated);
+  assert.match(kept.sent[0].told, /Refer to what someone wrote by what it says, never by the day it was published\. Give a date only when the reader acts on it: a deadline, or a day still ahead\./);
+  assert.ok(kept.sent[0].brief.includes('The day a source was published is for judging how fresh it is, and is never given in the message.'));
+  // A text that gives the day all the same is saved as Prose wrote it, on one ask of each part. It is not
+  // handed back, nothing is refused, and the version needs no reason on record for the day it gives.
+  assert.deepEqual([kept.answer.written, kept.answer.id, kept.answer.processing, kept.answer.copy.linkedin, kept.sent.length], [true, 'grace-hopper-v1', 'written', dated.linkedin, 2]);
+  assert.ok(kept.answer.copy.body.includes('on November 2 you posted') && !kept.sent.some((entry) => entry.brief.includes('YOUR LAST TEXT COULD NOT BE USED')));
+  assert.deepEqual([kept.answer.sourceDates, saved(domain).drafts.at(-1).sourceDates], [undefined, undefined]);
+  // The dates are still where a rep checks them: on the references the write answers with, and on every
+  // source in the brief.
+  assert.deepEqual(kept.answer.references, [{ finding: harness.id, title: harness.title, url: harness.sources[0].url, date: '2026-11-02' }]);
   const brief = await outreach.outreachBrief(domain, 'grace-hopper', DEC);
   assert.deepEqual([brief.findings[0].date, brief.findings[0].sources.map((source) => source.date)], ['2026-11-02', ['2026-11-02', '2026-11-02']]);
   assert.match(brief.dateGuide, /That date is a receipt, not copy/);
+  assert.doesNotMatch(brief.dateGuide, /is not kept|sourceDates/);
 
-  // The rep asked for the date: the specialist says so, the day stays, and the version keeps the reason,
-  // through the review as well. A word is not a reason, and a reason given for copy with no such day is not kept.
-  const why = 'The rep asked for the day of the post in so many words.';
-  await assert.rejects(writeDated(dated, { sourceDates: 'asked' }), /Say in one plain sentence why the copy has to give the day a source was published/);
-  const asked = (await writeDated(dated, { sourceDates: why })).answer;
-  assert.deepEqual([asked.id, asked.sourceDates, asked.linkedin, saved(domain).drafts.at(-1).sourceDates], ['grace-hopper-v2', why, dated.linkedin, why]);
-  assert.deepEqual([(await settle()).processing, saved(domain).drafts.at(-1).sourceDates], ['reviewed', why]);
-  assert.equal((await writeDated(natural, { sourceDates: why })).answer.sourceDates, undefined);
-  const input = { domain, person: 'grace-hopper', capabilities: [WHAT] };
-  assert.deepEqual([outreachTools.write_draft.inputSchema.safeParse({ ...input, sourceDates: 'asked' }).success, outreachTools.write_draft.inputSchema.safeParse({ ...input, sourceDates: why }).success, outreachTools.write_draft.inputSchema.safeParse(input).success], [false, true, true]);
+  // A rep's own edit is still read for the day a cited source was published, and only for one the rep
+  // added. A day in another wording than the copy they were shown gave is theirs, and is refused with
+  // nothing saved. Changing another word of an email that already gave the day is not.
+  const shownBody = dated.email.split('\n\n').slice(1).join('\n\n');
+  const added = await outreach.saveRevision(domain, { draft: 'grace-hopper-v1' }, { subject: 'Your pilot harness', body: shownBody.replace('in a separate post on November 2', 'in a separate post from 2026-11-02') }, { nowMs: DEC });
+  assert.deepEqual([added.ok, added.reason], [false, 'refused']);
+  assert.match(added.why, /^The email gives the day a source was published \(“2026-11-02”\)\./);
+  const reworded = await outreach.saveRevision(domain, { draft: 'grace-hopper-v1' }, { subject: 'Your pilot harness', body: shownBody.replace('compare notes', 'trade notes') }, { nowMs: DEC });
+  assert.deepEqual([reworded.ok, reworded.draft], [true, 'grace-hopper-v2']);
+  assert.ok(saved(domain).drafts.at(-1).email.body.includes('on November 2 you posted') && saved(domain).drafts.at(-1).email.body.includes('trade notes'));
+
+  // Written as a person would, it is saved the same way.
+  const plain = (await writeDated(natural)).answer;
+  assert.deepEqual([plain.written, plain.id, plain.processing], [true, 'grace-hopper-v3', 'written']);
+  // The write takes no reason for a date: there is nothing a reason would let through.
+  assert.equal('sourceDates' in outreachTools.write_draft.inputSchema.shape, false);
 
   // The specialist, its guide and its tools are told the same, and the rep is still given the sources’ dates.
   const guide = readFileSync(join(agentDir, 'subagents', 'outreach', 'instructions.md'), 'utf8');
   assert.match(guide, /They are receipts, not copy/);
-  assert.match(guide, /When the rep asks for a date, in a direction or in feedback, pass `sourceDates` to `write_draft` with the reason in one sentence/);
-  assert.match(guide, /Sources: one line per finding with its address and date, and the proof’s source and date/);
-  assert.match(guide, /\*\*When\.\*\* No day a source was published, and no “recently” or “last week” the sources do not support/);
-  assert.doesNotMatch(guide, /with its date when it has one/);
+  assert.match(guide, /When the rep asks for a date, that is part of their `direction`, and it goes to Prose in their words/);
+  assert.match(guide, /Sources: one line per finding with its address and date, as `references` gives them/);
+  assert.doesNotMatch(guide, /with its date when it has one|sourceDates/);
   const messaging = skill('cognition-messaging');
   assert.match(messaging, /A date goes in the message itself only when the recipient acts on it/);
   assert.doesNotMatch(messaging, /with a source and date|evidence \+ date|on X, date\}/);
-  assert.match(outreachTools.write_draft.description, /no day a source was published unless you gave `sourceDates`/);
+  assert.doesNotMatch(outreachTools.write_draft.description, /sourceDates|day a source was published/);
   assert.match(outreachTools.read_brief.description, /`dateGuide` says what the dates in it are for/);
 });

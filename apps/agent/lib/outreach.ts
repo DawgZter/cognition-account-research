@@ -877,7 +877,7 @@ const UNWRITTEN = {
   failed: 'Prose did not answer. Call write_draft once more. If it still does not answer, tell the rep that no draft could be written, and why.',
   skipped: 'Prose was not asked, and `detail` says why. Tell the rep that no draft could be written, and why.',
   refused:
-    'Prose returned a text that could not be kept, also after it was told what was wrong. `detail` says what was wrong, which is never its wording, its length or what it claims: it was not an email with a subject and a body, or it held something no message is saved with, such as an email address, a number to call or a key. Call write_draft once more. If that one cannot be kept either, tell the rep that no draft could be written, and why.',
+    'Prose wrote a text that could not be kept, also after it was told what was wrong. `detail` says what was wrong, which is its form and never what it claims, its length or its wording: it was not an email with a subject and a body, or it held something no message is saved with, such as an email address, a number to call or a key. Call write_draft once more. If that one cannot be kept either, tell the rep that no draft could be written, and why.',
 } as const;
 // What a write that saved a version tells the specialist to do with it.
 const SHOW = '`copy` is what Prose wrote, and it is what to show the rep, exactly as it reads. Nothing checked it against the sources: give the rep the sources in `references` to read it beside.';
@@ -1540,11 +1540,11 @@ export async function latestDraft(domain: string, personKey?: string) {
 // Why the words a press would send do not go as they are, in a sentence for the rep, or null when they
 // may. It is the one thing read of saved copy for how it is written, and it is read only here, at the
 // send: no message goes out with an em dash. It keeps nothing from being saved, shown or edited, and
-// nothing is replaced in the text. `words` are exactly what would go: the subject of a new email and
+// nothing is replaced in the text. `going` is exactly what would go: the subject of a new email and
 // its body, the body alone of a reply, or the LinkedIn text. A link and an email address in them are
 // not read (emDashIn in lib/prose.ts).
-export const sendHold = (...words: string[]): string | null =>
-  emDashIn(words.join('\n')) ? 'This text uses an em dash (—), and no message goes out with one, so nothing was sent. Edit it to write a comma, a full stop or the words the sentence needs in its place, or ask for a new draft.' : null;
+export const sendHold = (...going: string[]): string | null =>
+  emDashIn(going.join('\n')) ? 'This text uses an em dash (—), and no message goes out with one, so nothing was sent. Edit it to write a comma, a full stop or the words the sentence needs in its place, or ask for a new draft.' : null;
 
 // ---------------------------------------------------------------- Readback
 // The drafts saved for an account, the latest first, and the notes that apply to it with the drafts each

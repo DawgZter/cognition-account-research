@@ -17,7 +17,7 @@ const knowledge = knowledgeFrom({ 'cognition-messaging': messaging, 'cognition-p
 // Who is writing is read here and not from the model: the name on the identity of the turn that asked,
 // which a delegated task runs with, and only where a signed Slack message gave it (repName). A draft
 // asked for from the account page has no rep to name, and its brief names none.
-const WROTE = { written: 'Draft written', failed: 'Prose did not answer', skipped: 'Prose was not asked', refused: 'Draft could not be saved' } as const;
+const WROTE = { written: 'Draft written', failed: 'Prose did not answer', skipped: 'Prose was not asked', refused: 'Draft could not be kept' } as const;
 export default defineTool({
   description: outreachTools.write_draft.description,
   inputSchema: outreachTools.write_draft.inputSchema,
