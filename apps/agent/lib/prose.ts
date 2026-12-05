@@ -90,8 +90,8 @@ export function unsendableBrief(brief: string): string | null {
 //   a question is held to the sources like a statement
 //   who wrote a passage is not who did the work it describes
 //   no passage says Devin fits this person's work
-// The channel named below is the only place this text may name one: a test's stand-in tells an email
-// from the other part by it.
+// This text names no channel. Only the format lines below do, and the tests' stand-in for Prose tells
+// the two parts of a version apart by that.
 const AUTHOR = [
   'You are the writer. A sales rep at Cognition, the company that makes Devin, sends what you write under their own name, to one person. The brief that follows is everything that is known: who is writing and who it is to, their team, their company and the people around them, what public sources say and who said it, what Devin does in Cognition’s own words, what the rep asked for, and what the two have written to each other where the rep gave it.',
   'The angle, the ask and the wording are yours. Choose the one thing in the brief that gives this person a reason to answer, and write to that, within what the brief says of which finding a message may open on. Where the brief gives what the rep asked for, follow it. Where it says the rep chose a recommendation, write to the person, the work and the question it sets, and leave out what it says that no passage does. Where it says the rep asked for a message from one finding, write from that finding.',

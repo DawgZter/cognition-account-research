@@ -115,9 +115,12 @@ export type PartWritten = { result: 'written' | 'refused' | 'failed' | 'skipped'
 export type Decision = 'approve' | 'correct' | 'reject';
 // The record of a version Prose wrote. `given` is the receipt of what was in its brief: which findings,
 // which passages of Cognition's knowledge, which feedback notes, and whether a recommendation, the posts
-// of the person's own that it links, the rep's words, earlier messages, the copy the rep had or the
-// review's reasons for rejecting an earlier version were in it. `unused` is that earlier version: the
-// latest one rejected, whose reasons the brief held and none of whose text it did. None of those
+// of the person's own that it links, the rep's words, earlier messages or the copy the rep had were in
+// it. `unused` is the latest version the review rejected just before this one. Where it is set the brief
+// was the evidence alone: the passages of those findings and posts, with the recommendation's note and
+// every other reading of the research left out, and with none of that version's text and none of the
+// review's reasons for rejecting it (`recommended` then says which recommendation's findings and posts
+// they were, and not that its note was shown). None of those
 // texts is kept here but the passages, which are Cognition's own words. `grounds` holds the figures the
 // earlier messages stated, so the review can hold a correction to them without keeping the messages.
 // `review` is the agent's decision on each part. `subject`, `email` and `linkedin` are set only by a
@@ -1117,11 +1120,16 @@ export async function writeDraft(domain: string, input: WriteInput, deps: { know
   // wording of this one. The copy the rep has may be their own edit of the email or the LinkedIn text
   // (saveRevision): Prose is handed it as it reads, like any other.
   //
-  // Of a rejected version Prose is handed why, and none of the text. A text that failed its check is no
-  // evidence and no draft to mend: handed back, what was wrong with it is written again, and so is how
-  // it was laid out. So the brief after a rejection is the same brief the records make, with the
-  // review's reasons added under their own name, as what the check found and as no source. The reasons
-  // are those of every version rejected in a row, so the third does not go back to what the first got wrong.
+  // Of a rejected version Prose is handed nothing: not the text, and not the review's reasons. A text
+  // that failed its check is no evidence and no draft to mend, and a reason names the claim it found no
+  // source for, so either one handed on is written again. Seen live on six accounts: every rejected claim
+  // came from the recommendation's note, a finding's title or its summary, and the version that followed
+  // was shown the same readings with the claim named beside them, and stated it again. So the brief after
+  // a rejection is the evidence alone (`afterRejection` in lib/prose-brief.ts): the passages of the same
+  // findings, whose words each is, Cognition's passages and what the rep gave, with none of the
+  // research's readings. What the rep asked for, their feedback, the earlier messages and the copy a
+  // revision starts from are in it as before. The reasons stay on the rejected version's own record,
+  // where the specialist and the rep read them.
   const drafts = await draftsOf(domain, account);
   const mine = (key ? drafts.filter((draft) => draft.recommendationKey === key) : drafts).filter((draft) => draft.person === person.key).sort((a, b) => b.version - a.version);
   let unshown = 0;
@@ -1136,7 +1144,6 @@ export async function writeDraft(domain: string, input: WriteInput, deps: { know
     if (!draft.written || processingOf(draft).state !== 'rejected' || rejected.length >= ATTEMPTS) break;
     rejected.push(draft);
   }
-  const reasons = rejected.map((draft) => line(rejectionOf(draft))).filter((why, index, all) => why && all.indexOf(why) === index);
   const textOf = (draft: Draft): BriefText => copyOfDraft(draft);
 
   // The tools this person's brief holds: every team's record, and their own use of a tool, never a colleague's.
@@ -1148,6 +1155,16 @@ export async function writeDraft(domain: string, input: WriteInput, deps: { know
   // one signal is handed neither. Both are the recommendation's, about another angle.
   const advice = fromSignal ? undefined : recommended?.message ? recommended : undefined;
   const posts = advice?.posts ?? [];
+  // A comparison the selected recommendation asks for is kept in each part where a passage in the brief
+  // names the tool: one of the findings it was written from, a post the note links, or the tool's own
+  // record. Then the tool is something a source says, and a text that drops it has left the
+  // recommendation. A tool that only the note names is the research's reading and nothing Prose can
+  // state, so nothing holds it to that one: the brief tells it to leave out what no passage states.
+  const comparedIn = (cited: Finding[]) => {
+    if (!selected?.message || !/\bcompar(?:e|ing|ison)\b/i.test(selected.message)) return [];
+    const passages = [...cited.flatMap((finding) => finding.sources.map((source) => source.passage)), ...posts.map((post) => post.passage)];
+    return tools.filter((tool) => mentions(message, tool.name) && [...passages, ...tool.sources.map((source) => source.passage)].some((passage) => mentions(passage ?? '', tool.name))).map((tool) => tool.name);
+  };
   const briefed: BriefInput = {
     today: new Date(nowMs).toISOString().slice(0, 10),
     ...(sender ? { sender: { name: sender } } : {}),
@@ -1177,26 +1194,19 @@ export async function writeDraft(domain: string, input: WriteInput, deps: { know
     preferences: notes.filter((note) => !asked.some((words) => sameWords(words, note.text))).map((note) => note.text),
     ...(correspondence ? { correspondence } : {}),
     ...(had ? { previous: textOf(had) } : {}),
-    ...(reasons.length ? { rejected: reasons } : {}),
+    // After a rejection the brief is the evidence alone. It still holds a tool the rep's choice asks to
+    // compare with where a passage names it, since each part is held to that comparison below.
+    ...(rejected.length ? { afterRejection: true, compare: comparedIn(offered) } : {}),
   };
   const brief = proseBrief(briefed, MAX_BRIEF);
   // Only what the brief held is evidence for what was written from it.
   const evidence = offered.slice(0, Math.max(1, brief.placed));
   const figures = numbers(correspondence);
-  // A comparison the selected recommendation asks for is kept in each part where a passage in the brief
-  // names the tool: one of the findings it was written from, a post the note links, or the tool's own
-  // record. Then the tool is something a source says, and a text that drops it has left the
-  // recommendation. A tool that only the note names is the research's reading and nothing Prose can
-  // state, so nothing holds it to that one: the brief tells it to leave out what no passage states.
-  const passages = [...evidence.flatMap((finding) => finding.sources.map((source) => source.passage)), ...posts.map((post) => post.passage)];
-  const compared =
-    selected?.message && /\bcompar(?:e|ing|ison)\b/i.test(selected.message)
-      ? tools.filter((tool) => mentions(message, tool.name) && [...passages, ...tool.sources.map((source) => source.passage)].some((passage) => mentions(passage ?? '', tool.name))).map((tool) => tool.name)
-      : [];
+  const compared = comparedIn(evidence);
   const gate: Gate = {
     grounds: numbers([companyText(account), person.title, ...evidence.map(findingText), ...posts.map(postText), ...tools.map(toolText), ...capabilities.map((entry) => entry.quote), correspondence].join(' ')),
-    // A name is one the records or the rep gave: the brief without the review's words on a rejected
-    // version, which are a model's and name nothing the account holds.
+    // A name is one the brief gave. After a rejection that is the evidence alone, so a name that only
+    // the recommendation's note, a finding's title or its summary holds is no longer one a text may use.
     known: knownWords(brief.basis),
     findings: [...evidence, ...postsDated(posts)],
     datedWhy,
@@ -1530,9 +1540,9 @@ export async function recordFeedback(domain: string, input: FeedbackInput, nowMs
 // A version that has not come through is kept, and is named for where it stopped: `waiting` has not been
 // reviewed, and `rejected` was reviewed and found to say what the sources do not. Neither has copy, so
 // none of its text is shown to a rep. A waiting version is settled by the review. A rejected one is
-// followed by a new version, which Prose writes from the sources, told what the review found wrong and
-// handed none of the rejected text. No path makes a text the copy without the review, and none waits
-// on a person.
+// followed by a new version, which Prose writes from the passages alone: its brief holds none of the
+// rejected text, none of the review's reasons and none of the research's readings. No path makes a text
+// the copy without the review, and none waits on a person.
 type Texts = Partial<Record<CopyKind, string>>;
 // A part of an earlier version whose rewrite was never reviewed. A record with no `parts` is from when polishing was optional.
 const pending = (polish: Polish | undefined, kind: CopyKind) => Boolean(polish) && !polish!.review?.[kind] && (polish!.parts ? polish!.parts[kind]?.result === 'candidate' : polish!.status === 'candidate' && Boolean(polish!.candidate?.[kind]));
@@ -1649,6 +1659,12 @@ async function draftForReview(domain: string, account: Account | null, person: s
 const SIGNAL_REVIEW = 'The rep asked for this draft from this one finding. The text opens on it, on what its own sources say. One that opens on anything else, or that reads as a general pitch, is one to reject.';
 const CHOSEN_REVIEW =
   'The record does not name this person in the finding, and none of its sources is theirs: the rep chose them for it. A text that says they said it, own it, lead it or work on it, or that asks a question which assumes they do, is one to correct or reject.';
+// Who is writing is given by the server, and is the one thing about a text that no source can state. A
+// review that looked for it in the sources rejected a text for saying its sender works at Cognition. So
+// the evidence says it, as what is given and as nothing to check. The rep's name is not part of it: that
+// is the name the surface verified, or one the rep's own words gave, as before.
+const WRITER_GIVEN =
+  'A sales rep at Cognition, the company that makes Devin. The server gives Prose this in every brief, and no source states it or needs to: a text that says the rep is at Cognition, or that Cognition makes Devin, is not corrected or rejected for that. It says nothing more about Cognition or Devin, which is held to `capabilities`, and it gives no name for the rep.';
 // What a version Prose wrote was written from, for the review to check each statement against: the
 // findings its brief held that may still be read, each source with whose words it is, the tools, and the
 // passages of Cognition's knowledge it was offered. After the review, the findings are the ones it cited.
@@ -1673,6 +1689,8 @@ function evidenceOf(draft: Draft, account: Account | null, nowMs: number, corres
     // Who it is written to, as the record names them today, so the review can tell their words from
     // anyone else's. The version's own address stands in when the record no longer holds them.
     to: { name: to?.name ?? draft.to.name, title: to?.title ?? draft.to.title, ...(to?.team ? { team: to.team } : {}) },
+    // Who is writing, which every brief gives Prose and no source states.
+    from: WRITER_GIVEN,
     findings: findings.map((finding) => ({
       id: finding.id,
       title: finding.title,
@@ -1708,7 +1726,7 @@ const NEXT = {
     'Prose wrote it. It is not the copy yet, and nothing of it is shown to the rep. Check `email` and `linkedin` against `evidence`, one statement at a time, then settle it with review_draft: a text with the right names and figures can still say what no source says.',
   reviewed: 'Settled. `copy` is what to show the rep, exactly as it reads.',
   rejected:
-    'Settled as rejected, so this version has no copy and none of its text is shown. Call write_draft once more: Prose is handed your reasons and none of this text, and writes a new message from the sources. If that one cannot be approved either, tell the rep that no draft came through, and why.',
+    'Settled as rejected, so this version has no copy and none of its text is shown. Call write_draft once more: Prose is handed neither this text nor your reasons, and writes a new message from the passages alone, with the recommendation’s note and each finding’s title and summary left out of its brief. If that one cannot be approved either, tell the rep that no draft came through, and why.',
 } as const;
 function standingOf(draft: Draft) {
   const processing = processingOf(draft);
@@ -1738,8 +1756,9 @@ export type DraftReview = { findings?: string[]; proof?: { quote: string }; emai
 // reject it. Both parts are decided in the one call, so nothing becomes the copy by default and a version
 // is shown whole or not at all.
 //
-//   A rejection of either part settles the version as rejected. It has no copy, and the reasons are kept:
-//     the next write for the person hands Prose the reasons, and none of that text.
+//   A rejection of either part settles the version as rejected. It has no copy, and the reasons are kept
+//     on its record for the specialist and the rep. The next write for the person hands Prose neither
+//     the reasons nor that text: its brief is the evidence alone.
 //
 //   Otherwise the review names the findings the copy rests on, the one it opens with first. They are
 //     findings the brief held and that may still be read, and for a selected recommendation the first is
