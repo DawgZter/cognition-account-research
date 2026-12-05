@@ -62,6 +62,9 @@ const publish = call('publish_finding', (site, input) => signals.publishFinding(
 const retire = call('retire_findings', (site, input) => signals.retireFindings(site, input.findings));
 const finish = call('finish_signals', (site, input) => signals.finishSignals(site, input));
 const recommend = call('recommend_outreach', (site, input) => signals.recommendOutreach(site, input));
+// The same call as a turn of an account's session makes it: the tool file hands the save the id that turn
+// was started for, a run's or a re-evaluation's, which it reads from the session and never from the model.
+const recommendAs = (turnFor) => call('recommend_outreach', (site, input) => signals.recommendOutreach(site, input, undefined, { turnFor }));
 
 // The buying group is seeded as saved records. Who is found and published is another specialist's work.
 const AT = new Date(Date.now() - 2 * 864e5).toISOString();
@@ -312,10 +315,11 @@ test('a saved account is decided again with no research run: nothing can be look
   const review = await research.reviewAccount(L);
   assert.deepEqual([review.run.open, review.outstanding, review.ranking.reevaluation.open, review.ranking.candidates.map((entry) => entry.ownWords)], [false, [], true, [[], [DARA], []]]);
   assert.match(review.note, /a re-evaluation of the saved record is\. Nothing can be looked up\. recommend_outreach records the recommendation again/);
-  // Held in code: the one thing it records is held to the same comparison as in a research run.
-  await assert.rejects(recommend(L, { person: LEE, message: leeNote, findings: [held.move] }), /in the words of Dara Quill/);
+  // Held in code: the one thing it records is held to the same comparison as in a research run. Its own
+  // turn records it, under the id the request was delivered with (the next test holds who cannot).
+  await assert.rejects(recommendAs(asked.id)(L, { person: LEE, message: leeNote, findings: [held.move] }), /in the words of Dara Quill/);
   assert.deepEqual((await readAccount(L)).outreach, before.outreach);
-  const saved = await recommend(L, daraLead(held));
+  const saved = await recommendAs(asked.id)(L, daraLead(held));
   assert.deepEqual([saved.person, saved.leads], [DARA, held.threads]);
   account = await readAccount(L);
   assert.deepEqual([account.outreach.person, account.outreach.ranking.lead, account.outreach.ranking.basis, account.outreach.runId, typeof account.reevaluation.recordedAt], [DARA, held.threads, 'reevaluation', asked.id, 'string']);
@@ -364,6 +368,96 @@ test('a saved account is decided again with no research run: nothing can be look
   const started = Date.parse(left.reevaluation.startedAt);
   assert.deepEqual([signals.REEVALUATION_OPEN_MS, signals.reevaluating(left, started + 60_000), signals.reevaluating(left, started + signals.REEVALUATION_OPEN_MS), signals.reevaluating({})], [15 * 60_000, true, false, false]);
   delete process.env.RESEARCH_MODEL;
+});
+
+// ---------------------------------------------------------------- A re-evaluation's turn that outlives it
+const M = 'late.example.com';
+
+test('each turn records only as what it was started for: a re-evaluation’s turn that outlives it records nothing in the research run that follows', async () => {
+  const held = await researched(M, 'Lately Queues');
+  await close(M);
+  const first = (await readAccount(M)).run.id;
+  process.env.RESEARCH_MODEL = 'openai/gpt-6.2-sol';
+  try {
+    const asked = await startReevaluation(M, async () => ({ sessionId: 'session-late' }));
+    assert.deepEqual([asked.ok, asked.started], [true, true]);
+    // Its turn, as the tool calls for it: every call carries the re-evaluation's id.
+    const late = recommendAs(asked.id);
+
+    // ---- While it is open, only its own turn records in it
+    // Held in code: a call that carries no id, as from a session on another channel, and one that carries
+    // another, as from a research turn that ended late, record nothing.
+    const NOT_ITS_TURN = /^No research run is open for late\.example\.com\. A re-evaluation of the saved record is open, and only its own turn records in it\.$/;
+    await assert.rejects(recommend(M, daraLead(held)), NOT_ITS_TURN);
+    await assert.rejects(recommendAs(first)(M, daraLead(held)), NOT_ITS_TURN);
+    await assert.rejects(recommendAs('never-asked-for')(M, daraLead(held)), NOT_ITS_TURN);
+    assert.deepEqual([(await readAccount(M)).outreach, (await readAccount(M)).reevaluation.recordedAt], [undefined, undefined]);
+
+    // ---- Its turn never reports an end, and its fifteen minutes run out
+    // The note is still open on the record, as nothing closed it. It is read as ended.
+    await updateAccount(M, (account) => void (account.reevaluation = { ...account.reevaluation, startedAt: new Date(Date.now() - signals.REEVALUATION_OPEN_MS).toISOString() }));
+    let account = await readAccount(M);
+    assert.deepEqual([account.reevaluation.id, account.reevaluation.closedAt, signals.reevaluating(account)], [asked.id, undefined, false]);
+    const OVER = /^This turn was asked to re-evaluate late\.example\.com, and that re-evaluation is over: its turn was closed, or its time ran out\. Nothing was recorded, and what the account holds now stands\. Ask for the re-evaluation again\.$/;
+    await assert.rejects(late(M, daraLead(held)), OVER);
+
+    // ---- Research is admitted, and the old turn is still running
+    // A refresh may start once the re-evaluation has run out of time, and one does.
+    const admitted = await research.admitRun(M, (kind) => newRun(kind, 'agent', 'test model'), 900_000);
+    assert.deepEqual([admitted.admitted, admitted.held, admitted.run.kind], [true, undefined, 'refresh']);
+    // Held in code: the old turn records now, with a run open that it did not do. Without its id this was
+    // saved as research, in that run. It is refused, and neither the run nor the re-evaluation shows it.
+    await assert.rejects(late(M, daraLead(held)), OVER);
+    await assert.rejects(late(M, { person: LEE, message: leeNote, findings: [held.move] }), OVER);
+    account = await readAccount(M);
+    assert.deepEqual([account.outreach, account.reevaluation.recordedAt, account.run.id, account.run.status], [undefined, undefined, admitted.run.id, 'running']);
+    // A turn started for the run before this one is refused as well, and so is an id nothing was started for.
+    const OTHER_RUN = /^This turn was started for another run of late\.example\.com than the one open now, and records nothing in it\.$/;
+    await assert.rejects(recommendAs(first)(M, daraLead(held)), OTHER_RUN);
+    await assert.rejects(recommendAs('never-asked-for')(M, daraLead(held)), OTHER_RUN);
+    assert.equal((await readAccount(M)).outreach, undefined);
+
+    // ---- The run's own turn records, as research
+    const saved = await recommendAs(admitted.run.id)(M, daraLead(held));
+    account = await readAccount(M);
+    assert.deepEqual([saved.leads, account.outreach.person, account.outreach.ranking.basis, account.outreach.runId, account.reevaluation.recordedAt], [held.threads, DARA, 'research', admitted.run.id, undefined]);
+    // And a caller with no turn of its own records in the open run as it always did.
+    await recommend(M, { person: LEE, message: 'Lee Marsh keeps the agent set-up the CTO describes running. Ask him which of her threads end up with him.', findings: [held.threads], lead: { finding: held.threads, contactWhy: 'Lee Marsh runs the set-up she describes day to day, and is who would trial anything new.' } });
+    account = await readAccount(M);
+    assert.deepEqual([account.outreach.person, account.outreach.ranking.basis, account.outreach.runId], [LEE, 'research', admitted.run.id]);
+
+    // ---- The old turn ends at last
+    // Its end closes the re-evaluation as one that recorded nothing, and leaves the run and what research
+    // recorded in it alone. Closed, its id is refused as it was when it had only run out of time.
+    await settleReevaluation(M, asked.id, 'completed');
+    account = await readAccount(M);
+    assert.deepEqual([account.reevaluation.outcome, typeof account.reevaluation.closedAt, account.run.status, account.outreach.person, account.outreach.runId], ['unchanged', 'string', 'running', LEE, admitted.run.id]);
+    await assert.rejects(late(M, daraLead(held)), OVER);
+    await close(M);
+    // With nothing open, a call with no id is told what it always was.
+    await assert.rejects(recommend(M, daraLead(held)), /^No research run is open for late\.example\.com\.$/);
+    await assert.rejects(late(M, daraLead(held)), OVER);
+    assert.equal((await readAccount(M)).outreach.person, LEE);
+  } finally {
+    delete process.env.RESEARCH_MODEL;
+  }
+});
+
+// The tool file is where the id comes from, and it is no part of what a model can send.
+test('the id a recommendation is recorded under is read from the session’s channel, and the tool’s input has no field for it', () => {
+  const here = fileURLToPath(new URL('..', import.meta.url));
+  const tool = readFileSync(join(here, 'agent', 'tools', 'recommend_outreach.ts'), 'utf8');
+  const channel = readFileSync(join(here, 'agent', 'channels', 'research.ts'), 'utf8');
+  // The research channel projects the id its message carried, and that id only.
+  assert.match(channel, /metadata: \(state\) => \(state\.runId \? \{ runId: state\.runId \} : \{\}\),/);
+  // The tool reads it there and hands it to the save, beside the input and never from it.
+  assert.match(tool, /const id = ctx\.channel\?\.metadata\?\.runId;/);
+  assert.match(tool, /execute: \(\{ domain, \.\.\.outreach \}, ctx\) => recommendOutreach\(domain, outreach, undefined, \{ turnFor: turnFor\(ctx\) \}\),/);
+  const fields = Object.keys(signalTools.recommend_outreach.inputSchema.shape);
+  for (const name of ['turnFor', 'runId', 'reevaluation', 'run', 'by']) assert.ok(!fields.includes(name), name);
+  // A field by such a name in the input is dropped by the schema before the library sees it.
+  const parsed = signalTools.recommend_outreach.inputSchema.parse({ domain: M, person: DARA, message: daraNote, turnFor: 'smuggled', runId: 'smuggled', reevaluation: 'smuggled' });
+  assert.deepEqual(Object.keys(parsed).sort(), ['domain', 'message', 'person']);
 });
 
 // ---------------------------------------------------------------- What the agents are told, and what no code names
