@@ -641,6 +641,121 @@ test('agentic tools are one record per tool and team, labelled by how far their 
   assert.equal(pilot.vendor, 'A vendor');
 });
 
+test('a tool seen at many teams and by a person is one tile on the tab and the overview, and each observation still opens', () => {
+  // An account as the agent saves one where a product is everywhere: one record per team, one for a
+  // person's own use, and two related products of the same vendor, each filed under two categories.
+  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const at = (name: string, team: string, adoption: string, category = 'Cloud agent') => ({ id: `${slug(name)}--${slug(team)}`, name, category, team, adoption, use: `Seen at ${team}.`, people: [], questions: [], sources: [repoFile], ...stamp });
+  const said = (handle: string, who: { name: string; key: string }) => cited(`https://x.com/${handle}/status/31`, 'X', 'I hand my own small fixes to it.', { relation: 'employee_statement', date: '2026-11-30', author: who, supports: `${who.name} says what they use themselves.` });
+  const own = (name: string, handle: string, who: { name: string; key: string }, adoption = 'in_use') => ({ id: `${slug(name)}--personal-${who.key}`, name, category: 'Cloud agent', scope: 'personal', team: 'Not stated', adoption, use: 'Hands their own small fixes to it.', people: [who], questions: [], sources: [said(handle, who)], ...stamp });
+  const mae = { name: 'Mae Jemison', key: 'mae' };
+  const annie = { name: 'Annie Easley', key: 'annie' };
+  const s = researched((account) => {
+    // Saved in no particular order. A record from before open questions were kept has none.
+    account.signals.tools = [
+      at('Devin', 'Not stated', 'reported'),
+      at('Devin Review', 'Data', 'mentioned', 'Cloud agent'),
+      at('Devin', 'Mobile', 'mentioned'),
+      at('Devin Oncall', 'Platform', 'evaluating', 'Cloud agent'),
+      at('Devin', 'Platform', 'in_use'),
+      { ...at('Devin', 'Growth', 'evaluating'), questions: undefined },
+      own('Devin', 'maej', mae),
+      at('Devin Review', 'Payments', 'pilot', 'Code review'),
+      at('Devin', 'Company-wide', 'reported'),
+      at('Devin Oncall', 'Infra', 'pilot', 'Workflow automation'),
+      at('Devin', 'Data', 'pilot'),
+      at('Devin', 'Infra', 'mentioned'),
+      at('Devin Review', 'Platform', 'in_use', 'Code review'),
+      at('Devin', 'Payments', 'in_use'),
+    ];
+  });
+  const devin = ['devin--payments', 'devin--platform', 'devin--personal-mae', 'devin--data', 'devin--growth', 'devin--infra', 'devin--mobile', 'devin--company-wide', 'devin--not-stated'];
+  const review = ['devin-review--platform', 'devin-review--payments', 'devin-review--data'];
+  const oncall = ['devin-oncall--infra', 'devin-oncall--platform'];
+  const shown = (term: string) => s.toolResults(term).cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]);
+
+  // Fourteen records, three products. Each is one tile on the whole page, in one card, and the count
+  // beside a category is the products in it. A category nothing was found in keeps its card.
+  assert.equal(Object.keys(s.toolsUsed).length, 14);
+  assert.deepEqual(shown(''), [['Cloud agent', ['devin--payments']], ['Coding agent', []], ['Code review', ['devin-review--platform']], ['Workflow automation', ['devin-oncall--infra']]]);
+  assert.deepEqual(s.toolResults('').loose, []);
+  const tiles = s.toolResults('').cards.flatMap((card) => card.findings);
+  // Products of one vendor with different names stay apart, and no record is lost or listed twice.
+  assert.deepEqual(tiles.map((tool) => [tool.name, tool.records]), [['Devin', devin], ['Devin Review', review], ['Devin Oncall', oncall]]);
+  assert.deepEqual(tiles.flatMap((tool) => tool.records).sort(), Object.keys(s.toolsUsed).sort());
+  // What a tile says: how firmly the product is known anywhere, and of whom. Devin is in use at two
+  // teams, which is not the nine places it was seen, and never the company. One team's use names the team.
+  assert.deepEqual(tiles.map((tool) => [tool.signal, tool.where]), [['In use', '2 teams'], ['In use', 'Platform'], ['Pilot', 'Infra']]);
+  // A product filed under two categories sits in the one most of its records name, the earlier on a tie.
+  assert.deepEqual(tiles.map((tool) => tool.category), ['Cloud agent', 'Code review', 'Workflow automation']);
+  // The overview shows the same three tiles.
+  assert.deepEqual(s.overviewTools(), tiles);
+
+  // Every observation is still a record with its own address, and from any of them the product's record
+  // lists them all in one order, each by its team or by the person whose own use it is.
+  for (const group of [devin, review, oncall]) for (const k of group) {
+    assert.ok(s.hasRecord('tools', k), k);
+    assert.equal(s.to('tools', k), base + '/tools/' + k);
+    assert.deepEqual(s.toolObservations(k), group, k);
+  }
+  assert.deepEqual(devin.map((k) => [s.toolPlace(k), s.toolsUsed[k].signal]), [
+    ['Payments', 'In use'],
+    ['Platform', 'In use'],
+    ['Mae Jemison', 'Personal use'],
+    ['Data', 'Pilot'],
+    ['Growth', 'Evaluating'],
+    ['Infra', 'Mentioned'],
+    ['Mobile', 'Mentioned'],
+    ['Company-wide', 'Reported'],
+    [undefined, 'Reported'],
+  ]);
+  // Each record keeps everything it held: its own category, team, sources and open questions.
+  assert.deepEqual([s.toolsUsed['devin-review--data'].category, s.toolsUsed['devin-review--platform'].category], ['Cloud agent', 'Code review']);
+  assert.deepEqual([s.toolsUsed['devin--growth'].details[0], s.toolsUsed['devin--growth'].questions, s.toolsUsed['devin--growth'].evidence.length], [['Team', 'Growth'], [], 1]);
+  assert.deepEqual(s.toolsUsed['devin--personal-mae'].details[0], ['Scope', 'One person’s own use']);
+
+  // Searching the tab narrows it to the products with an observation that matches, by team, person,
+  // level, category or name. A tile then opens the observation that matched, and still speaks for the
+  // whole product. A product stays in its own card whichever of its records matched.
+  assert.deepEqual(shown('payments'), [['Cloud agent', ['devin--payments']], ['Code review', ['devin-review--payments']]]);
+  assert.deepEqual(shown('mae jemison'), [['Cloud agent', ['devin--personal-mae']]]);
+  assert.deepEqual(shown('pilot'), [['Cloud agent', ['devin--data']], ['Code review', ['devin-review--payments']], ['Workflow automation', ['devin-oncall--infra']]]);
+  assert.deepEqual(shown('code review'), [['Code review', ['devin-review--platform']]]);
+  assert.deepEqual(shown('cloud agent'), [['Cloud agent', ['devin--payments']], ['Code review', ['devin-review--data']], ['Workflow automation', ['devin-oncall--platform']]]);
+  assert.deepEqual(shown('devin review'), [['Code review', ['devin-review--platform']]]);
+  assert.deepEqual(shown('DEVIN '), [['Cloud agent', ['devin--payments']], ['Code review', ['devin-review--platform']], ['Workflow automation', ['devin-oncall--infra']]]);
+  assert.deepEqual(shown('absent'), []);
+  const narrowed = s.toolResults('mae jemison').cards[0].findings[0];
+  assert.deepEqual([narrowed.records, narrowed.signal, narrowed.where], [devin, 'In use', '2 teams']);
+
+  // Account search still finds each observation by its own words and opens that one, so nine rows for
+  // Devin are nine different places, each with a different line under its name.
+  const found = s.searchIndex().filter((entry) => entry.scope === 'tools');
+  assert.equal(found.length, 14);
+  for (const entry of found) assert.equal(entry.href, base + '/tools/' + entry.key);
+  assert.equal(new Set(found.filter((entry) => entry.title === 'Devin').map((entry) => entry.details[0])).size, 9);
+
+  // A name is the same product whatever its case and spacing, and a different name is a different one.
+  const spelled = researched((account) => {
+    account.signals.tools = [at('Devin', 'Platform', 'in_use'), { ...at('Devin', 'Data', 'pilot'), name: 'DEVIN' }, at('Devin  Review', 'Data', 'pilot', 'Code review'), at('Devin Review', 'Platform', 'mentioned', 'Code review'), at('Devin 2', 'Data', 'mentioned')];
+  });
+  assert.equal(spelled.toolProducts().length, 3);
+  assert.deepEqual([spelled.toolObservations('devin--data'), spelled.toolObservations('devin-review--platform'), spelled.toolObservations('devin-2--data')], [['devin--platform', 'devin--data'], ['devin-review--data', 'devin-review--platform'], ['devin-2--data']]);
+
+  // People are counted apart from teams. Two people's own use is theirs and no team's, and a tool a team
+  // and a person only name is known that far of one of each.
+  const theirs = researched((account) => void (account.signals.tools = [own('Devin', 'maej', mae), own('Devin', 'annie', annie)]));
+  assert.deepEqual(theirs.overviewTools().map((tool) => [tool.key, tool.signal, tool.where]), [['devin--personal-mae', 'Personal use', '2 people']]);
+  const named = researched((account) => void (account.signals.tools = [own('Devin', 'maej', mae, 'mentioned'), at('Devin', 'Platform', 'mentioned')]));
+  assert.deepEqual(named.overviewTools().map((tool) => [tool.key, tool.signal, tool.where]), [['devin--platform', 'Mentioned', '1 team, 1 person']]);
+
+  // An account nothing was researched for has no tools to list, and one whose research found none has
+  // its empty categories.
+  assert.deepEqual([m.overviewTools(), m.toolProducts()], [[], []]);
+  const none = researched((account) => void (account.signals.tools = []));
+  assert.deepEqual([none.overviewTools(), none.toolResults('').cards.map((card) => card.findings.length)], [[], [0, 0, 0, 0]]);
+});
+
 test('the recommended outreach names one published person, with the signals it rests on', () => {
   const s = researched();
   // One person, the agent's note as written, and only the signals the account holds. This record gives a
