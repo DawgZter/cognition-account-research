@@ -99,7 +99,12 @@ export type Signals = { status: 'pending' | 'available' | 'error'; runId: string
 // here, by the rule the agent reads them by (lib/finding-end.ts): that it is there, which makes this
 // person the account's first contact, and `lead`, the finding it was recorded to lead with. Absent on a
 // record saved before the lead finding and the first contact were one decision.
-export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string }; findings: string[]; at: string; runId: string; ranking?: { lead?: string } };
+// `posts` are posts the recommended person wrote that explain it. The agent saves each whole from its own
+// verified copy when it records the recommendation: the address, the day, the words and whose they are.
+// The page draws a linked post from here and from no list of posts, and only while it stands as that
+// person's (lib/x-authorship.ts). Absent on a recommendation that links none, as every one saved before did.
+export type OutreachPost = { url: string; canonical: string; date: string; passage: string; author: { name: string; key: string } };
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string }; findings: string[]; posts?: OutreachPost[]; at: string; runId: string; ranking?: { lead?: string } };
 export type LiveAccount = {
   schema: number;
   domain: string;

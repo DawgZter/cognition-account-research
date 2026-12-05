@@ -1799,6 +1799,11 @@ export const extraRows = (k: string): [string, ReactNode][] =>
 // signals that rests on. The person opens their record and each signal opens with its sources. A reason to
 // write now is shown only when the account holds one. The note is not a draft: the button under it opens one.
 //
+// When the note rests on something the person wrote, their posts follow it: where and when each was posted,
+// then its own words, which open the post itself in a new tab. Each is drawn from what was saved with the
+// recommendation (suggested in lib/model.ts), not from a list of posts, and a recommendation that links
+// none is drawn as it always was.
+//
 // “Draft outreach” opens a popup with an email and a LinkedIn note to this person, to copy. Nothing is sent.
 // The sample's draft is built here from its fixture: the one the first signal the recommendation cites
 // carries for the person, or the person's general one. An account researched from a domain shows the draft
@@ -1857,6 +1862,7 @@ function Suggested({ o, selected }: { o: Suggestion; selected?: string }) {
   const { people, sheetHref, signals } = model();
   const on = selected === o.person;
   const action = draftAction(o);
+  const posts = o.posts ?? [];
   return (
     <>
       <ul className="rows">
@@ -1877,6 +1883,25 @@ function Suggested({ o, selected }: { o: Suggestion; selected?: string }) {
           <p>
             <span className="quiet">Why now</span> {o.whyNow}
           </p>
+        )}
+        {posts.length > 0 && (
+          <ul className="outreach-posts">
+            {posts.map((post) => (
+              <li key={post.url}>
+                <span className="byline">
+                  <span className="via">
+                    {post.on && <Glyph name={post.on} />}
+                    {post.on === 'x' && <span className="via-label">{post.handle ? 'X · ' : 'X'}</span>}
+                    {post.on === 'x' ? post.handle : post.on === 'linkedin' ? 'LinkedIn' : null}
+                  </span>
+                  <When date={post.date} label={post.when ?? shortDate(post.date)} />
+                </span>
+                <a className="src post-text" href={post.url} target="_blank" rel="noreferrer">
+                  {post.quote}
+                </a>
+              </li>
+            ))}
+          </ul>
         )}
         {o.signals.length > 0 && (
           <ul>

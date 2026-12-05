@@ -55,6 +55,21 @@
     margin-block: -6px;
   }
 }
+/* The posts of the recommended person's own that the note rests on: where and when each was posted, then
+   its own words, which open the post. They read at the note's size, above the smaller list of signals. */
+.outreach .outreach-posts {
+  gap: 10px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.outreach-posts li {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.outreach-posts .post-text {
+  -webkit-line-clamp: 2;
+}
 .draft-dialog {
   width: min(560px, calc(100vw - 32px));
   max-width: none;
