@@ -86,15 +86,15 @@ function prose(body = BODY) {
   return { sent, env: { PROSE_API_KEY: 'test-key' }, http };
 }
 const WRITER = prose();
-const CHECKED = 'Each statement is the engineering blog’s or the Itaú passage’s, attributed as its source has it.';
-// A version as outreach returns one: Prose wrote it, and the review approved both parts on the finding
-// and the one passage it states. `over` is what the specialist passes beside the person.
+// A version as outreach returns one: Prose wrote it from the finding and the one passage it was offered,
+// and what it wrote is the copy from that write on. `over` is what the specialist passes beside the person.
 async function written(domain, over = {}, asProse = WRITER) {
   const made = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PASSAGE], ...over }, { knowledge, prose: asProse });
   assert.equal(made.written, true, made.detail);
-  return { ...made, ...(await outreach.reviewDraft(domain, made.person, { findings: [JAVA], proof: { quote: PASSAGE }, email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED } }, undefined, made.id)) };
+  assert.deepEqual([made.processing, made.findings, made.copy], ['written', [JAVA], { subject: made.email.subject, body: made.email.body, linkedin: made.linkedin }]);
+  return made;
 }
-// An account with one saved draft to Ada, which Prose wrote and the review approved.
+// An account with one saved draft to Ada, which Prose wrote.
 async function drafted(domain) {
   await researched(domain);
   return written(domain);
@@ -349,11 +349,13 @@ test('an edit is saved as the next version exactly as the rep wrote it, with Pro
   assert.equal(WRITER.sent.length, asked);
   assert.deepEqual(Object.keys(deps).sort(), ['http', 'mailbox', 'settings']);
   // The edit is the next version, word for word. Only the email's words are the rep's: who it is to,
-  // what it cites, the proof it quotes and the LinkedIn copy are the version they edited from. It is
-  // recorded as the rep's own edit of that version, and nothing on it says Prose wrote or reworded it.
+  // what it cites and the LinkedIn copy are the version they edited from. It is recorded as the rep's
+  // own edit of that version, and nothing on it says Prose wrote or reworded it. The version it was made
+  // from is still Prose's, with the receipt of the finding and the passage its brief held.
   const [latest, before] = (await outreach.outreachReadback(domain)).drafts;
-  assert.deepEqual([latest.id, latest.version, latest.email, latest.linkedin, latest.findings, latest.proof.quote, latest.to, latest.processing.state, latest.copy], ['ada-lovelace-v2', 2, { subject: SUBJECT, body: EDITED }, NOTE, [JAVA], PASSAGE, before.to, 'edited', { subject: SUBJECT, body: EDITED, linkedin: NOTE }]);
-  assert.deepEqual([latest.edited.from, latest.written, latest.polish, before.written.by, before.processing.state], ['ada-lovelace-v1', undefined, undefined, 'Prose', 'reviewed']);
+  assert.deepEqual([latest.id, latest.version, latest.email, latest.linkedin, latest.findings, latest.proof, latest.to, latest.processing.state, latest.copy], ['ada-lovelace-v2', 2, { subject: SUBJECT, body: EDITED }, NOTE, [JAVA], undefined, before.to, 'edited', { subject: SUBJECT, body: EDITED, linkedin: NOTE }]);
+  assert.deepEqual([latest.edited.from, latest.written, latest.polish, before.written.by, before.processing.state], ['ada-lovelace-v1', undefined, undefined, 'Prose', 'written']);
+  assert.deepEqual([before.findings, before.written.given.findings, before.written.given.capabilities.map((entry) => entry.quote), before.written.review, before.copy], [[JAVA], [JAVA], [PASSAGE], undefined, { subject: SUBJECT, body: BODY, linkedin: NOTE }]);
   // No request was opened and no turn was started for it, and the review is of that version now.
   offer = await readOffer(id);
   assert.deepEqual([(await outreach.outreachReadback(domain)).requests, offer.state, offer.draft, offer.text, offer.subject, offer.edit.state, offer.edit.reworded, offer.edit.request, offer.edit.body], [[], 'offered', 'ada-lovelace-v2', EDITED, SUBJECT, 'reviewed', undefined, undefined, undefined]);
@@ -429,10 +431,10 @@ test('a rep’s edit is never reworded: nothing rewrites it on its way to the re
   assert.match(reviewCard({ ...offer, edit: { ...offer.edit, reworded: true } }, { sendEmail: true }).blocks[0].text.text, /\nYour edit was reworded when it was checked\. Read it once more\.$/);
 
   // The rep then asks the agent to change it. That is a new version, and Prose writes it: its brief
-  // holds the rep's own text as the copy they have, and what it writes waits for the review as ever.
+  // holds the rep's own text as the copy they have, and what it writes is the copy as written.
   const asProse = prose(EDITED.replace('Open to 20 minutes next week', 'Open to 20 minutes'));
   const next = await written(domain, { revise: true, direction: 'Drop “next week”.' }, asProse);
-  assert.deepEqual([next.id, next.processing, asProse.sent.map((entry) => entry.kind).sort()], ['ada-lovelace-v3', 'reviewed', ['email', 'linkedin']]);
+  assert.deepEqual([next.id, next.processing, next.copy.body, asProse.sent.map((entry) => entry.kind).sort()], ['ada-lovelace-v3', 'written', EDITED.replace('Open to 20 minutes next week', 'Open to 20 minutes'), ['email', 'linkedin']]);
   assert.match(asProse.sent[0].brief, /THE TEXT THE REP HAS NOW\n[^\n]*\nSubject: Java 8 retirement by June 30\n[\s\S]*Open to 20 minutes next week to see whether the last libraries fit the same pattern\?/);
   assert.match(asProse.sent[0].brief, /WHAT THE REP ASKED FOR\n[^\n]*\n- “Drop “next week”\.”/);
   const [revised, edited] = (await outreach.outreachReadback(domain)).drafts;
@@ -486,16 +488,16 @@ test('an edit that states what nothing cited states is not saved, and the rep ge
   await (await editSubmitted(racingSlack.call, submission(racingEditor, typed()), racing.deps)).after();
   const raced = await readOffer(racing.id);
   assert.deepEqual([await versions(racing.domain), raced.edit.state, /^A newer draft was saved after this review was made/.test(raced.edit.why)], [['ada-lovelace-v2', 'ada-lovelace-v1'], 'problem', true]);
-  // The same holds while a newer version Prose wrote still waits for its review: it is the latest, and
-  // the rep's text is not saved over it.
-  const pending = await reviewed('editor-raced-waiting.example');
+  // The same holds for a revision Prose wrote of the copy the rep has, from the moment it is saved: it
+  // is the latest version with its own copy, and the rep's text is not saved over it.
+  const pending = await reviewed('editor-raced-revised.example');
   const pendingSlack = slackRecorder();
   const pendingEditor = await open(pendingSlack, pending);
-  const unreviewed = await outreach.writeDraft(pending.domain, { person: 'ada-lovelace', capabilities: [PASSAGE], revise: true }, { knowledge, prose: prose() });
-  assert.deepEqual([unreviewed.written, unreviewed.processing], [true, 'waiting']);
+  const revision = await outreach.writeDraft(pending.domain, { person: 'ada-lovelace', capabilities: [PASSAGE], revise: true }, { knowledge, prose: prose() });
+  assert.deepEqual([revision.written, revision.processing, revision.copy.body], [true, 'written', BODY]);
   await (await editSubmitted(pendingSlack.call, submission(pendingEditor, typed()), pending.deps)).after();
   const held = await readOffer(pending.id);
-  assert.deepEqual([(await outreach.outreachReadback(pending.domain)).drafts.map((draft) => [draft.id, draft.processing.state]), held.edit.state, /^A newer draft was saved after this review was made/.test(held.edit.why), held.text], [[['ada-lovelace-v2', 'waiting'], ['ada-lovelace-v1', 'reviewed']], 'problem', true, BODY]);
+  assert.deepEqual([(await outreach.outreachReadback(pending.domain)).drafts.map((draft) => [draft.id, draft.processing.state]), held.edit.state, /^A newer draft was saved after this review was made/.test(held.edit.why), held.text], [[['ada-lovelace-v2', 'written'], ['ada-lovelace-v1', 'written']], 'problem', true, BODY]);
 });
 
 test('an edit that was saved while its review was not moved on to it is said as that: its text is kept, the earlier text does not go, and the rep can submit again', async () => {
@@ -810,7 +812,7 @@ test('an email the agent was asked to draft is handed to the rep as the review o
   assert.match(guide, /call `review_outreach` in that same turn with `email`, the key of the person it is to, and as `draft` the version id its answer opens with/);
   assert.match(guide, /That id is for `review_outreach` and for nobody else: never show it to the rep\./);
   const writer = read('subagents', 'outreach', 'instructions.md');
-  assert.match(writer, /Open with one line of its own that gives the version and who it is to, both exactly as the answer from `review_draft` gives them/);
+  assert.match(writer, /Open with one line of its own that gives the version and who it is to, both exactly as the answer from `write_draft` gives them/);
   assert.match(writer, /`Version: ada-lovelace-v3 for ada-lovelace`/);
   assert.match(writer, /Give it only for a version whose answer has `copy`\./);
   // A rep's own edit is not the agents' to touch: each is told it is saved as the rep wrote it.

@@ -646,10 +646,12 @@ test('how long a finding is worth raising is judged for that finding: sources of
   // to write now is withheld with the rest.
   const brief = await outreachBrief(D);
   assert.deepEqual([brief.findings.map((entry) => [entry.id, entry.timing.stands, entry.strongest]), brief.recommended.whyNow, brief.nothingCurrent], [order, moved, undefined]);
-  // Prose writes the message, so Prose is the one told which finding it opens on, and the specialist that
-  // checks the text is told that it was.
+  // Prose writes the message, so Prose is the one told which finding it opens on and how each stands.
+  // What it writes is the copy, so the specialist is told to say so to the rep where the draft is
+  // written from a finding that no longer stands, and is handed no text to correct or reject for it.
   assert.match(brief.timingGuide, /Prose is told the same of each finding in its brief, and is told to open the message on a finding that is `current` or `due` where the brief holds one/);
-  assert.match(brief.timingGuide, /a text that writes of an `aged`, `resolved` or `undated` finding as work going on now is one to correct or reject/);
+  assert.match(brief.timingGuide, /Prose is told that an `aged`, `resolved` or `undated` finding is not work going on now, and that at most it asks whether the work still stands\. Where the draft is written from one, say so to the rep\./);
+  assert.doesNotMatch(brief.timingGuide, /correct or reject/);
   const muchLater = await outreachBrief(D, undefined, Date.now() + 200 * 864e5);
   assert.deepEqual([muchLater.findings.map((entry) => entry.timing.stands), muchLater.recommended.whyNow, typeof muchLater.recommended.whyNowWithheld], [['aged', 'aged', 'resolved'], undefined, 'string']);
   assert.match(muchLater.nothingCurrent, /needs a refresh before outreach/);

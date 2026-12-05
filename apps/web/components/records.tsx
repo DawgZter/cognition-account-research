@@ -1216,6 +1216,7 @@ function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: 
               {draftLabel[lead]}
             </Link>
           )}
+          <PersonDraft k={k} />
         </div>
       </div>
       <SheetFields
@@ -2015,6 +2016,19 @@ export function SignalDraft({ k, as }: { k: string; as: 'tool' | 'row' | 'quiet'
   const from: DraftOrigin = { signal: k };
   if (!hasDraft(person) || !signals[k].draft || draftBasis(person, from).signal !== k) return null;
   return <OutreachDraft {...who} saved={fixtureDraft(person, from)} />;
+}
+// “Saved draft” among the actions of a person's own record, on an account researched from a domain: in
+// the inspector (PersonBody) and in the header of their own page (app/[account]/people/[id]/page.tsx). It
+// opens the same popup on the draft saved for that person in general: one written for no recommendation
+// and no signal, as a draft asked for in a Slack thread can be. Neither “Draft outreach” opens that one,
+// and this opens neither of theirs: it reads by its own route (lib/outreach-person.ts). It shows what is
+// saved, to read and to copy, and asks the agent for nothing: no draft and no send review. The sample
+// account has no such draft and no button.
+export function PersonDraft({ k }: { k: string }) {
+  const { account, base, people } = model();
+  if (!account.live) return null;
+  const p = people[k];
+  return <OutreachDraft person={k} name={p.name as string} title={p.title as string} portrait={<Portrait k={k} />} as="quiet" href={base + '/outreach/person'} savedOnly />;
 }
 // Goes round the block, header and all, so the pager in the header and the recommendations under it agree
 // on which one is showing. It says who the recommendations are for, in order, and whose record is open.

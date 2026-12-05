@@ -503,16 +503,32 @@ test('the specialist is told to settle every post, to keep one person’s use ap
   assert.match(root, /it is never a reason to say they want help, are unhappy with a tool or are looking to buy/);
   assert.match(root, /the page has one list of signals and no list of posts beside it/);
   assert.match(root, /`review_account` may list `signals\.keptPosts`: posts an earlier run kept for a person’s page, which no page shows now/);
-  // The specialist that checks a message reads one person's use as that person's, and reads no intent
-  // into a post. So does the writer: Prose is told the same in the instruction every request carries.
+  // The specialist that has a message written is told one person's use is that person's, and that it
+  // is in the brief of nobody else.
   const drafting = text('../agent/subagents/outreach/instructions.md');
   assert.match(drafting, /A tool the brief marks `scope: "personal"` is one named person’s own use\. It is in the brief only of that person, and is written of only as theirs, to them, and never as what their team or the company uses/);
-  assert.match(drafting, /A tool marked `scope: "personal"` is that person’s own use, written of only as theirs/);
-  assert.match(drafting, /A text does not say that someone asked for help, is unhappy with a tool or a vendor, or is looking for another, unless a passage says so in its own words/);
-  for (const kind of ['email', 'linkedin']) {
-    const told = proseRequest('Brief.', { kind, forms: { email: 'first', linkedin: 'note' }, lengths: { subjectWords: 6, emailWords: 120, linkedinChars: 300 } }).messages[0].content;
-    assert.match(told, /What one person wrote is theirs and not their team’s or their company’s/);
-    assert.match(told, /Never write that someone asked for help, is unhappy with a tool or is looking for another unless a passage says so in its own words/);
+  // Nothing reads a message against its sources once Prose has written it, so whose words a source is,
+  // and that no intent is read into a post, are held where the message is written: Prose is told both
+  // in the instruction every request carries, for an email or a LinkedIn text, in every form of either.
+  const lengths = { subjectWords: 6, emailWords: 120, linkedinChars: 300 };
+  const asks = [
+    { kind: 'email', forms: { email: 'first', linkedin: 'note' } },
+    { kind: 'email', forms: { email: 'reply', linkedin: 'note' } },
+    { kind: 'linkedin', forms: { email: 'first', linkedin: 'note' } },
+    { kind: 'linkedin', forms: { email: 'first', linkedin: 'message' } },
+    { kind: 'linkedin', forms: { email: 'first', linkedin: 'comment' } },
+  ];
+  for (const ask of asks) {
+    const [instruction, brief] = proseRequest('Brief.', { ...ask, lengths }).messages;
+    const told = instruction.content;
+    const which = JSON.stringify(ask);
+    // It is the instruction, and the brief follows it as it was made: nothing of the rule rests on the brief's wording.
+    assert.deepEqual([instruction.role, brief.role, brief.content], ['system', 'user', 'Brief.'], which);
+    assert.match(told, /State nothing about the person, their company, Cognition or Devin that the brief does not state/, which);
+    assert.match(told, /What the brief marks as not known, aged, undated, one person’s own, or the research’s reading and not a source’s words stays that: ask about it and do not assert it/, which);
+    assert.match(told, /What one person wrote is theirs and not their team’s or their company’s/, which);
+    assert.match(told, /When the author of a source is not the person you are writing to, say whose words they are/, which);
+    assert.match(told, /Never write that someone asked for help, is unhappy with a tool or is looking for another unless a passage says so in its own words/, which);
   }
 
   // Nothing here knows an account, a person, a product or a post: what to look for comes from the run.

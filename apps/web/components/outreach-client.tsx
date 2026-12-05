@@ -35,7 +35,11 @@ type Problem = { at: 'read' | 'start'; text: string };
 // nobody on the account has none. The popup then asks the rep who it is to, from `choices`, the people
 // the account holds, and says so when there is nobody to choose. It never picks for them.
 type Choice = { key: string; name: string; title: string };
-type Props = { person?: string; name?: string; title?: string; portrait?: ReactNode; choices?: Choice[]; saved?: DraftCopy; href?: string; signal?: { key: string; title: string }; as?: 'button' | 'quiet' | 'row' | 'tool' };
+// `savedOnly` is the button on a person's own record. Its `href` is the route that reads the draft saved
+// for that person in general, written for no recommendation and no signal (lib/outreach-person.ts). The
+// popup then shows what is saved, to read and to copy, and asks for nothing: it has no first request, no
+// “Redraft”, no “Write draft” and no “Review and send”.
+type Props = { person?: string; name?: string; title?: string; portrait?: ReactNode; choices?: Choice[]; saved?: DraftCopy; href?: string; signal?: { key: string; title: string }; as?: 'button' | 'quiet' | 'row' | 'tool'; savedOnly?: boolean };
 
 const POLL_MS = 2500;
 // A read that fails while a draft is being written is tried this many times before it is reported.
@@ -50,7 +54,8 @@ export function OutreachDraft(props: Props) {
   const row = props.as === 'row';
   // A page can hold many of these. They look the same, so each says who it drafts for, and one on a
   // signal says which signal it drafts from.
-  const label = 'Draft outreach' + (props.name ? ' to ' + props.name : '') + (props.signal ? ' from “' + props.signal.title + '”' : '');
+  const action = props.savedOnly ? 'Saved draft' : 'Draft outreach';
+  const label = action + (props.name ? ' to ' + props.name : '') + (props.signal ? ' from “' + props.signal.title + '”' : '');
   const dialog = open && (
     <DraftDialog
       {...props}
@@ -81,7 +86,7 @@ export function OutreachDraft(props: Props) {
         </button>
       ) : (
         <button ref={opener} type="button" className={props.as === 'quiet' ? 'btn lg' : 'btn primary lg'} aria-haspopup="dialog" aria-label={label} onClick={() => setOpen(true)}>
-          Draft outreach
+          {action}
         </button>
       )}
       {/* A row's tools are drawn only while the row is hovered or holds focus, and a popup inside them
@@ -99,7 +104,7 @@ const Spinner = () => (
 );
 
 // Mounted only while open, so each opening starts from what is saved now.
-function DraftDialog({ person, name, title, portrait, choices = [], saved, href, signal, onClose }: Props & { onClose: () => void }) {
+function DraftDialog({ person, name, title, portrait, choices = [], saved, href, signal, savedOnly, onClose }: Props & { onClose: () => void }) {
   // The signal the draft is asked for from, as the route reads it. Every read and every request names it,
   // so the popup is never shown, and never starts, a draft that is not this signal's.
   const from = signal?.key;
@@ -231,7 +236,10 @@ function DraftDialog({ person, name, title, portrait, choices = [], saved, href,
 
   // Pressing “Draft outreach” for a person nobody has drafted for is the request for a draft, so it is
   // asked for once without a second press. After that a new draft is written only when asked for here.
-  const canAsk = Boolean(href) && !view?.unavailable;
+  // A popup that only shows what is saved asks for nothing: no draft, and no send review either. A review
+  // is asked for by person and is made of the latest version saved for them, which can be one written
+  // for a recommendation or a signal and not the version shown here.
+  const canAsk = Boolean(href) && !savedOnly && !view?.unavailable;
   const first = Boolean(view?.fresh && !view.draft && !view.writing && canAsk);
   useEffect(() => {
     if (!first || auto.current) return;
@@ -328,6 +336,14 @@ function DraftDialog({ person, name, title, portrait, choices = [], saved, href,
           </p>
         )}
       </>
+    );
+  else if (savedOnly)
+    // Nothing saved for the person in general that can be shown: why not, when the record says, and
+    // otherwise that there is none. Nothing is asked for from here.
+    main = (
+      <div className="draft-wait">
+        <p className="draft-reason">{view.last ? view.last.reason : 'No draft is saved for ' + (recipient.name || 'this person') + ' apart from a recommendation or a signal.'}</p>
+      </div>
     );
   else if (view.unavailable)
     main = (

@@ -79,7 +79,6 @@ const proseWriting = (email, linkedin) => ({
   env: { PROSE_API_KEY: 'test-key' },
   http: async (_url, init) => Response.json({ choices: [{ message: { content: /LinkedIn/.test(JSON.parse(init.body).messages[0].content) ? linkedin : email.subject + '\n\n' + email.body } }] }),
 });
-const CHECKED = 'Each statement is the engineering blog’s or the Itaú passage’s, attributed as its source has it.';
 const profileOf = (domain) => 'https://www.linkedin.com/in/ada-' + domain.split('.')[0];
 // What research saves into the run that is open: the company, Ada with a work address and a profile, and
 // one finding. Nothing here admits or closes a run.
@@ -96,14 +95,15 @@ const fill = (domain, ada = {}) =>
 // A draft the run's own turn has written is written from it, which is what marks the version as that
 // run's (writeDraft in lib/outreach.ts). A draft written from anywhere else names another session, or none.
 const RUN_SESSION = 'wrun_intent';
-// A draft as outreach returns one: Prose writes it, in the session given, and the specialist's review
-// approves both parts on the finding and the one passage it states. `over` says who it is to and what
-// the stand-in writes, where that is not the email and the note to Ada.
+// A draft as outreach returns one: Prose writes it, in the session given, from the finding and the one
+// passage it is offered, and what it writes is the version's copy from that write on. `over` says who
+// it is to and what the stand-in writes, where that is not the email and the note to Ada.
 const draft = async (domain, over = {}, from) => {
   const { person = 'ada-lovelace', email = { subject: SUBJECT, body: BODY }, linkedin = NOTE } = over;
   const made = await outreach.writeDraft(domain, { person, capabilities: [PASSAGE] }, { knowledge, prose: proseWriting(email, linkedin), ...(from ? { session: from } : {}) });
   assert.equal(made.written, true, made.detail);
-  return { ...made, ...(await outreach.reviewDraft(domain, person, { findings: [JAVA], proof: { quote: PASSAGE }, email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED } }, undefined, made.id)) };
+  assert.deepEqual([made.processing, made.findings, made.copy], ['written', [JAVA], { subject: email.subject, body: email.body, linkedin }]);
+  return made;
 };
 // The work a run asked for research and drafts does, as it lands in the records, and the turn's end.
 async function researchedAndDrafted(domain, runId) {

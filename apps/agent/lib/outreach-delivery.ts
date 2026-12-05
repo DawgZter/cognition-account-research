@@ -40,7 +40,7 @@
 // Slack is not known here. lib/slack-outreach.ts draws an offer for its rep and turns a click into a press.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isAddress, mimeOf, type MailThread, type Written } from './gmail.ts';
-import { latestDraft, outreachContact, outreachReadback } from './outreach.ts';
+import { latestDraft, outreachContact, outreachReadback, sendHold } from './outreach.ts';
 import { linkedinSeat, mailboxOf, outreachSettings, type Actor, type Mailbox, type OutreachSettings, type Seat } from './outreach-accounts.ts';
 import { now, readDocument, updateDocument } from './store.ts';
 import { linkedinPost, linkedinSlug, profileUrl, sameName, type Post, type Relation } from './unipile.ts';
@@ -563,6 +563,13 @@ export async function actOnOffer(id: string, press: Press, deps: DeliveryDeps = 
   const allowed: Act[] = offer.channel === 'email' ? ['send', 'save'] : kind === 'comment' ? ['comment'] : kind === 'message' ? ['message'] : ['invite'];
   if (!allowed.includes(act)) return { kind: 'closed', why: GONE };
   if (!press.click) return { kind: 'again', offer, why: NO_CLICK };
+  // The review shows the saved copy as Prose wrote it, whatever its punctuation. What is read for that is
+  // the press that would send it, on exactly the words that would go (sendHold in lib/outreach.ts): the
+  // subject of a new email and its body, the body alone of a reply, or the LinkedIn text. Held words are
+  // not sent and the review stands, for the rep to edit. Saving to the rep's own Gmail drafts sends
+  // nothing to anyone, so it is not held.
+  const hold = act === 'save' ? null : sendHold(offer.channel === 'email' && !offer.thread ? (offer.subject ?? '') : '', offer.text);
+  if (hold) return { kind: 'again', offer, why: hold };
 
   // The sender, asked for again and held against what the review showed. Everything that is only read
   // happens before the offer is taken, so a refusal here leaves nothing to give back.
