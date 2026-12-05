@@ -8,7 +8,9 @@
 // connected, and neither becomes the other; the review is shown, edited and discarded where the one asked
 // for cannot go; the editor opens on the saved text, for the review's own rep; what they type goes through
 // the save every draft goes through, Prose and the review before the review shows it; the review then
-// shows the final text with Discard; and drafting, editing and discarding write nothing to LinkedIn.
+// shows the final text with Discard, and the editor shows it with a Discard of its own, held to that text
+// and to a LinkedIn note or message, which can never be a send or a save; and drafting, editing and
+// discarding write nothing to LinkedIn.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -548,8 +550,8 @@ test('the editor’s Discard is held to the review’s own rep, to the text and 
 
   // In code, the one press the editor's Discard can become is a discard, read from its own function.
   const source = readFileSync(join(agentDir, '..', 'lib', 'slack-outreach.ts'), 'utf8');
-  const discarder = source.slice(source.indexOf('async function discardSubmitted('), source.indexOf('// The checked text’s one button: save it') > 0 ? source.indexOf('// The checked text’s one button: save it') : source.indexOf("// The checked text's one button: save it"));
-  assert.ok(discarder.length > 200, 'the discard is read from its own function');
+  const discarder = source.slice(source.indexOf('async function discardSubmitted('), source.indexOf("// The checked text's one button: save it to the rep's own Gmail drafts."));
+  assert.ok(discarder.length > 200 && discarder.startsWith('async function discardSubmitted('), 'the discard is read from its own function');
   assert.match(discarder, /\n    actionId: OUTREACH_ACTION\.discard,\n/);
   assert.doesNotMatch(discarder, /OUTREACH_ACTION\.(send|save|invite|message|comment|fresh|edit)|mailbox|seat\b|prepareOffer/);
   assert.match(source, /if \(submission\.callbackId === EDIT_VIEW\.save\) return meta\.a === 'discard' \? discardSubmitted\(slack, submission, meta, \{ \.\.\.deps, allowed \}\) : saveSubmitted\(slack, submission, meta, \{ \.\.\.deps, allowed \}\);/);
@@ -574,7 +576,7 @@ test('what the agents are told: a note or a message is the one the rep asked for
   // In code a press does what its review is of: a note is an invitation, a message is a message.
   const delivery = readFileSync(join(agentDir, '..', 'lib', 'outreach-delivery.ts'), 'utf8');
   assert.match(delivery, /const allowed: Act\[\] = offer\.channel === 'email' \? \['send', 'save'\] : kind === 'comment' \? \['comment'\] : kind === 'message' \? \['message'\] : \['invite'\];/);
-  // And the editor's own submission can only ever be the save of an email to Gmail drafts.
+  // And a save from the editor is only ever of an email, to Gmail drafts. A LinkedIn review takes none.
   const source = readFileSync(join(agentDir, '..', 'lib', 'slack-outreach.ts'), 'utf8');
   const saver = source.slice(source.indexOf('async function saveSubmitted('), source.indexOf("// ---------------------------------------------------------------- From the agent's turn"));
   assert.match(saver, /if \(!offer \|\| offer\.channel !== 'email' \|\| !deps\.allowed\(offer\.place\.channelId\)\) return \{ response: null \};/);
