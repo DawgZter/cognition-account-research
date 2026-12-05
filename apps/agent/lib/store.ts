@@ -428,7 +428,16 @@ export type Signals = {
 // on an `event` is shown only while the passage saved here still states that event (reasonStands in
 // lib/finding-end.ts), so one saved before a date had to be written as one date is withheld on read.
 // Nothing here is a draft: the rep writes the message.
+//
+// `posts` are posts the recommended person wrote that explain the recommendation: why they are the one
+// to ask, or where the question comes from. Each is saved whole from the account's own verified copy of
+// it when the recommendation is recorded (ownPosts in lib/signals.ts), so it is drawn from here and from
+// no list of posts: its address, the same address in the form sources are compared by, the day it was
+// written, its own words, and the person it was confirmed as the words of. A reader shows it only while
+// it still stands as theirs (linkedPostStands in lib/x-authorship.ts). Absent on a recommendation that
+// links none, which includes every one saved before a post could be linked.
 export type WhyNowBasis = { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string };
+export type OutreachPost = { url: string; canonical: string; date: string; passage: string; author: { name: string; key: string } };
 // The comparison a recommendation was recorded with (rankingFor in lib/signals.ts). It is the account
 // agent's one decision on which finding a rep raises first and who they start with, saved with what the
 // record showed at that moment, so the decision can be read back beside its evidence. Every reader takes
@@ -457,7 +466,7 @@ export type Ranking = {
   compared: RankedFinding[];
   basis: 'research' | 'reevaluation';
 };
-export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; at: string; runId: string; ranking?: Ranking };
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; posts?: OutreachPost[]; at: string; runId: string; ranking?: Ranking };
 // A re-evaluation of the recommended outreach from the saved record alone (lib/reevaluate.ts). It is not a
 // research run: `run` is untouched, no lookup tool works inside it, and it is listed in no history. It
 // lets one thing happen, the account agent recording the recommendation again, for as long as it is open.

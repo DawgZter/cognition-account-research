@@ -610,6 +610,11 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
     // The account agent's note to the rep on who to write to and what to raise. A brief is read on any
     // later day, so a saved reason to write now comes with it only while it still rests on current
     // evidence. Otherwise the brief says it is withheld, and a draft gives no reason of that kind.
+    // The posts this person's recommendation links come with it, as `recommended.posts`: what they wrote
+    // themselves, saved from the record's verified copy, each with its address, day and words. They are
+    // the note's own supporting sources, so the draft reads the person's words and not only the note's
+    // account of them. Nothing else about a draft changes: it still cites a published finding, and every
+    // check on saving one is as it was.
     recommended,
     findings: findings.map((finding, index) => ({
       id: finding.id,

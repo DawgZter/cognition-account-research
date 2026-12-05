@@ -272,7 +272,8 @@ const setting = (name: string, fallback: number, env: NodeJS.ProcessEnv = proces
 // left nothing for any of that.
 export const xSearchAllowance = (env: NodeJS.ProcessEnv = process.env) => setting('RESEARCH_MAX_X_SEARCHES', 12, env);
 // What a receipt of a post names as its provider: the words are the ones X's own embed service returned.
-export const X_POST_SOURCE = 'X';
+// The name is lib/signals.ts's, which reads a receipt back by it, so the two cannot come to differ.
+export { X_POST_SOURCE } from './signals.ts';
 // How many handles one search takes, how many an account keeps, how many posts one search asks X for and
 // how long it waits for each, and how long a search under way holds its place before another may take it.
 // `pageCopies` is how many times a run may ask a provider for a second copy of a team page.
