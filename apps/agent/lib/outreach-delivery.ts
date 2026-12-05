@@ -362,8 +362,8 @@ export async function draftOfRun(domain: string, runId: string): Promise<RunDraf
 }
 
 // The review for a rep who named no channel: the one shown when the drafts they asked for with research
-// are ready. A draft is an email and a LinkedIn note, and one review shows one of them. It is the email
-// wherever an email can go. Only what is about the email itself falls through to the note: no work
+// are ready. A draft is an email and a LinkedIn copy, and one review shows one of them. It is the email
+// wherever an email can go. Only what is about the email itself falls through to LinkedIn: no work
 // address on file for the person, or no Gmail on this server. A rep who has yet to sign in is told to,
 // and is not handed LinkedIn instead. It is two calls to prepareOffer and nothing else, so it writes to
 // no provider either.
