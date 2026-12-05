@@ -34,9 +34,19 @@ What follows from that, for every release of the review project:
 ## What one request goes through
 
 1. **It is Slack's.** The body is read as the bytes that arrived and checked against `x-slack-signature` with the app's signing secret, and `x-slack-request-timestamp` must be within five minutes. Anything else is answered 401 and nothing in it is read.
-2. **It is in scope.** A person's mention or message, or a button click, in a conversation `SLACK_ALLOWED_CHANNELS` names, from the pinned app and workspace when those are set. Anything else is answered 200 and dropped, so Slack does not send it again.
+2. **It is in scope.** A person's mention or message, a button click, or a submission of the app's own email editor, in a conversation `SLACK_ALLOWED_CHANNELS` names, from the pinned app and workspace when those are set. Anything else is answered 200 and dropped, so Slack does not send it again.
 3. **It goes on unchanged.** The same bytes, content type, timestamp and `x-slack-retry-*` headers go to `SLACK_UPSTREAM_URL`. Only the signature is made here, with `SLACK_UPSTREAM_SIGNING_SECRET` over those same bytes. A redirect is not followed.
-4. **Slack is answered within 1.5 seconds of the function starting.** Slack allows three seconds from its own send.
+4. **Slack is answered within 1.5 seconds of the function starting**, or within 2.4 for a submission of the editor. Slack allows three seconds from its own send.
+
+### The email editor
+
+A rep can edit an email in a Slack modal the agent opens (`apps/agent/lib/slack-outreach.ts`). What they submit arrives here as a `view_submission`, and two things about it differ from a click.
+
+A modal's payload names no conversation. The one the editor was opened from is read from `view.private_metadata`, which the agent wrote when it opened the view. Slack returns it inside what it signed, and a person cannot change it. Only the agent's two editor views are forwarded (`outreach_editor` and `outreach_editor_save`). A submission of any other modal is dropped. The agent does not rely on that field: it reads the conversation, the rep and the draft from its own record of the review.
+
+Slack acts on the answer. The agent's answer is what keeps the editor open with the reason under a field, or turns it into “Checking your changes”, so it is passed back byte for byte with its content type, and waited for longer than a click's. If the agent has still not answered at 2.4 seconds, Slack gets 200 with no body, which closes the editor. The submission is seen through after that, and the agent then says the outcome in the rep's review in the thread, where what they typed is kept. An agent that is down is answered as a failure, which leaves the editor open on what was typed.
+
+Opening the editor is a button click like any other, so it needs nothing here. Slack accepts the click's trigger for about three seconds, and that budget is spent on the trip through this project and on the agent.
 
 | The agent's route | Slack is told | Then |
 | --- | --- | --- |
@@ -117,6 +127,8 @@ One line for each request, with the kind of thing, the conversation id and the m
 | `forwarded message C… <ts> → 200` | A message that mentions nobody, delivered. The agent decides who it is for and stays silent unless it is clearly meant for the agent, so silence after this line is usually the right outcome. The turn, and how it ended, is in the agent's own log on the review project. |
 | No line at all for a message that mentions nobody | Slack did not send it. Such a message is delivered only to an app subscribed to the channel's messages: the bot event `message.channels` with `channels:history`, or `message.groups` with `groups:history` for a private channel, and the app reinstalled after a scope was added. |
 | `forwarded … → 200`, and nothing happens in Slack | The agent took it and did not answer. Its own log, on the review project, says why. `A Slack message in C… was ignored: SLACK_ALLOWED_CHANNELS does not name that conversation` is that setting missing from the review project's Production environment. `Slack did not take the account card` is `SLACK_BOT_TOKEN` there, or the app not being a member of the channel. |
+| `forwarded view outreach_editor C… → 200` | A submission of the email editor, delivered, with the agent's answer passed back to Slack. `outreach_editor_save` is the editor's Save to Gmail drafts. The conversation is the one the editor was opened from. |
+| `dropped: not the app’s editor` | A submission of some other modal. Only the agent's two editor views are forwarded. If the editor itself is dropped with this line, the agent's view ids and `EDITOR_VIEWS` in `lib/ingress.js` have drifted apart. |
 | `dropped: another conversation` | Verified as Slack's and out of scope. Check `SLACK_ALLOWED_CHANNELS` if this was meant to be answered. |
 | `Refused a request with a signature that does not verify.` | Not signed with `SLACK_SIGNING_SECRET`. From Slack, that means the setting is not the app's signing secret. |
 | `NOT DELIVERED … HTTP 401` | The agent's route refused it. 401 or 403 is `SLACK_UPSTREAM_SIGNING_SECRET` or `SLACK_UPSTREAM_BYPASS_SECRET`, and a redirect is the bypass. On a new release, 401 is most often `SLACK_SIGNING_SECRET` missing from the review project's Production environment, or different from the value here. |
@@ -130,4 +142,4 @@ cd apps/slack-ingress
 npm test
 ```
 
-`test/ingress.test.mjs` signs requests as Slack does and runs them through the handler: the signature and timestamp, the body arriving byte for byte, the scope, the handshake, each answer in the table above, and that no secret reaches a log line or a response. One test goes through `api/slack.js` to a server on loopback with real timers, and takes about two seconds. Nothing reaches Slack, Vercel or the agent.
+`test/ingress.test.mjs` signs requests as Slack does and runs them through the handler: the signature and timestamp, the body arriving byte for byte, the scope, the handshake, a submission of the email editor and the agent's answer to it, each answer in the table above, and that no secret reaches a log line or a response. One test goes through `api/slack.js` to a server on loopback with real timers, and takes about two seconds. Nothing reaches Slack, Vercel or the agent.

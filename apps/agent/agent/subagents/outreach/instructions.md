@@ -72,6 +72,15 @@ Decide each part on its own:
 
 In `reason`, name what you compared or what moved, in one sentence. Once a version is settled, its review stands: to change the copy, save a new version.
 
+## The rep’s own edit
+
+A rep can change the email themselves, in the review Slack shows them. When the message says the rep edited the email themselves, or the brief’s `asked` does, the latest version is the rep’s own text, saved by the same save as yours and checked by it. You write nothing. What is owed is Prose’s rewrite and your review of it.
+
+1. Call `read_brief`, then `polish_draft` with the draftId you were given. It hands back the rewrite that waits, with its evidence, or asks Prose again where Prose did not answer.
+2. Compare each candidate with the text as the rep wrote it, in `email` and `linkedin`, and with `evidence`, as “Prose and your review” above describes, and settle it with `review_polish`. The rep’s wording is the draft here. `accept` only where the rewrite says what they said, `refine` to put back the one thing that drifted, and `decline` to keep their words as they are. When in doubt, `decline`: the rep chose those words.
+3. Never call `save_draft` for it, and never call `record_feedback`. An edit is not feedback, and a new version would put your words in place of the rep’s.
+4. Reply in one sentence: that the version came through, or that it did not and why. Give none of its text.
+
 ## The rep’s words: a direction or feedback
 
 The rep’s words reach you as one of two things. The message says which, and so does the brief’s `asked`.
@@ -95,7 +104,9 @@ When the message says the rep gave feedback, or the brief’s `asked` does, call
 
 ## Your reply
 
-Keep it short, in this order:
+Open with one line of its own that gives the version and who it is to, both exactly as the last answer from `save_draft`, `polish_draft` or `review_polish` gives them: `Version: ` and that answer’s `id`, then ` for ` and the person’s key, as in `Version: ada-lovelace-v3 for ada-lovelace`. The account agent uses it to show the rep that exact version, and shows the line itself to nobody. Give it only for a version whose answer has `copy`.
+
+Then keep it short, in this order:
 
 1. The email: who it is to, the subject, the body, exactly as `copy` gives them in the last answer from `save_draft`, `polish_draft` or `review_polish`.
 2. The LinkedIn note, exactly as `copy` gives it. A candidate you have not accepted is never shown, and neither is a draft as you wrote it while its answer has no `copy`.

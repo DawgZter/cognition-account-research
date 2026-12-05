@@ -98,6 +98,15 @@ export function outreachRequest(domain: string, ask: { person?: string; recommen
     : 'The rep gave no feedback, so have nothing kept as feedback.';
   return `The rep asks for outreach drafts for the account ${domain}${who}: one email and one LinkedIn note. Do not research. Draft from what the account already holds.${selection} ${direction}`;
 }
+// What the account agent is asked when a rep has edited the email themselves, in the review Slack shows
+// them (lib/outreach-edit.ts). The edit is already saved as a version, by the same save every draft goes
+// through, and this asks for the one thing still owed: that version brought through Prose and the review.
+// It carries the account, the person's key and the version's id, and no word of the copy: the turn reads
+// the version from the record. Nobody reads the turn's reply, so it asks for none.
+export function revisionRequest(domain: string, ask: { person: string; draft: string; recommendationVersion?: string }) {
+  const selection = ask.recommendationVersion ? ` Pass recommendationVersion ${ask.recommendationVersion} with the person.` : '';
+  return `The rep edited the email for the account ${domain}, to the person with key ${ask.person}, in their own words. Their edit is saved as the latest version, with draftId ${ask.draft}, and it has not been through Prose’s rewrite and the review yet. Delegate to \`outreach\` for that one thing: it calls polish_draft for that draftId, compares what Prose returned with the rep’s text and the cited evidence, and settles it with review_polish.${selection} The words are the rep’s own, so have no new draft written, no other version saved and nothing kept as feedback. Do not research. Nobody reads your reply to this: answer in one short sentence that says whether the version came through.`;
+}
 // Added to a research request only when the caller asked for research and drafts together
 // (agent/channels/research.ts). Without it a research request says nothing about drafting.
 export const DRAFTS_AFTER_RESEARCH =

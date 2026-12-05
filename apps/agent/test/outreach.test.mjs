@@ -749,7 +749,9 @@ test('drafting is its own specialist, asked for by name, and no part of research
   // Sending reads a draft through one function, which hands out copy only for a version that has come through.
   // The ranking readback asks the same function, once, whether the recommended person's draft is ready,
   // and takes the answer's id or note. It reads no copy and no recipient, so it is no second way to a draft's text.
-  assert.deepEqual(naming(/\blatestDraft\(/), ['lib/outreach-delivery.ts', 'lib/outreach.ts', 'lib/reevaluate.ts']);
+  // A rep's own edit of an email is settled by the same reading: the review shows the edit only once
+  // that function hands out its copy (lib/outreach-edit.ts). Nothing in Slack reads a draft any other way.
+  assert.deepEqual(naming(/\blatestDraft\(/), ['lib/outreach-delivery.ts', 'lib/outreach-edit.ts', 'lib/outreach.ts', 'lib/reevaluate.ts']);
   const readback = readFileSync(join(libDir, 'reevaluate.ts'), 'utf8');
   assert.equal([...readback.matchAll(/\blatestDraft\(/g)].length, 1);
   assert.doesNotMatch(readback, /\.copy\b|\.to\b|copyOfDraft|outreach-delivery/);
@@ -757,7 +759,12 @@ test('drafting is its own specialist, asked for by name, and no part of research
   const sendable = library.slice(library.indexOf('export async function latestDraft('), library.indexOf('// ---------------------------------------------------------------- Readback'));
   assert.match(sendable, /const stands = processingOf\(draft\);\n  if \(!stands\.ready\) return \{ ready: false as const, note: /);
   assert.ok(sendable.indexOf('if (!stands.ready) return') < sendable.indexOf('copy: copyOfDraft(draft)'), 'the check comes before any copy is handed out');
-  assert.equal([...library.matchAll(/copyOfDraft\(/g)].length, 4, 'the brief, a tool’s answer, the send path and the readback, each behind the same check');
+  assert.equal([...library.matchAll(/copyOfDraft\(/g)].length, 5, 'the brief, a tool’s answer, the send path, the readback and a rep’s own edit of a version they were shown, each behind the same check');
+  // A rep's own edit is saved by the save every draft goes through, from a version that has come through.
+  const revising = library.slice(library.indexOf('export async function saveRevision('), library.indexOf('// ---------------------------------------------------------------- Feedback'));
+  assert.ok(revising.indexOf('!processingOf(base).ready') > 0 && revising.indexOf('!processingOf(base).ready') < revising.indexOf('copyOfDraft(base)'), 'the check comes before the copy is read');
+  assert.equal([...revising.matchAll(/await saveDraft\(/g)].length, 1);
+  assert.doesNotMatch(revising, /update<DraftsDoc>|doc\.drafts|askProse\(|proseRewrite\(/);
   assert.match(text('subagents', 'outreach', 'tools', 'save_draft.ts'), /execute: \(\{ domain, \.\.\.draft \}, ctx\) => saveDraft\(domain, draft, \{ knowledge, prose: \{ signal: ctx\.abortSignal \} \}\),/);
   // The polish tool takes a person and no text, so what Prose is sent cannot come from a model.
   assert.deepEqual(Object.keys(outreachTools.polish_draft.inputSchema.shape), ['domain', 'draftId', 'person']);
