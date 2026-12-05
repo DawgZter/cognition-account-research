@@ -12,14 +12,22 @@
 //
 //   is Slack's    Slack's own signature over the body as it arrived, and a timestamp within five minutes,
 //                 or it is refused with 401 before anything in it is read.
-//   is in scope   a person's mention or message, or a button click, in the conversations
-//                 SLACK_ALLOWED_CHANNELS names, from this app and workspace when those are pinned.
-//                 Anything else is answered 200 and dropped, so Slack does not send it again.
+//   is in scope   a person's mention or message, a button click, or a submission of the app's own email
+//                 editor, in the conversations SLACK_ALLOWED_CHANNELS names, from this app and workspace
+//                 when those are pinned. Anything else is answered 200 and dropped, so Slack does not
+//                 send it again.
 //   goes on       to one address, the Eve Slack route on the agent's production domain, as the bytes Slack
 //                 sent, with Slack's timestamp and retry headers, signed with the secret the agent
 //                 verifies with. The protection bypass goes in a header, to that address only.
 //   is answered   with the agent's own answer when it comes in time. When it does not, Slack is answered
 //                 anyway and the delivery is seen through after the response.
+//
+// A submission of the editor is the one request whose answer Slack acts on: the agent's answer is what
+// keeps the editor open with the reason under a field, or turns it into “Checking your changes”. So it is
+// waited for longer than a click's (VIEW_ACK_WITHIN_MS), and passed on byte for byte with its content
+// type. If it still has not come, Slack is answered 200 with no body, which closes the editor. The
+// submission is seen through all the same, and the agent says the outcome in the rep's review in the
+// thread, where what they typed is kept.
 //
 // It reads no account, starts no research and holds no state. Everything a rep sees is still decided by
 // apps/agent/agent/channels/slack.ts on the release it forwards to.
@@ -30,6 +38,12 @@ export const SLACK_ROUTE = '/eve/v1/slack';
 // Slack waits three seconds from its own send. This is counted from the function's start, so it leaves
 // room for the trip here and a cold start.
 export const ACK_WITHIN_MS = 1500;
+// A submission of the editor waits longer, because Slack acts on the answer. It still leaves room inside
+// Slack's three seconds for the trip here and back.
+export const VIEW_ACK_WITHIN_MS = 2400;
+// The agent's own modal views, by the callback id each is opened with (EDIT_VIEW in the agent's
+// lib/slack-outreach.ts). A submission of any other view is not this app's editor and is dropped.
+export const EDITOR_VIEWS = new Set(['outreach_editor', 'outreach_editor_save']);
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const SKEW_SECONDS = 300;
 const MAX_BODY_BYTES = 1_000_000;
@@ -137,6 +151,23 @@ export function inScope(form, payload, config) {
     if (event.bot_id || event.subtype === 'bot_message' || event.message?.bot_id || event.previous_message?.bot_id) return no('written by an app');
     if (!allowed(event.channel)) return no('another conversation');
     return { forward: true, kind: event.type, channel: event.channel, ts: String(event.ts ?? event.message?.ts ?? '') };
+  }
+  // A submission of the email editor. A modal's payload names no conversation, so the one the editor was
+  // opened from is read from what the agent opened the view with: Slack returns that as it was written,
+  // inside what it signed, and a person cannot change it. The agent does not rely on it. It reads the
+  // conversation, the rep and the draft from its own record of the review.
+  if (payload.type === 'view_submission') {
+    const view = payload.view;
+    const callback = typeof view?.callback_id === 'string' ? view.callback_id : '';
+    if (!EDITOR_VIEWS.has(callback)) return no('not the app’s editor');
+    let opened;
+    try {
+      opened = JSON.parse(typeof view.private_metadata === 'string' ? view.private_metadata : '');
+    } catch {
+      return no('not the app’s editor');
+    }
+    if (!allowed(opened?.c)) return no('another conversation');
+    return { forward: true, kind: 'view ' + callback, channel: opened.c, ts: '', view: true };
   }
   if (payload.type !== 'block_actions') return no('not a button click');
   const channel = payload.channel?.id ?? payload.container?.channel_id;
@@ -270,7 +301,7 @@ export async function handle(request, env = process.env, deps = {}) {
     stamp: request.headers.get('x-slack-request-timestamp'),
     retry: Object.fromEntries(RETRY_HEADERS.flatMap((name) => (request.headers.get(name) === null ? [] : [[name, request.headers.get(name)]]))),
   };
-  const state = { ackBy: started + ACK_WITHIN_MS, late: false, answered: false };
+  const state = { ackBy: started + (verdict.view ? VIEW_ACK_WITHIN_MS : ACK_WITHIN_MS), late: false, answered: false };
   const delivery = deliver(config, sent, state, deps)
     .catch((error) => ({ ok: false, error: redact(error?.message ?? error), attempts: 0 }))
     .then((outcome) => {
