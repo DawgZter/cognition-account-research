@@ -2,11 +2,11 @@
 // written straight to a temporary store, Cognition's knowledge is the real skill files, and Prose is a
 // replaced request. These tests hold what drafting promises a rep: Prose writes every draft, from a brief
 // the server makes out of the records, and no model writes one for it to reword; a draft is to a published
-// person about a published finding; every figure and name in it is one the brief holds; a passage of
-// Cognition's knowledge its pages have since changed or retired is refused; feedback is kept and reused
-// and supplies no fact; a version is read back as copy only once the agent's review has approved what
-// Prose wrote; a version saved the earlier way is read as it was; and none of it is part of research or
-// sends anything.
+// person about a published finding; what Prose wrote is saved and read back as Prose wrote it, with
+// nothing checking it against the sources and nobody approving, correcting or rejecting it; a passage of
+// Cognition's knowledge its pages have since changed or retired is not offered; feedback is kept and
+// reused; a version saved the earlier way is read as it was; and none of it is part of research or sends
+// anything.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -116,14 +116,11 @@ function standIn(texts = TEXT, env = KEY) {
   return { sent, prose: { env, http } };
 }
 const write = (domain, over = {}, texts = TEXT, deps = {}) => outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PROOF], ...over }, { knowledge, prose: standIn(texts).prose, ...deps });
-const CHECKED = 'Each statement is the engineering blog’s or the Itaú passage’s, attributed as its source has it.';
-const review = (over = {}) => ({ findings: [JAVA], email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED }, ...over });
-const approve = (domain, who = 'ada-lovelace', over = {}) => outreach.reviewDraft(domain, who, review(over));
-// A version that has come through: Prose wrote it, and the review approved it.
-const through = async (domain, over = {}, texts = TEXT, reviewed = {}) => {
+// A version Prose wrote: it is the copy from the write that saves it, and nothing else is asked of it.
+const through = async (domain, over = {}, texts = TEXT) => {
   const written = await write(domain, over, texts);
   assert.equal(written.written, true, written.detail);
-  return { ...written, ...(await approve(domain, over.person, reviewed)) };
+  return written;
 };
 const saved = (domain) => JSON.parse(readFileSync(join(storeDir, 'outreach', domain + '.json'), 'utf8'));
 
@@ -171,7 +168,7 @@ test('a brief is read from the saved records, with no run open, and says when th
   await assert.rejects(write('quiet.example'), /rests on at least one published finding/);
 });
 
-test('Prose writes only to a published person, from published findings and Cognition’s own words, and what it writes is held to that brief before a version is saved', async () => {
+test('Prose writes only to a published person, from published findings and Cognition’s own words, and what it writes is saved as it wrote it, read for the form of a message and for nothing it claims', async () => {
   const domain = 'example.com';
   // A lookup returned an address for Grace that is not at the account's domain.
   await store.updateAccount(domain, (account) => void (account.people['grace-hopper'].email = { status: 'found', value: 'grace.hopper@gmail.com' }));
@@ -185,7 +182,6 @@ test('Prose writes only to a published person, from published findings and Cogni
   // A passage is Cognition's own words or it is not offered, and with none Prose has nothing true to say of Devin.
   await refuse({ capabilities: ['Itaú moved 59 services nine times faster with Devin last year.'] }, /not in Cognition’s knowledge as quoted/);
   await refuse({ capabilities: [] }, /Offer at least one passage of Cognition’s knowledge, copied exactly/);
-  await refuse({ sourceDates: 'asked' }, /Say in one plain sentence why the copy has to give the day a source was published/);
   assert.deepEqual([unasked.sent.length, existsSync(join(storeDir, 'outreach', domain + '.json'))], [0, false]);
 
   // With Prose not set up nothing is written, and no version is saved: there is no draft of a model's to save.
@@ -193,8 +189,8 @@ test('Prose writes only to a published person, from published findings and Cogni
   assert.deepEqual([off.written, off.saved, off.processing, off.parts, off.detail, off.copy, off.email], [false, false, 'skipped', { email: 'skipped', linkedin: 'skipped' }, 'Prose is not set up: PROSE_API_KEY is not set.', undefined, undefined]);
   assert.match(off.note, /^No version was saved and nothing was sent\. Prose was not asked, and `detail` says why\. .* Write no draft yourself\./);
 
-  // What Prose writes is held to the brief. A text that cannot be kept goes back to Prose once with what
-  // was wrong, and when that one cannot be kept either nothing is saved.
+  // What Prose writes is read for the form of a message, and for nothing else. A text that is not one
+  // goes back to Prose once with what was wrong, and when that one is not one either nothing is saved.
   const unkept = async (texts, over = {}) => {
     const { sent, prose: asked } = standIn(texts);
     return { answer: await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PROOF], ...over }, { knowledge, prose: asked }), sent };
@@ -208,11 +204,6 @@ test('Prose writes only to a published person, from published findings and Cogni
     [{ ...TEXT, linkedin: NOTE + ' really'.repeat(40) }, 'linkedin', /^The LinkedIn text could not be kept\. The LinkedIn note is \d+ characters and the limit is 300\.$/],
     [swapNote('Ada', '[Name]'), 'linkedin', /It still has a placeholder in it\.$/],
     [swapNote('Ada', '{Name}'), 'linkedin', /It is not a message to a prospect: the copy holds working notes\.$/],
-    // A figure nothing in the brief states, a name it does not hold, and a link nobody gave.
-    [swapNote('Would value connecting.', 'Wayfair merged 40,000+ Devin PRs.'), 'linkedin', /These figures are in it and in nothing it rests on: 40000\.$/],
-    [swapNote('stood out', 'across 900 repositories stood out'), 'linkedin', /nothing it rests on: 900\.$/],
-    [swapNote('Would value connecting.', 'I hear Wayfair did the same.'), 'linkedin', /It names what nothing it rests on names: Wayfair\.$/],
-    [swapNote('Would value connecting.', 'More at https://devin.ai/customers if useful.'), 'linkedin', /It holds a link, and the rep gave none to use\.$/],
   ]) {
     const { answer, sent } = await unkept(texts);
     assert.deepEqual([answer.written, answer.saved, answer.processing, answer.parts, answer.copy], [false, false, 'refused', { email: 'written', linkedin: 'written', [part]: 'refused' }, undefined], String(why));

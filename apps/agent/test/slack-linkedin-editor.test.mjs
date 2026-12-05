@@ -91,15 +91,15 @@ function prose(note = NOTE) {
   return { sent, env: { PROSE_API_KEY: 'test-key' }, http };
 }
 const WRITER = prose();
-const CHECKED = 'Each statement is the engineering blog’s or the Itaú passage’s, attributed as its source has it.';
-// A version as outreach returns one: Prose wrote it, and the review approved both parts on the finding
-// and the one passage it states. `over` is what the specialist passes beside the person.
+// A version as outreach returns one: Prose wrote it from the finding and the one passage it was offered,
+// and what it wrote is the copy from that write on. `over` is what the specialist passes beside the person.
 async function written(domain, over = {}, asProse = WRITER) {
   const made = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PASSAGE], ...over }, { knowledge, prose: asProse });
   assert.equal(made.written, true, made.detail);
-  return { ...made, ...(await outreach.reviewDraft(domain, 'ada-lovelace', { findings: [JAVA], proof: { quote: PASSAGE }, email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED } }, undefined, made.id)) };
+  assert.deepEqual([made.processing, made.findings, made.copy], ['written', [JAVA], { subject: made.email.subject, body: made.email.body, linkedin: made.linkedin }]);
+  return made;
 }
-// An account with one saved draft to Ada, which Prose wrote and the review approved.
+// An account with one saved draft to Ada, which Prose wrote.
 async function drafted(domain) {
   await researched(domain);
   return written(domain);
@@ -322,7 +322,7 @@ test('what is wrong with a LinkedIn text is said to the rep, their text is kept,
   let offer = await readOffer(id);
   assert.deepEqual([await versions(domain), WRITER.sent.length, hooks.length, account.calls.length, offer.text, offer.draft, offer.edit.state, offer.edit.body], [['ada-lovelace-v1'], asked, 0, 0, NOTE, 'ada-lovelace-v1', 'problem', withAddress]);
 
-  // A figure nothing cited states: 75 services, where the proof says 59. It looks like a note, so it is
+  // A figure nothing cited states: 75 services, where the copy says 59. It looks like a note, so it is
   // taken for checking, and the save refuses it: the figure is in nothing the version cites and was not
   // in the copy the rep was shown.
   const inflated = EDITED.replace('59 .NET services', '75 .NET services');
@@ -364,11 +364,13 @@ test('an edit of a LinkedIn message is saved as the next version exactly as the 
   assert.equal(WRITER.sent.length, asked);
   assert.deepEqual(Object.keys(deps).sort(), ['http', 'seat', 'settings']);
   // The edit is the next version, word for word. Only the LinkedIn text is the rep's: the email, who it
-  // is to, what it cites and the proof it quotes are the version they edited from. It is recorded as the
-  // rep's own edit of that part, and nothing on it says Prose wrote or reworded it.
+  // is to and what it cites are the version they edited from. It is recorded as the rep's own edit of
+  // that part, and nothing on it says Prose wrote or reworded it. The version it was made from is still
+  // Prose's, with the receipt of the finding and the passage its brief held.
   const [latest, before] = (await outreach.outreachReadback(domain)).drafts;
-  assert.deepEqual([latest.id, latest.version, latest.linkedin, latest.email, latest.findings, latest.proof.quote, latest.to, latest.processing.state, latest.copy.linkedin, latest.copy.body], ['ada-lovelace-v2', 2, EDITED, { subject: SUBJECT, body: BODY }, [JAVA], PASSAGE, before.to, 'edited', EDITED, BODY]);
-  assert.deepEqual([latest.edited.from, latest.edited.part, latest.written, latest.polish, before.written.by, before.processing.state], ['ada-lovelace-v1', 'linkedin', undefined, undefined, 'Prose', 'reviewed']);
+  assert.deepEqual([latest.id, latest.version, latest.linkedin, latest.email, latest.findings, latest.proof, latest.to, latest.processing.state, latest.copy.linkedin, latest.copy.body], ['ada-lovelace-v2', 2, EDITED, { subject: SUBJECT, body: BODY }, [JAVA], undefined, before.to, 'edited', EDITED, BODY]);
+  assert.deepEqual([latest.edited.from, latest.edited.part, latest.written, latest.polish, before.written.by, before.processing.state], ['ada-lovelace-v1', 'linkedin', undefined, undefined, 'Prose', 'written']);
+  assert.deepEqual([before.findings, before.written.given.findings, before.written.given.capabilities.map((entry) => entry.quote), before.written.review, before.copy], [[JAVA], [JAVA], [PASSAGE], undefined, { subject: SUBJECT, body: BODY, linkedin: NOTE }]);
   // No request was opened and no turn was started for it, and the review is of that version now. It is
   // still a message.
   offer = await readOffer(id);
@@ -441,10 +443,10 @@ test('an edited connection note is never reworded: nothing rewrites it on its wa
   assert.deepEqual([update.view_id, update.view.title.text, update.view.submit.text, update.view.blocks.map((block) => block.text.text).slice(1)], [editor.viewId, 'Review note', 'Discard', ['Checked. It stands as you wrote it. Send it from your review in the thread.', EDITED]]);
 
   // The rep then asks the agent for a shorter note. That is a new version, and Prose writes it: its
-  // brief holds the rep's own text as the copy they have, and what it writes is reviewed as ever.
+  // brief holds the rep's own text as the copy they have, and what it writes is the copy as written.
   const asProse = prose(SHORTER);
   const next = await written(domain, { revise: true, direction: 'Make the note shorter.' }, asProse);
-  assert.deepEqual([next.id, next.processing, asProse.sent.map((entry) => entry.kind).sort()], ['ada-lovelace-v3', 'reviewed', ['email', 'linkedin']]);
+  assert.deepEqual([next.id, next.processing, next.copy.linkedin, asProse.sent.map((entry) => entry.kind).sort()], ['ada-lovelace-v3', 'written', SHORTER, ['email', 'linkedin']]);
   assert.match(asProse.sent[0].brief, /THE TEXT THE REP HAS NOW\n[\s\S]*\nLinkedIn: Ada, your post on retiring every Java 8 service by June 30 stood out\.[^\n]* Would be glad to compare notes\./);
   const [revised, edited] = (await outreach.outreachReadback(domain)).drafts;
   assert.deepEqual([revised.written.given.previous, revised.edited, revised.copy.linkedin, edited.linkedin], ['ada-lovelace-v2', undefined, SHORTER, EDITED]);

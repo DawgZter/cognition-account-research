@@ -41,9 +41,9 @@ const move = {
   confirmedAt: at,
   runId: 'run',
 };
-// A version as every version is made: Prose writes it from the server's brief, and the review approves
-// it. Prose is a stand-in that answers with copy to whoever the brief says it is to. The copy has no
-// figure in it and makes no claim about Devin, so nothing but the request bears on what is saved.
+// A version as every version is made: Prose writes it from the server's brief, and what it writes is
+// the copy. Prose is a stand-in that answers with copy to whoever the brief says it is to. The copy has
+// no figure in it and makes no claim about Devin, so nothing but the request bears on what is saved.
 const WHAT = 'Devin is the autonomous software engineer that Cognition operates for engineering teams.';
 const knowledge = [{ source: 'cognition-messaging', snapshot: '2026-12-08', text: WHAT }];
 const copyTo = (name) => ({
@@ -58,12 +58,12 @@ const prose = {
     return Response.json({ choices: [{ message: { content: /LinkedIn/.test(told) ? copy.linkedin : copy.email } }] });
   },
 };
-const CHECKED = 'Each statement is the engineering pages’ own, and is attributed to them.';
 const save = async ({ person = 'nadia-brandt', nowMs } = {}) => {
   const written = await outreach.writeDraft(domain, { person, capabilities: [WHAT] }, { knowledge, prose, nowMs });
   assert.equal(written.written, true, written.detail);
-  const reviewed = await outreach.reviewDraft(domain, person, { findings: ['move'], email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED } }, nowMs, written.id);
-  return { ...written, ...reviewed };
+  // Saved with its copy, as Prose wrote it, citing the one finding its brief held.
+  assert.deepEqual([written.processing, written.findings, written.copy], ['written', ['move'], { subject: written.email.subject, body: written.email.body, linkedin: written.linkedin }]);
+  return written;
 };
 const read = (nowMs) => outreach.outreachReadback(domain, nowMs);
 // How each request stands, the latest first, as a caller of the route reads it.

@@ -3,7 +3,7 @@
 // to the person named, and never the account's recommended outreach, the strongest finding's, another
 // signal's, or one written from an earlier wording of this one. These tests hold that end to end on the
 // agent's side: the key a draft is scoped by, the request, the brief the specialist reads, the brief Prose
-// is sent, the version Prose's text is saved as, its review, a rep's own edit of it and the send.
+// is sent, the version Prose's text is saved as with its copy, a rep's own edit of it and the send.
 // Nothing here reaches a provider: accounts are written straight to a temporary store, and Prose is a
 // replaced request that answers with a text the test gives it and keeps every brief it was sent.
 import test from 'node:test';
@@ -105,7 +105,7 @@ const saved = (domain) => JSON.parse(readFileSync(join(storeDir, 'outreach', dom
 // What the stand-in writes from the signal: a text that opens on the post and states no figure and no
 // day. No model wrote it and no tool is handed it. It is what comes back from Prose's address, so what
 // these tests hold is what the server does around it: which brief it sends, under which key it saves,
-// and what the review may settle.
+// what the version cites, and that the text is its copy as written.
 const SIGNAL_SUBJECT = 'Your agent pilot harness';
 const SIGNAL_BODY = 'Grace, you wrote that your team built an internal harness for the agent pilot. What does reviewing what the agent writes cost the team today?';
 const SIGNAL_NOTE = 'Grace, you wrote that your team built an internal harness for the agent pilot. What does reviewing its output cost you today?';
@@ -131,14 +131,13 @@ function standIn(written = texts()) {
 }
 // Has Prose write a version, as the specialist's tool does. `over` is what the specialist passes.
 const write = (domain, over = {}, written = texts(), asked = standIn(written)) => outreach.writeDraft(domain, { person: GRACE, capabilities: [WHAT], ...over }, { knowledge, nowMs: today, prose: asked.prose });
-const CHECKED = 'Each statement is one the cited passage states, attributed to whoever wrote it.';
-// The specialist's review of a version, approving both parts on the findings given.
-const settle = (domain, id, findings, who = GRACE) => outreach.reviewDraft(domain, who, { findings, email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED } }, today, id);
-// A version that has come through: Prose wrote it, and the review approved it on those findings.
+// A saved version: Prose wrote it, it cites those findings and no other, with the source of each to read
+// it beside, and the text given is its copy as written.
 const through = async (domain, over, findings, written = texts(), asked = standIn(written)) => {
   const made = await write(domain, over, written, asked);
   assert.equal(made.written, true, made.detail);
-  return { ...made, ...(await settle(domain, made.id, findings, over.person)) };
+  assert.deepEqual([made.processing, made.findings, made.references.map((entry) => entry.finding), made.copy], ['written', findings, findings, { subject: written.email.subject, body: written.email.body, linkedin: written.linkedin }]);
+  return made;
 };
 const SIGNAL_MOVED = /it is written from that signal as it reads now/;
 
@@ -226,7 +225,7 @@ test('a signal’s draft is bound to a finding a rep may be shown and a publishe
   assert.equal(signals.standingSignalDraft(await store.readAccount(domain), HARNESS, GRACE).key, bound.key);
 });
 
-test('a draft asked for from a signal that does not lead is that signal’s, from the request to the version Prose wrote and its review', async () => {
+test('a draft asked for from a signal that does not lead is that signal’s, from the request to the version Prose wrote and the copy a rep is shown', async () => {
   const domain = 'signal.example';
   await researched(domain);
   const account = await store.readAccount(domain);
@@ -294,7 +293,9 @@ test('a draft asked for from a signal that does not lead is that signal’s, fro
   // not the recommendation, though Grace has one.
   const asked = standIn();
   const written = await write(domain, { finding: HARNESS, findingVersion: bound.version }, texts(), asked);
-  assert.deepEqual([written.written, written.processing, written.findings, written.to.name, written.recommendationKey, written.copy], [true, 'waiting', [HARNESS], 'Grace Hopper', undefined, undefined]);
+  // What it wrote is the version's copy from this write on, and the answer carries no key.
+  const SIGNAL_COPY = { subject: SIGNAL_SUBJECT, body: SIGNAL_BODY, linkedin: SIGNAL_NOTE };
+  assert.deepEqual([written.written, written.processing, written.findings, written.to.name, written.recommendationKey, written.copy], [true, 'written', [HARNESS], 'Grace Hopper', undefined, SIGNAL_COPY]);
   assert.deepEqual([asked.sent.map((entry) => entry.kind).sort(), new Set(asked.sent.map((entry) => entry.brief)).size], [['email', 'linkedin'], 1]);
   const sentBrief = asked.sent[0].brief;
   assert.match(sentBrief, /The rep asked for a message from this one finding, so the message opens on it, also where it has aged: on what its own sources say, in the company’s terms, to this person\. Write no general pitch in its place\./);
@@ -302,10 +303,8 @@ test('a draft asked for from a signal that does not lead is that signal’s, fro
   assert.match(sentBrief, /Written by Grace Hopper, who is the person you are writing to\.[^\n]*\n   Passage: “We built an internal harness for the agent pilot\.”/);
   assert.doesNotMatch(sentBrief, /Java 8|WHAT THE ACCOUNT RESEARCH RECOMMENDS RAISING|Ask Grace how|the rep chose them/);
   assert.equal(sentBrief.match(/\n\d+\. [^\n]+\n[^\n]*\n   How it stands today:/g).length, 1, 'one finding, and no other');
-  // The evidence handed to the review is that finding, and says what the text is held to.
-  assert.deepEqual([written.evidence.findings.map((entry) => entry.id), written.evidence.recommended, written.evidence.signal.finding], [[HARNESS], undefined, HARNESS]);
-  assert.match(written.evidence.signal.read, /The rep asked for this draft from this one finding\. The text opens on it/);
-  assert.doesNotMatch(written.evidence.signal.read, /the rep chose them/);
+  // What the rep is given to read it beside is that finding's own source, and no other.
+  assert.deepEqual(written.references.map((entry) => [entry.finding, entry.title, entry.url]), [[HARNESS, harness.title, 'https://' + POST]]);
 
   // The version says which signal, and holds what its brief held: that finding and no recommendation.
   const version = saved(domain).drafts.at(-1);
@@ -314,28 +313,32 @@ test('a draft asked for from a signal that does not lead is that signal’s, fro
   const listed = (id) => saved(domain).requests.find((entry) => entry.id === id).drafts;
   assert.deepEqual([listed(fromSignal.request.id), listed(recommended.request.id), listed(plain.request.id)], [[written.id], [], []]);
 
-  // The review settles it on the signal's own finding and on no other.
-  await assert.rejects(settle(domain, written.id, [JAVA]), /Not findings this text was written from: platform-is-retiring-its-java-8-services/);
-  await assert.rejects(settle(domain, written.id, [JAVA, HARNESS]), /Not findings this text was written from/);
-  const reviewed = await settle(domain, written.id, [HARNESS]);
-  assert.deepEqual([reviewed.processing, reviewed.findings, reviewed.copy], ['reviewed', [HARNESS], { subject: SIGNAL_SUBJECT, body: SIGNAL_BODY, linkedin: SIGNAL_NOTE }]);
-  // It is the last draft in the signal's brief, and in nobody else's selection.
-  assert.equal((await outreach.outreachBrief(domain, GRACE, today, undefined, from)).lastDraft.id, written.id);
+  // Read back, and read to send, it is that text on the signal's own finding and on no other, with
+  // nothing between the write and the rep.
+  const [shown] = (await outreach.outreachReadback(domain)).drafts;
+  assert.deepEqual([shown.id, shown.processing.state, shown.findings, shown.copy], [written.id, 'written', [HARNESS], SIGNAL_COPY]);
+  const sendable = await outreach.latestDraft(domain, GRACE);
+  assert.deepEqual([sendable.ready, sendable.draft.id, sendable.draft.findings, sendable.copy], [true, written.id, [HARNESS], SIGNAL_COPY]);
+  // It is the last draft in the signal's brief, with the copy the rep has, and in nobody else's selection.
+  const lastOfSignal = (await outreach.outreachBrief(domain, GRACE, today, undefined, from)).lastDraft;
+  assert.deepEqual([lastOfSignal.id, lastOfSignal.writtenBy, lastOfSignal.processing, lastOfSignal.findings, lastOfSignal.shown, lastOfSignal.notShown], [written.id, 'Prose', 'written', [HARNESS], SIGNAL_COPY, undefined]);
   assert.equal((await outreach.outreachBrief(domain, GRACE, today, advice.version)).lastDraft, undefined);
   const ada = signals.standingSignalDraft(account, HARNESS, ADA);
   const adaBrief = await outreach.outreachBrief(domain, ADA, today, undefined, { finding: HARNESS, version: ada.version });
   assert.deepEqual([adaBrief.ready, adaBrief.contact.key, adaBrief.lastDraft], [true, ADA, undefined]);
   // The finding names Grace and its one source is hers. A rep can still ask for its draft to Ada. The
-  // specialist's brief then says the record ties Ada to none of it, Prose is told the same in its own
-  // brief, with whose words the source is, and so is the review. Grace's own briefs say no such thing.
-  assert.match(adaBrief.signal.read, /The record does not name this person in the finding, and none of its sources is theirs: the rep chose them for it\..*a text that says they said it, own it, lead it or work on it/);
+  // specialist's brief then says the record ties Ada to none of it, and Prose is told the same in its
+  // own brief, with whose words the source is. Grace's own briefs say no such thing.
+  assert.match(adaBrief.signal.read, /The record does not name this person in the finding, and none of its sources is theirs: the rep chose them for it\. Prose is told so, and to write to them about it as something at their company, saying whose words a source is, and not as something they said, own, lead or work on\./);
   assert.doesNotMatch(brief.signal.read, /the rep chose them/);
   const toAda = standIn(texts({ email: { subject: 'The agent pilot harness', body: 'Ada, Grace Hopper wrote that the platform team built an internal harness for the agent pilot. Is what reviewing an agent’s output costs something you look at?' }, linkedin: 'Ada, Grace Hopper wrote that the platform team built an internal harness for the agent pilot. Is review cost something you look at?' }));
   const forAda = await write(domain, { person: ADA, finding: HARNESS, findingVersion: ada.version }, undefined, toAda);
   assert.equal(forAda.written, true, forAda.detail);
   assert.match(toAda.sent[0].brief, /The record does not name this person in the finding, and none of its sources is theirs: the rep chose them for it\. Write to them about it as something at their company, and say whose words a source is\. Do not write that they said it, own it, lead it or work on it, and ask no question that assumes they do\./);
   assert.match(toAda.sent[0].brief, /Written by Grace Hopper, who is not the person you are writing to\./);
-  assert.match(forAda.evidence.signal.read, /the rep chose them for it\. A text that says they said it, own it, lead it or work on it/);
+  // The version to Ada is saved with its copy like any other, under her own key for the signal, citing
+  // that finding and its source.
+  assert.deepEqual([forAda.processing, forAda.findings, forAda.references.map((entry) => [entry.finding, entry.url]), forAda.copy.body], ['written', [HARNESS], [[HARNESS, 'https://' + POST]], 'Ada, Grace Hopper wrote that the platform team built an internal harness for the agent pilot. Is what reviewing an agent’s output costs something you look at?']);
   assert.deepEqual([saved(domain).drafts.at(-1).id, saved(domain).drafts.at(-1).recommendationKey], ['ada-lovelace-v1', ada.key]);
 
   // A version written for the recommendation afterwards does not become the signal's, nor the other way.
@@ -358,27 +361,31 @@ test('a draft from a signal never starts from a draft written for the person in 
   const domain = 'general.example';
   await researched(domain);
   const bound = signals.standingSignalDraft(await store.readAccount(domain), HARNESS, GRACE);
-  // A draft to Grace in general, with nothing selected: it has come through, and it is the latest to her.
-  const general = await through(domain, {}, [HARNESS]);
-  assert.deepEqual([general.processing, saved(domain).drafts.at(-1).recommendationKey], ['reviewed', undefined]);
+  // A draft to Grace in general, about the same finding, with nothing selected: it has its copy, in
+  // words of its own, and it is the latest to her.
+  const GENERAL = { email: { subject: 'Reviewing what agents write', body: 'Grace, the harness your team built for the agent pilot caught my eye. Would it help to compare notes on how other platform teams review what an agent writes?' }, linkedin: 'Grace, the harness your team built for the agent pilot caught my eye. Would value connecting.' };
+  const general = await through(domain, { findings: [HARNESS] }, [HARNESS], GENERAL);
+  assert.deepEqual([general.processing, saved(domain).drafts.at(-1).recommendationKey], ['written', undefined]);
 
   // The signal's draft is asked for as a revision. No version was written from the signal yet, so there
   // is no copy of its own to change, and the general one is not handed on in its place.
   const asked = standIn();
   const first = await write(domain, { finding: HARNESS, findingVersion: bound.version, revise: true }, texts(), asked);
   assert.equal(first.written, true, first.detail);
-  assert.doesNotMatch(asked.sent[0].brief, /THE TEXT THE REP HAS NOW|A TEXT THAT WAS NOT USED/);
+  assert.doesNotMatch(asked.sent[0].brief, /THE TEXT THE REP HAS NOW|caught my eye/);
   assert.deepEqual([saved(domain).drafts.at(-1).recommendationKey, saved(domain).drafts.at(-1).written.given.previous], [bound.key, undefined]);
-  // The review sets it aside. The signal's brief then gives that version as its last one, with none of
-  // its text, and never the general one, which is the only version to her a rep has been shown.
-  await outreach.reviewDraft(domain, GRACE, { email: { decision: 'reject', reason: 'It opens on a general pitch and not on the post.' }, linkedin: { decision: 'approve', reason: CHECKED } }, today, first.id);
-  const rejectedBrief = await outreach.outreachBrief(domain, GRACE, today, undefined, { finding: HARNESS, version: bound.version });
-  assert.deepEqual([rejectedBrief.lastDraft.id, rejectedBrief.lastDraft.processing, rejectedBrief.lastDraft.shown], [first.id, 'rejected', undefined]);
-  // A text the review set aside is shown to Prose again only for the same signal.
+  // What Prose wrote from the signal is that version's copy at once. The signal's brief gives it as its
+  // last one, with that text, and never the general one.
+  const SIGNAL_COPY = { subject: SIGNAL_SUBJECT, body: SIGNAL_BODY, linkedin: SIGNAL_NOTE };
+  const signalBrief = await outreach.outreachBrief(domain, GRACE, today, undefined, { finding: HARNESS, version: bound.version });
+  assert.deepEqual([first.processing, first.copy, signalBrief.lastDraft.id, signalBrief.lastDraft.processing, signalBrief.lastDraft.shown], ['written', SIGNAL_COPY, first.id, 'written', SIGNAL_COPY]);
+  // A change the rep then asks for starts from the signal's own copy, and from nothing of the general one.
   const again = standIn();
-  await write(domain, { finding: HARNESS, findingVersion: bound.version }, texts(), again);
-  assert.match(again.sent[0].brief, /A TEXT THAT WAS NOT USED[\s\S]*It opens on a general pitch and not on the post\./);
-  assert.equal(saved(domain).drafts.at(-1).written.given.unused, first.id);
+  const second = await write(domain, { finding: HARNESS, findingVersion: bound.version, revise: true }, texts(), again);
+  assert.equal(second.written, true, second.detail);
+  assert.ok(again.sent[0].brief.includes('THE TEXT THE REP HAS NOW') && again.sent[0].brief.includes(SIGNAL_BODY));
+  assert.doesNotMatch(again.sent[0].brief, /caught my eye/);
+  assert.deepEqual([saved(domain).drafts.at(-1).recommendationKey, saved(domain).drafts.at(-1).written.given.previous], [bound.key, first.id]);
 });
 
 test('a draft written from a signal is that signal’s only while the signal reads as it did', async () => {
@@ -389,8 +396,8 @@ test('a draft written from a signal is that signal’s only while the signal rea
   const selection = { finding: HARNESS, findingVersion: before.version };
   await outreach.claimDraftRequest(domain, GRACE, today, before.key);
   const written = await through(domain, selection, [HARNESS]);
-  // Read back, it is the signal's draft with the copy its review approved.
-  assert.equal((await outreach.outreachReadback(domain)).drafts[0].copy.body, written.copy.body);
+  // Read back, it is the signal's draft with the copy Prose wrote.
+  assert.deepEqual([(await outreach.outreachReadback(domain)).drafts[0].copy.body, written.copy.body], [SIGNAL_BODY, SIGNAL_BODY]);
 
   // A refresh confirms the finding as it was: the same key, and the version stands.
   await store.updateAccount(domain, (account) => {
@@ -401,13 +408,13 @@ test('a draft written from a signal is that signal’s only while the signal rea
   assert.equal(signals.standingSignalDraft(await store.readAccount(domain), HARNESS, GRACE).key, before.key);
   assert.equal((await outreach.outreachBrief(domain, GRACE, today, undefined, from)).lastDraft.id, written.id);
   assert.equal((await outreach.latestDraft(domain, GRACE)).ready, true);
-  // A second version is written from it and waits for its review.
-  const waiting = await write(domain, { ...selection, revise: true });
-  assert.deepEqual([waiting.written, waiting.processing], [true, 'waiting']);
+  // A second version is written from it, and is the copy to send while the signal reads as it did.
+  const second = await write(domain, { ...selection, revise: true });
+  assert.deepEqual([second.written, second.processing, (await outreach.latestDraft(domain, GRACE)).draft.id], [true, 'written', second.id]);
 
   // The research publishes the finding again with what a later post says. The page now shows another
   // passage, so the versions written from the earlier one are no longer this signal's drafts: its brief
-  // is refused, nothing more is written or reviewed under it, and it is not sent.
+  // is refused, nothing more is written under it, and neither is sent.
   await store.updateAccount(domain, (account) => {
     const held = account.signals.findings.find((entry) => entry.id === HARNESS);
     held.summary = 'A later post says the harness was retired.';
@@ -419,15 +426,16 @@ test('a draft written from a signal is that signal’s only while the signal rea
   const unasked = standIn();
   await assert.rejects(write(domain, selection, texts(), unasked), SIGNAL_MOVED);
   assert.equal(unasked.sent.length, 0);
-  await assert.rejects(settle(domain, waiting.id, [HARNESS]), /The signal this copy was written from changed or was withdrawn/);
-  await assert.rejects(outreach.reviewDraft(domain, GRACE, { email: { decision: 'reject', reason: 'The post now says the harness was retired.' }, linkedin: { decision: 'reject', reason: 'The post now says the harness was retired.' } }, today, waiting.id), /The signal this copy was written from changed or was withdrawn/);
+  // What Prose wrote was the copy while the signal stood. It is the signal that withholds it now, for
+  // the latest version and the one before it alike, and nothing of either is handed to a send.
   const stale = await outreach.latestDraft(domain, GRACE);
-  assert.deepEqual([stale.ready, /^The latest draft to Grace Hopper is not sent\. It was written from a signal that has since changed or been withdrawn\./.test(stale.note)], [false, true]);
+  assert.deepEqual([stale.ready, /^The latest draft to Grace Hopper is not sent\. It was written from a signal that has since changed or been withdrawn\./.test(stale.note), stale.copy, stale.draft], [false, true, undefined, undefined]);
+  assert.doesNotMatch(JSON.stringify(stale), /internal harness|reviewing what the agent writes/);
   // Read back, both versions are history, the latest first: each says the signal moved, and neither has
-  // copy. The one that was waiting carries nothing of what Prose wrote for it.
-  const [unsettled, historical] = (await outreach.outreachReadback(domain)).drafts;
-  assert.deepEqual([unsettled.id, unsettled.copy, unsettled.email.body, unsettled.linkedin, historical.id, historical.copy], [waiting.id, undefined, '', '', written.id, undefined]);
-  for (const entry of [unsettled, historical]) assert.match(entry.replaced, /signal/);
+  // copy.
+  const [later, historical] = (await outreach.outreachReadback(domain)).drafts;
+  assert.deepEqual([later.id, later.copy, historical.id, historical.copy], [second.id, undefined, written.id, undefined]);
+  for (const entry of [later, historical]) assert.match(entry.replaced, /signal/);
   // The signal as it reads now starts from nothing: no earlier copy is handed to its brief, or to Prose.
   const next = await outreach.outreachBrief(domain, GRACE, today, undefined, { finding: HARNESS, version: after.version });
   assert.deepEqual([next.ready, next.lastDraft, next.findings[0].sources[0].passage], [true, undefined, 'We built an internal harness for the agent pilot, and have since retired it.']);
@@ -437,7 +445,7 @@ test('a draft written from a signal is that signal’s only while the signal rea
   assert.doesNotMatch(renewed.sent[0].brief, /THE TEXT THE REP HAS NOW|What does reviewing what the agent writes cost/);
   assert.match(renewed.sent[0].brief, /Passage: “We built an internal harness for the agent pilot, and have since retired it\.”/);
   // Nothing was deleted or rewritten for any of this.
-  assert.deepEqual(saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey]), [[written.id, before.key], [waiting.id, before.key], [fresh.id, after.key]]);
+  assert.deepEqual(saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey]), [[written.id, before.key], [second.id, before.key], [fresh.id, after.key]]);
 });
 
 test('a recommendation that links a verified post and a draft from the signal that rests on the same post are two drafts, each read by its own rule', async () => {
@@ -483,9 +491,10 @@ test('a recommendation that links a verified post and a draft from the signal th
   assert.doesNotMatch(advised.sent[0].brief, /Grace built an internal harness for the agent pilot\n/);
   assert.doesNotMatch(signalled.sent[0].brief, /The recommendation links these posts|WHAT THE ACCOUNT RESEARCH RECOMMENDS RAISING|Java 8/);
   assert.match(signalled.sent[0].brief, /\n   Passage: “We built an internal harness for the agent pilot\.”/);
-  // The review of the recommendation's draft is handed the post as evidence, and the version records that
-  // its brief held one. The signal's holds none.
-  assert.deepEqual([forAdvice.evidence.posts, forSignal.evidence.posts], [[{ author: 'Grace Hopper', date: harness.date, passage: harness.sources[0].passage }], undefined]);
+  // A post is not a finding: each version still cites a published finding, and gives that finding's
+  // source to read it beside. The recommendation's version records that its brief held a post, and the
+  // signal's that it held none.
+  assert.deepEqual([forAdvice.references.map((entry) => [entry.finding, entry.url]), forSignal.references.map((entry) => [entry.finding, entry.url])], [[[JAVA, java.sources[0].url]], [[HARNESS, 'https://' + POST]]]);
   assert.deepEqual(saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey, entry.written.given.posts, entry.written.given.recommended]), [[forAdvice.id, adviceKey, true, true], [forSignal.id, bound.key, undefined, undefined]]);
   const last = async () => [(await outreach.outreachBrief(domain, GRACE, today, signals.standingOutreach(await store.readAccount(domain), today, GRACE)?.version)).lastDraft?.id, (await outreach.outreachBrief(domain, GRACE, today, undefined, from)).lastDraft?.id];
   assert.deepEqual(await last(), [forAdvice.id, forSignal.id]);
@@ -536,7 +545,7 @@ test('a rep’s own edit of a signal’s draft is saved as that signal’s, word
   // written from the harness signal, which is the latest version to her and the one a review shows.
   const forAdvice = await through(domain, { recommendationVersion: advice.version }, [JAVA], FOR_ADVICE);
   const forSignal = await through(domain, selection, [HARNESS]);
-  assert.deepEqual([forAdvice.processing, forSignal.processing, forSignal.id], ['reviewed', 'reviewed', 'grace-hopper-v2']);
+  assert.deepEqual([forAdvice.processing, forSignal.processing, forSignal.id], ['written', 'written', 'grace-hopper-v2']);
 
   // The rep edits the email of the signal's draft. The edit is the signal's next version: under the
   // signal's key, citing the finding first, and with nothing of her recommendation, though she has one.
@@ -569,13 +578,13 @@ test('a rep’s own edit of a signal’s draft is saved as that signal’s, word
   // signal's own brief, with the rep's text handed to it as the copy they have.
   const asked = standIn();
   const next = await write(domain, { ...selection, revise: true, direction: 'Make it shorter.' }, texts(), asked);
-  assert.deepEqual([next.written, next.id, next.processing, asked.sent.length], [true, 'grace-hopper-v5', 'waiting', 2]);
+  assert.deepEqual([next.written, next.id, next.processing, next.copy.body, asked.sent.length], [true, 'grace-hopper-v5', 'written', SIGNAL_BODY, 2]);
   assert.match(asked.sent[0].brief, /THE TEXT THE REP HAS NOW\n[^\n]*\nSubject: Your agent pilot harness\n[^\n]*What would make reviewing its output quicker for the team\?/);
   assert.deepEqual([saved(domain).drafts.at(-1).recommendationKey, saved(domain).drafts.at(-1).written.given.previous, saved(domain).drafts.at(-1).edited], [bound.key, second.draft, undefined]);
-  // What Prose wrote waits for its review like any version, and an edit is not saved over it meanwhile.
+  // What Prose wrote is the latest version from the moment it is saved, so an edit made from the
+  // earlier review is not saved over it.
   const early = await outreach.saveRevision(domain, { draft: forSignal.id, own: second.draft }, { subject: SIGNAL_SUBJECT, body }, { nowMs: today });
-  assert.deepEqual([early.ok, early.reason], [false, 'superseded']);
-  await settle(domain, next.id, [HARNESS]);
+  assert.deepEqual([early.ok, early.reason, (await outreach.latestDraft(domain, GRACE)).draft.id], [false, 'superseded', next.id]);
 
   // The signal changes. An edit of the draft written from it is not saved, under any selection, and the
   // rep is told it is the signal that moved.

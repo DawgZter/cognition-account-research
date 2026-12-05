@@ -11,17 +11,17 @@ const knowledge = knowledgeFrom({ 'cognition-messaging': messaging, 'cognition-p
 
 // Prose writes the draft, from a brief the server makes out of the saved records (lib/outreach.ts). This
 // tool takes no copy: the specialist hands over who it is to, the passages of Cognition's knowledge to
-// offer and the rep's own words, and gets back what Prose wrote, to review. Nothing of it is shown to a
-// rep until review_draft has settled it. It sends nothing to the contact.
+// offer and the rep's own words, and gets back what Prose wrote as `copy`, which is what the rep is
+// shown. Nothing checks that text against the sources, here or after. It sends nothing to the contact.
 //
 // Who is writing is read here and not from the model: the name on the identity of the turn that asked,
 // which a delegated task runs with, and only where a signed Slack message gave it (repName). A draft
 // asked for from the account page has no rep to name, and its brief names none.
-const WROTE = { waiting: 'Draft written, ready to check', failed: 'Prose did not answer', skipped: 'Prose was not asked', refused: 'Draft could not be kept' } as const;
+const WROTE = { written: 'Draft written', failed: 'Prose did not answer', skipped: 'Prose was not asked', refused: 'Draft could not be saved' } as const;
 export default defineTool({
   description: outreachTools.write_draft.description,
   inputSchema: outreachTools.write_draft.inputSchema,
-  label: { start: () => 'Prose is writing the draft', complete: (_input, output) => WROTE[(output as { processing?: keyof typeof WROTE } | undefined)?.processing ?? 'waiting'] ?? 'Draft written' },
+  label: { start: () => 'Prose is writing the draft', complete: (_input, output) => WROTE[(output as { processing?: keyof typeof WROTE } | undefined)?.processing ?? 'written'] ?? 'Draft written' },
   // The session is the top one of this turn: the specialist has Prose write as a subagent, and the
   // account's research run is recorded under the session that started it. It lets the write mark a
   // version as the draft a research run wrote itself (lib/outreach.ts). It comes from the turn and from

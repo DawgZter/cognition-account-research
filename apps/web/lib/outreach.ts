@@ -2,12 +2,12 @@
 // an account imports this, client components never do.
 //
 // Prose writes the draft, for the agent’s outreach specialist (apps/agent/agent/subagents/outreach): one
-// email and one LinkedIn note to one published person, from a brief of the record, checked against its
-// sources by the specialist and saved beside the account. Nothing is written here. This side does two
-// things for the popup on the overview:
-//   - it reads the saved drafts and says what the popup shows of them (draftView). A version is shown only
-//     once the agent has checked what Prose wrote and approved it (standing), so the popup is never handed
-//     a text nobody reviewed, nor one the review rejected. A version saved the earlier way, when a model
+// email and one LinkedIn note to one published person, from a brief of the record, saved beside the
+// account as Prose wrote it. Nothing is written here. This side does two things for the popup on the
+// overview:
+//   - it reads the saved drafts and says what the popup shows of them (draftView). A version Prose wrote
+//     is shown as Prose wrote it, from the moment it is saved (standing): nothing checks it against its
+//     sources first, and none is held back for what it says. A version saved the earlier way, when a model
 //     wrote the draft and Prose reworded it, is shown where its own record shows it came through then;
 //   - it asks the agent for a draft to the person the page recommends, through the agent’s own route.
 // Nothing here sends a message or connects to a mailbox. The rep copies the text.
@@ -50,9 +50,10 @@ export type SavedDraft = {
   linkedin?: string;
   // Ids of the published findings it rests on.
   findings?: string[];
-  // On every version Prose wrote. `email` and `linkedin` above are then what Prose wrote, and `review`
-  // holds the agent's decision on each: approve, correct or reject. `subject`, `email` and `linkedin` here
-  // are set only by a correction, and are then the copy. See `standing`.
+  // On every version Prose wrote. `email` and `linkedin` above are then what Prose wrote, which is the
+  // copy. The rest is only on a version saved while the agent reviewed that text against its sources.
+  // Nothing writes it now and nothing reads it: `review` held its decision on each part, and `subject`,
+  // `email` and `linkedin` here were a text it put in place of a part. See `standing`.
   written?: {
     at?: string;
     review?: Partial<Record<Part, { decision?: string }>>;
@@ -96,10 +97,11 @@ export function parseOutreach(text: string | null): OutreachDoc | null {
 
 // ---------------------------------------------------------------- What the popup shows
 export type ShownDraft = { id: string; at: string; subject: string; body: string; linkedin: string; to: { email?: string; linkedin?: string; linkedinHref?: string }; findings: string[] };
-// `writing` is a request still being answered, or a version whose rewrite the agent is still checking.
+// `writing` is a request still being answered, or an earlier version whose rewrite was being checked.
 // `last` is why there is no new copy: how the latest request ended when it saved no version, where
-// declined is the agent's own reason for not drafting, or that the latest version has not been through
-// Prose and its review. A fresh recommendation is eligible for one automatic draft request.
+// declined is the agent's own reason for not drafting, or that the latest version is one from before
+// Prose wrote the copy that never came through. A fresh recommendation is eligible for one automatic
+// draft request.
 export type DraftView = { draft?: ShownDraft; writing: boolean; fresh: boolean; last?: { status: 'declined' | 'failed' | 'stopped'; reason: string } };
 
 // The agent reads a request still open after this long as one whose turn never reported its end
@@ -113,16 +115,15 @@ const profile = (url: unknown) => {
   return /^https:\/\/([a-z0-9-]+\.)?linkedin\.com\//i.test(href) ? { linkedin: href.replace(/^https:\/\/(www\.)?/i, '').replace(/[?#].*$/, '').replace(/\/$/, ''), linkedinHref: href } : {};
 };
 
-// Where a saved version stands. Prose writes a draft from a brief the agent's server makes, and the agent
-// checks every statement of it against its sources before a rep is shown anything. This is the same
+// Where a saved version stands. Prose writes a draft from a brief the agent's server makes, and what it
+// wrote is the copy: nothing checks it against its sources before a rep is shown it. This is the same
 // reading the agent makes of the record (processingOf in apps/agent/lib/outreach.ts), held here because
 // the page reads the document itself.
 //
 // Of a version Prose wrote, which has a `written` record:
-//   ready     the agent's review approved both parts, as written or corrected
-//   waiting   the agent has not reviewed it
-//   rejected  the review found that a part says what the sources do not
-// A decision this side does not know is read as none, so the version waits.
+//   ready     Prose wrote it. That is all it takes
+// A version saved while the agent still reviewed the text is read the same, whatever that review
+// recorded: one it never reviewed and one it rejected are shown as Prose wrote them.
 //
 // Of a version that is a rep's own edit of the email they were shown, which has an `edited` record and
 // neither of the other two:
@@ -140,7 +141,7 @@ const profile = (url: unknown) => {
 //
 // Only a version that is `ready` has copy. Nothing is migrated: each saved version is as it was, and an
 // earlier one that never came through is replaced by a new version, which Prose writes.
-export type DraftStanding = 'ready' | 'waiting' | 'failed' | 'skipped' | 'rejected';
+export type DraftStanding = 'ready' | 'waiting' | 'failed' | 'skipped';
 const PARTS = ['email', 'linkedin'] as const;
 type SavedPolish = NonNullable<SavedDraft['polish']>;
 // Whether a record with no `parts` shows for itself that one part came through Prose and the review. The
@@ -153,11 +154,8 @@ export function standing(draft: SavedDraft): DraftStanding {
   const written = draft.written;
   // A rep's own edit: the agent saves one only from a version that was ready, with this record alone.
   if (draft.edited && typeof draft.edited === 'object' && !written && !draft.polish) return 'ready';
-  if (written && typeof written === 'object') {
-    const decisions = PARTS.map((part) => written.review?.[part]?.decision);
-    if (decisions.includes('reject')) return 'rejected';
-    return decisions.every((decision) => decision === 'approve' || decision === 'correct') ? 'ready' : 'waiting';
-  }
+  // A version Prose wrote has its copy from the write that saved it. No review is read for it.
+  if (written && typeof written === 'object') return 'ready';
   const polish = draft.polish;
   const parts = polish?.parts;
   if (!parts || typeof parts !== 'object') {
@@ -170,16 +168,16 @@ export function standing(draft: SavedDraft): DraftStanding {
   if (results.some((result) => !['candidate', 'unchanged', 'refused', 'skipped'].includes(result ?? ''))) return 'failed';
   return results.includes('skipped') ? 'skipped' : 'ready';
 }
-// What the popup says of a latest version that has no copy. The draft's own text is not part of it.
+// What the popup says of a latest version that has no copy. That is only ever a version from before
+// Prose wrote the copy. The draft's own text is not part of it.
 const HELD: Record<Exclude<DraftStanding, 'ready'>, string> = {
   waiting: 'The draft was written, but its check did not finish.',
-  rejected: 'The draft was written, but its check found a claim the sources do not support, so it is not ready to use.',
   failed: 'The draft was written, but Prose did not answer, so it is not ready to use.',
   skipped: 'The draft was written, but it has not been through Prose, so it is not ready to use.',
 };
-// What Prose wrote is reviewed in the turn that saved it, within moments. For this long after it was
-// written, a version still waiting is read as one being checked now, as it is when the draft was asked
-// for somewhere that records no request, such as a Slack thread.
+// A rewrite of an earlier version was reviewed in the turn that saved it, within moments. For this long
+// after it was saved, such a version still waiting is read as one being checked now. A version Prose
+// wrote never waits: it is ready when it is saved.
 export const CHECK_MS = 3 * 60_000;
 
 // Same wire format as Eve's admission and save paths. Republishing unchanged advice keeps the key.
@@ -200,9 +198,10 @@ export function draftView(doc: OutreachDoc | null, person: string, onPage: (find
   const latest = [...mine].sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
   const cited = Array.isArray(latest?.findings) ? latest.findings : [];
   const held = latest ? standing(latest) : 'ready';
-  // A correction of what Prose wrote, or a reviewed rewrite on an earlier version, stands in for the part.
-  const settled = latest?.written ?? latest?.polish;
-  const copy = latest && held === 'ready' ? { subject: said(latest.written?.subject) || said(latest.email?.subject), body: said(settled?.email) || said(latest.email?.body), linkedin: said(settled?.linkedin) || said(latest.linkedin) } : null;
+  // What Prose wrote is the copy, as saved: a text a review once put in place of a part is not read.
+  // On an earlier version a reviewed rewrite stands in for the part it was accepted for.
+  const settled = latest?.written ? undefined : latest?.polish;
+  const copy = latest && held === 'ready' ? { subject: said(latest.email?.subject), body: said(settled?.email) || said(latest.email?.body), linkedin: said(settled?.linkedin) || said(latest.linkedin) } : null;
   const matchesEvidence = !selected?.findings.length || selected.findings.includes(cited[0]);
   const stands = Boolean(copy?.subject && copy.body && copy.linkedin && matchesEvidence && cited.length && cited.every((id) => typeof id === 'string' && onPage(id)));
   const draft: ShownDraft | undefined =
@@ -211,8 +210,8 @@ export function draftView(doc: OutreachDoc | null, person: string, onPage: (find
   // Personless requests only applied to the legacy, unscoped workflow.
   const asked = (doc?.requests ?? []).filter((request) => request && request.recommendationKey === selected?.key && (request.person === person || (!selected && !request.person)));
   const stale = (request: SavedRequest) => request.status === 'open' && nowMs - Date.parse(request.at) > OPEN_MS;
-  // A version still waiting is being checked while the turn that saved it has not ended and Prose wrote
-  // it moments ago. Once a request that lists the version has ended, its turn is over.
+  // An earlier version still waiting is being checked while the turn that saved it has not ended and it
+  // was saved moments ago. Once a request that lists the version has ended, its turn is over.
   const over = Boolean(latest && asked.some((request) => request.status !== 'open' && Array.isArray(request.drafts) && request.drafts.includes(latest.id)));
   const checking = Boolean(latest && held === 'waiting' && !over && nowMs - Date.parse(latest.written?.at ?? latest.polish?.at ?? latest.at) < CHECK_MS);
   const writing = asked.some((request) => request.status === 'open' && !stale(request)) || checking;
@@ -234,7 +233,7 @@ export function draftView(doc: OutreachDoc | null, person: string, onPage: (find
   // Selected drafts predate the mandatory Prose gate. A completed request then could save
   // unreviewed copy without any part results. The first request admitted under the gate
   // consumes this automatic retry, even when it finishes without bringing the version through.
-  // A version Prose wrote is never one of those: one that waits or was rejected says so, and the rep asks again.
+  // A version Prose wrote is never one of those: it is ready as it was saved.
   const needsProse = latest && held !== 'ready' && !latest.written && !latest.polish?.parts && !asked.some((request) => request.proseRequired);
   const fresh = selected
     ? (held === 'ready' || needsProse) && !draft && !writing && (!ended || (Boolean(latest) && ended.status === 'drafted'))

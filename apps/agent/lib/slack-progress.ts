@@ -31,8 +31,8 @@
 //   A tool that looks outside the saved record keeps its own label, which this repository wrote: a web
 //     search, a read of LinkedIn, the competitive reference.
 //
-// A task's row and status say that the task is running and no more. The steps inside it, such as the
-// draft being checked against its sources, are the specialist's own session's events and never reach
+// A task's row and status say that the task is running and no more. The steps inside it, such as
+// Prose being asked for the draft, are the specialist's own session's events and never reach
 // this channel, so no stage is drawn for them: a stage with no event behind it would be a guess.
 //
 // None of this changes what is recorded. Every event reaches the session's own record and its trace as

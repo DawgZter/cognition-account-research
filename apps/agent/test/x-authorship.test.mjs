@@ -104,10 +104,11 @@ test('the rule is one file, kept word for word where the agent and the page each
   // everything a draft is written from.
   assert.match(text('../lib/signals.ts'), /import \{[^}]*\breadableSignals\b[^}]*\} from '\.\/x-authorship\.ts';/);
   assert.match(text('../../web/lib/live-model.ts'), /import \{[^}]*\breadableSignals\b[^}]*\} from '\.\/x-authorship\.ts';/);
-  // A draft is written by Prose from a brief, and checked against evidence, so more of the drafting code
-  // reads findings and tools than when a model wrote the draft. Each reader is named here with the way it
-  // reads: through `standingSignals`, the record as anybody may read it, or through one of the two
-  // helpers that do nothing else. A reader added without being named here fails the count.
+  // A draft is written by Prose from a brief the server makes, and a rep's own edit is held to what its
+  // version cites, so the drafting code reads findings and tools in more than one place. Each reader is
+  // named here with the way it reads: through `standingSignals`, the record as anybody may read it, or
+  // through one of the two helpers that do nothing else. A reader added without being named here fails
+  // the count.
   const outreach = text('../lib/outreach.ts');
   const part = (from, to) => {
     const start = outreach.indexOf(from);
@@ -115,7 +116,7 @@ test('the rule is one file, kept word for word where the agent and the page each
     assert.ok(start >= 0 && end > start, from);
     return outreach.slice(start, end);
   };
-  // The helpers: the findings a text is checked against, and the tools a brief to one person holds.
+  // The helpers: the findings a rep's own edit is checked against, and the tools a brief to one person holds.
   assert.match(outreach, /const readableFindings = \(account: Account \| null\) => \(account \? standingSignals\(account\) : undefined\)\?\.findings \?\? \[\];/);
   assert.match(part('function toolsFor(', '\n}\n'), /return \[\.\.\.\(standingSignals\(account\)\?\.tools \?\? \[\]\)\]\.filter\(theirs\)/);
   // What the specialist is handed to work from, and what Prose is sent.
@@ -123,16 +124,17 @@ test('the rule is one file, kept word for word where the agent and the page each
   const writing = part('export async function writeDraft(', '// ---------------------------------------------------------------- Feedback');
   assert.match(writing, /const signals = standingSignals\(account\);\n  const held = signals\?\.findings \?\? \[\];/);
   assert.match(writing, /const tools = toolsFor\(account, person, nowMs\);/);
-  // What the review is handed as evidence, and what it holds the final copy to.
-  const evidence = part('function evidenceOf(', '// What a turn is handed of a version Prose wrote');
-  assert.match(evidence, /const readable = readableFindings\(account\);/);
-  assert.match(evidence, /const tools = account && to \? toolsFor\(account, to, nowMs\) : \[\];/);
-  const reviewing = part('export async function reviewDraft(', '// ---------------------------------------------------------------- The person a rep means');
-  assert.match(reviewing, /const readable = readableFindings\(account\);/);
-  assert.match(reviewing, /const tools = account && person \? toolsFor\(account, person, nowMs\) : \[\];/);
-  for (const reader of [evidence, reviewing]) assert.doesNotMatch(reader, /standingSignals|withheldSignals/);
+  // What Prose wrote is the copy as written: no review is handed findings or tools as evidence, and
+  // nothing holds a text of Prose's to them, so neither reader exists.
+  assert.doesNotMatch(outreach, /function evidenceOf\(|export async function reviewDraft\(/);
+  // A rep's own edit is the one text still held to the record: to the findings its version cites and
+  // the tools its recommendation names, each through its helper and no other way.
+  const editing = part('export async function saveRevision(', '// ---------------------------------------------------------------- Feedback');
+  assert.match(editing, /const cites = readableFindings\(account\)\.filter\(\(finding\) => base\.findings\.includes\(finding\.id\)\);/);
+  assert.match(editing, /for \(const tool of toolsFor\(account, person, nowMs\)\)/);
+  assert.doesNotMatch(editing, /standingSignals\(|withheldSignals/);
   // Four calls in all: the two helpers, the specialist's brief and the write. Nothing in the file reads
-  // the saved signals any other way, so nothing withheld can reach a brief, a text or a review.
+  // the saved signals any other way, so nothing withheld can reach a brief, a text or a rep's edit.
   assert.equal(outreach.match(/standingSignals\(/g).length, 4);
   assert.doesNotMatch(outreach, /account\.signals\?\.(?:findings|tools)|\)\?\.signals\?\.findings/);
   assert.doesNotMatch(outreach, /\.signals\b/);
