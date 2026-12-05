@@ -325,12 +325,20 @@ export type Finding = {
 };
 // One tool at one team. The same tool at two teams is two records, because adoption is a fact about a
 // team: a pilot in one group says nothing about the group beside it.
+//
+// What one person does with a tool by themselves is a fact about that person and about no team. It is a
+// record of its own, marked `scope: "personal"`: one named person, resting on their own words, with no
+// team. `adoption` then says how far that person's own words go: in_use, evaluating (trying it out),
+// mentioned or declined. It never says a team uses the tool, and every reader keeps the two apart. A
+// record at a team has no `scope`, as every record saved before the mark was kept has none.
 export type AgenticTool = {
   id: string;
   name: string;
   vendor?: string;
   category: string;
-  // The team the sources name, or "Company-wide" only when a source says so. "Not stated" otherwise.
+  scope?: 'personal';
+  // The team the sources name, or "Company-wide" only when a source says so. "Not stated" otherwise, and
+  // always for one person's own use.
   team: string;
   //   in_use      a first-party source shows current use
   //   pilot       a bounded trial with a stated scope
@@ -353,6 +361,15 @@ export type AgenticTool = {
 // word alone: `site` stands only for an account that carries the company's name, and a record saved
 // before that rule says `site` for every account a company page linked.
 export type GithubOrg = { name: string; website?: string; confirmed?: 'profile' | 'site'; checkedAt: string };
+// One post a published person wrote about their own work, kept for their page: what a rep reads before
+// writing to them. It is neither a finding nor a tool, and says nothing by itself about the company. It
+// is kept only as that person's own words: the source was confirmed like any other, and its author is the
+// person named, through a handle verified for them or a provider's own result for the post. A post a
+// finding or a tool already cites is on their page from there, and is not kept a second time here.
+export type PersonPost = { id: string; person: { name: string; key: string }; source: SignalSource; recordedAt: string; confirmedAt: string; runId: string };
+// A post the open run's searches returned that the research read and published nowhere, with why in a few
+// words. It is the research's own note on its reading, shown to no rep, and it lasts the run.
+export type PostLeftOut = { url: string; canonical: string; reason: string; at: string; runId: string };
 export type Signals = {
   status: 'pending' | 'available' | 'error';
   // The run that last worked on them, and when it recorded its outcome.
@@ -363,6 +380,10 @@ export type Signals = {
   findings: Finding[];
   tools: AgenticTool[];
   orgs: GithubOrg[];
+  // Posts kept for a person's page, and the open run's note of the posts it read and left out. Both are
+  // absent until one is saved, and on every record saved before they were kept.
+  posts?: PersonPost[];
+  postsLeftOut?: PostLeftOut[];
   // Provider results of the open run that a source can be confirmed against. Absent until one is saved.
   receipts?: SourceReceipt[];
   // The finding the research names as the strongest current one. It is saved as named and leads only
