@@ -32,7 +32,7 @@ export type Intent = {
   // Where the review is shown: the Slack conversation and thread of the card, or the web app.
   place: { channelId: string; threadTs?: string };
   // The one thing the rep asked to be drafted, where their own words named only one. The review is then
-  // of that. Absent, it is of the email where one can go, and otherwise of the LinkedIn note.
+  // of that. Absent, it is of the email where one can go, and otherwise of the LinkedIn copy.
   channel?: 'email' | 'linkedin';
   // Which of the two the rep asked for on LinkedIn, where their own words said: a connection note or a
   // message. A LinkedIn review shown for this ask is then of that one, and is never made the other. Absent,
