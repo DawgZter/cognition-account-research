@@ -15,3 +15,16 @@ export const deckStep = (at: number, count: number, by: -1 | 1): number => Math.
 
 // Where a recommendation stands, as the pager shows it and as each one is named to a screen reader.
 export const deckPlace = (at: number, count: number): string => `${at + 1} of ${count}`;
+
+// ---------------------------------------------------------------- What the popup asks its route
+// “Draft outreach” reads and asks through one route under the account (lib/outreach.ts). What it sends is
+// said here, apart from the popup, so it can be read without a browser. A request names the person the
+// draft is to and nothing more: that is the draft for the outreach the account recommends for them. One
+// made from a signal names that signal as well, and is then that signal's draft and no other. Nothing
+// else is ever sent: no note, no copy and no key.
+export const draftReadHref = (href: string, person: string, signal?: string): string => href + '?person=' + encodeURIComponent(person) + (signal ? '&signal=' + encodeURIComponent(signal) : '');
+export const draftAsk = (person: string, signal?: string): { person: string; signal?: string } => ({ person, ...(signal ? { signal } : {}) });
+// Whether an answer is the one that was asked for. An answer for a signal says which signal it is for.
+// One that does not name it back is some other draft, such as the person's recommended one from a server
+// that does not know the question, and is not shown as the signal's.
+export const draftAnswers = (body: unknown, signal?: string): boolean => Boolean(body) && typeof body === 'object' && (!signal || (body as { signal?: unknown }).signal === signal);

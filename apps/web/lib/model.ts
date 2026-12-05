@@ -38,6 +38,11 @@ export const one = (value: string | string[] | undefined) => (Array.isArray(valu
 // in public is part of it as the sources its signals rest on, never as a list of posts beside them. There
 // were two tabs, Intent and Posts, and addresses under either still land here (see `to` in createModel and
 // the two redirecting routes).
+//
+// A signal that rests on a post is a signal of that kind, in the one list: its row carries the mark of
+// each place it rests on, X among them, and the list is narrowed by where signals come from and by their
+// type (the feed, in createModel). So a post on X that bears on what a rep does is found in the list
+// everyone opens, and picked out there, with no list of posts to go to.
 export const tabs: [string, string][] = [
   ['', 'Overview'],
   ['signals', 'Signals'],
@@ -93,6 +98,35 @@ export type SheetState = { signal?: string; person?: string; evidence?: string; 
 // Who to write to and what to raise with them: one person, a short note, a reason to write now when the
 // account holds one, and the signals the note rests on.
 export type Suggestion = { person: string; text: string; whyNow?: string; signals: string[] };
+// What the Signals list is narrowed by, both read from its address: `source` is where a signal's sources
+// were published, such as "x" for a post on X, and `type` is the signal's own kind. Either can be set, or
+// both. Neither changes which signals the account holds or the order they are in.
+export type FeedFilter = { source?: string; type?: string };
+// One choice in either: its key in the address, its words, and how many signals it would list with the
+// other choice as it stands.
+export type FeedOption = { key: string; label: string; count: number };
+// What a signal's row says of the posts on X it rests on (signalPost in createModel).
+export type SignalPost = { key: string; count: number; label: string; by?: string; excerpt?: string };
+// The most of a post's words a row quotes.
+const POST_EXCERPT = 120;
+// Where a signal's sources were published, in the order the filter offers them. A post on X leads: it is
+// the one a rep most often wants picked out.
+const feedSources: [string, string][] = [
+  ['x', 'Posts on X'],
+  ['linkedin', 'LinkedIn'],
+  ['github', 'GitHub'],
+  ['company', 'Company pages'],
+  ['press', 'Press'],
+  ['talk', 'Talks'],
+  ['doc', 'Other sources'],
+];
+// A signal's type as the address carries it: "Public ask" is public-ask.
+export const kindKey = (kind: string) =>
+  String(kind ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
 export const sheetLayers = ['signal', 'person', 'evidence'] as const;
 export function sheetStack(state: SheetState) {
   const open = sheetLayers.filter((name) => state[name]);
@@ -268,6 +302,12 @@ export function createModel(data: Dataset) {
     const url = sourceUrl(k);
     return url ? { href: url, external: true } : { href: record, external: false };
   };
+  // Where the source a signal's row names leads. A post on X opens the post itself, on X, where the record
+  // holds its address: a rep who presses a post's name means the post. Every other source opens its own
+  // record at `record`, where the row always led, with the passage it is cited for and what else rests
+  // on it. So does a post saved without an address. The row's “Open source” tool still opens any
+  // source's own page (sourceOpen).
+  const rowSource = (k: string, record: string): { href: string; external: boolean } => (sourceKind(k) === 'x' ? sourceOpen(k, record) : { href: record, external: false });
   // The account a post on X is on. Its own address names it (x.com/<account>/status/<id>), and that is
   // the account X shows the post on. An address that names none (x.com/i/status/…), a profile and a
   // saved snapshot fall back to the handle the account holds for the author, and then to none.
@@ -379,6 +419,90 @@ export function createModel(data: Dataset) {
   // wrote or said, in the tab's order. What a person posted is read here, on the signal it supports.
   const personSignals = (k: string): string[] =>
     intentKeys().filter((key) => signals[key].person === k || (signals[key].people ?? []).includes(k) || signals[key].evidence.some((source: string) => evidence[source].author === k));
+
+  // ---------------------------------------------------------------- The Signals feed
+  // One list, in the tab's order, that a reader narrows by where a signal's sources were published and by
+  // its type. A signal is listed once, whatever number of sources it rests on, and it is listed under
+  // every place one of them was published: a deadline the engineering blog states and the CTO posted
+  // about on X is among the posts on X as well as among the company's pages. Nothing is listed for a
+  // post alone. The posts here are the ones a signal rests on, which is what makes a post one to act on.
+  //
+  // Where each of a signal's sources was published, once each, in the order the signal cites them.
+  const signalSources = (k: string): string[] => [...new Set<string>((signals[k].evidence as string[]).map(sourceKind))];
+  // The source a row leads with: the first one, which the signal's excerpt quotes. In a list narrowed to
+  // one place it is the first source published there, so the row names, and its “Open source” opens,
+  // the post the reader asked for and not the page beside it.
+  const signalLead = (k: string, source?: string): string => (source && (signals[k].evidence as string[]).find((key) => sourceKind(key) === source)) || signals[k].evidence[0];
+  // The sources a row marks beside the one it leads with: the first published at each other place.
+  const signalAlso = (k: string, source?: string): string[] => {
+    const lead = signalLead(k, source);
+    return signalSources(k)
+      .filter((kind) => kind !== sourceKind(lead))
+      .map((kind) => (signals[k].evidence as string[]).find((key) => sourceKind(key) === kind)!);
+  };
+  // What an address asks the list to be narrowed by, kept only where the account holds a signal for it.
+  // Anything else falls back to the whole list, as an unknown filter does on People.
+  const feedFilter = (query: { source?: string | null; type?: string | null } = {}): FeedFilter => {
+    const filter: FeedFilter = {};
+    if (query.source && signalKeys().some((k) => signalSources(k).includes(query.source!))) filter.source = query.source;
+    if (query.type && signalKeys().some((k) => kindKey(signals[k].kind) === query.type)) filter.type = query.type;
+    return filter;
+  };
+  const inFeed = (k: string, filter: FeedFilter) => (!filter.source || signalSources(k).includes(filter.source)) && (!filter.type || kindKey(signals[k].kind) === filter.type);
+  const feedKeys = (filter: FeedFilter = {}): string[] => intentKeys().filter((k) => inFeed(k, filter));
+  // The choices the filter offers: every place and every type the account holds a signal for, each with
+  // how many signals it lists as the other choice stands. `all` is the list with that choice cleared.
+  const feedOptions = (filter: FeedFilter = {}): { sources: FeedOption[]; types: FeedOption[]; all: { sources: number; types: number } } => {
+    const byType = feedKeys(filter.type ? { type: filter.type } : {}),
+      bySource = feedKeys(filter.source ? { source: filter.source } : {});
+    const kinds = new Map<string, string>();
+    for (const k of intentKeys()) if (!kinds.has(kindKey(signals[k].kind))) kinds.set(kindKey(signals[k].kind), signals[k].kind);
+    return {
+      sources: feedSources.filter(([key]) => signalKeys().some((k) => signalSources(k).includes(key))).map(([key, label]) => ({ key, label, count: byType.filter((k) => signalSources(k).includes(key)).length })),
+      types: [...kinds].map(([key, label]) => ({ key, label, count: bySource.filter((k) => kindKey(signals[k].kind) === key).length })),
+      all: { sources: byType.length, types: bySource.length },
+    };
+  };
+  // What the address of a narrowed list carries, for every link that stays inside it.
+  const feedKeep = (filter: FeedFilter = {}): Record<string, string> => ({ ...(filter.source ? { source: filter.source } : {}), ...(filter.type ? { type: filter.type } : {}) });
+  // The posts on X a signal rests on, as its row says it: one line, however many posts there are. `key` is
+  // the first of them, which the line opens. `label` counts them, `by` names who wrote them, and `excerpt`
+  // is the first post's own opening words, cut short. The excerpt is left out when the signal's title
+  // already says the same words, since it would only repeat the line above it. A source on X that is not
+  // a post, such as a profile, is not one of these. Nothing here adds a signal: a finding with four posts
+  // is one signal with one such line.
+  const isPost = (key: string) => sourceKind(key) === 'x' && /\/status\//.test(String(evidence[key].path ?? ''));
+  const said = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const signalPost = (k: string): SignalPost | undefined => {
+    const keys = (signals[k].evidence as string[]).filter(isPost);
+    if (!keys.length) return undefined;
+    const writer = (key: string): string | undefined => {
+      const s = evidence[key];
+      return (s.author && has(people, s.author) ? people[s.author].name : undefined) ?? (typeof s.byline === 'string' ? s.byline.split(',')[0].trim() || undefined : undefined) ?? sourceHandle(key);
+    };
+    const writers = [...new Set(keys.map(writer).filter((name): name is string => Boolean(name)))];
+    const words = String(evidence[keys[0]].quote ?? '')
+      .split('\n')[0]
+      .replace(/\s+/g, ' ')
+      .trim();
+    const short = words.length > POST_EXCERPT ? words.slice(0, POST_EXCERPT).replace(/\s+\S*$/, '') + '…' : words;
+    return {
+      key: keys[0],
+      count: keys.length,
+      label: keys.length === 1 ? 'X post' : keys.length + ' X posts',
+      ...(writers.length ? { by: writers[0] + (writers.length > 1 ? ' +' + (writers.length - 1) : '') } : {}),
+      ...(words && !said(signals[k].title).includes(said(words)) ? { excerpt: short } : {}),
+    };
+  };
+  // Who a draft written from one signal is to, where the record says: the person the signal is about, who
+  // is on the account and is the one its row names as its owner. A signal about a team, or about people
+  // the account does not hold, has no such person. Nobody is stood in for them here: not the person the
+  // account recommends, and not its first contact.
+  const signalRecipient = (k: string): string | undefined => (has(people, signals[k].person) ? signals[k].person : undefined);
+  // The people a rep may choose from when the record names nobody for a signal: everyone the account
+  // holds, the buying group first, in its order. The choice is the rep's and is said to be theirs. A
+  // signal with a person of its own offers no choice, and an account with nobody has no one to offer.
+  const signalChoices = (k: string): string[] => (signalRecipient(k) ? [] : [...buyingGroup, ...Object.keys(people).filter((key) => !buyingGroup.includes(key))]);
 
   // ---------------------------------------------------------------- Filters and tools
   const filters: Record<string, Record<string, [string, (k: string) => boolean]>> = {
@@ -732,6 +856,7 @@ export function createModel(data: Dataset) {
     sourceName,
     sourceUrl,
     sourceOpen,
+    rowSource,
     sourceHandle,
     sourceWhere,
     daysAgo,
@@ -758,6 +883,16 @@ export function createModel(data: Dataset) {
     postTool,
     postHome,
     personSignals,
+    signalSources,
+    signalLead,
+    signalAlso,
+    feedFilter,
+    feedKeys,
+    feedOptions,
+    feedKeep,
+    signalPost,
+    signalRecipient,
+    signalChoices,
     filters,
     orgRoot,
     orgPlaced,

@@ -10,22 +10,35 @@
 //   - it asks the agent for a draft to the person the page recommends, through the agent’s own route.
 // Nothing here sends a message or connects to a mailbox. The rep copies the text.
 //
+// The page has a second “Draft outreach”, on each signal. A draft asked for there is that signal's own:
+// written from that finding, to the person the page says its draft is for, and scoped by the finding as it
+// reads now (lib/signal-draft.ts, which the agent holds word for word). A draft saved for a recommendation,
+// for another signal, for an earlier wording of this one or for somebody else is never shown in its
+// place, and it is never shown in theirs.
+//
 // What a request may do:
 //   - It names an account by its address. The person is one the page recommends, read here from the
 //     record: the recommended one, or one of the others the page shows beside it, up to five in all. A
 //     request that names anyone else is refused.
+//   - Or it names a signal the page lists. The person is then the one the record ties to that signal
+//     (signalRecipient in lib/model.ts), read here from the record. Where it ties nobody, the request
+//     names the person the rep chose, who has to be one the page offers for it (signalChoices). A signal
+//     the page does not hold, or a person who is neither, is refused.
 //   - A draft is asked for only by a page of this app, and one at a time for a person: a request that
 //     arrives while a draft is being written joins it and starts nothing.
 //   - A read-only copy has no agent. It shows a draft saved with it and starts none.
 import { fromLive } from './live-model.ts';
-import { agentProblem, askAgent, hosted, readLive, readOutreachText, type Outreach } from './live.ts';
+import { agentProblem, askAgent, hosted, readLive, readOutreachText, type LiveAccount, type Outreach } from './live.ts';
 import { createModel, has } from './model.ts';
+import { signalDraftKey } from './signal-draft.ts';
 
 // ---------------------------------------------------------------- The saved document
 // What this side reads of outreach/<domain>.json. The shapes are defined in apps/agent/lib/outreach.ts.
 export type SavedDraft = {
   id: string;
   person: string;
+  // What the version was written for: a saved recommendation, or one signal and the person its draft is
+  // to (lib/signal-draft.ts). Absent on a version written for the person in general.
   recommendationKey?: string;
   version: number;
   at: string;
@@ -186,6 +199,9 @@ export function draftView(doc: OutreachDoc | null, person: string, onPage: (find
 // ---------------------------------------------------------------- The route
 export const READ_ONLY = 'This copy is read-only, so no draft can be written here.';
 const CHANGED = 'The recommendation has changed. Reload the page.';
+const SIGNAL_CHANGED = 'The signal has changed. Reload the page.';
+const CHOOSE = 'Choose who this draft is to.';
+const NO_ONE = 'The account holds no one yet to address a draft to.';
 const UNREADABLE = 'The saved drafts could not be read.';
 const reply = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 
@@ -209,7 +225,10 @@ export type DraftDeps = { ask?: typeof askAgent; nowMs?: number };
 // `person` is who the page that asked was showing: the recommended one or one of the others beside it,
 // each with a draft of their own. With nobody named it is the recommended one. When the record has moved on
 // and the page no longer shows that person, the page is told so instead of being handed another's draft.
-async function recommended(named: string, person: string | null, nowMs?: number) {
+//
+// `signal` is the signal the page that asked was drafting from, when it was one. The draft is then that
+// signal's and no recommendation is read for it (signalled, below).
+async function recommended(named: string, person: string | null, nowMs?: number, signal?: string | null) {
   let domain: string;
   try {
     domain = decodeURIComponent(named);
@@ -219,6 +238,7 @@ async function recommended(named: string, person: string | null, nowMs?: number)
   const account = await readLive(domain);
   if (!account) return { refused: reply({ error: 'not_found' }, 404) };
   const m = createModel(fromLive(account, nowMs));
+  if (signal) return signalled(domain, account, m, signal, person);
   const shown = m.outreaches();
   if (!shown.length) return { refused: reply({ error: 'No recommendation yet.' }, 409) };
   const o = person ? shown.find((entry) => entry.person === person) : shown[0];
@@ -228,21 +248,48 @@ async function recommended(named: string, person: string | null, nowMs?: number)
   const saved = account.outreach?.person === o.person ? account.outreach : account.additionalOutreach?.find((r) => r?.person === o.person);
   if (!saved || saved.message !== o.text) return { refused: reply({ error: CHANGED }, 409) };
   const selected = { key: recommendationKey(saved), findings: saved.findings };
-  return { domain, m, person: o.person, selected, bundled: Boolean(account.bundled), readOnly: hosted() || Boolean(account.bundled) };
+  return { domain, m, person: o.person, signal: undefined as string | undefined, selected, bundled: Boolean(account.bundled), readOnly: hosted() || Boolean(account.bundled) };
+}
+// The signal a page asked for a draft from, and the person that draft is to, or the answer that says why
+// not. The signal is read here from the record and has to be one the page lists today, which leaves out a
+// finding that is withheld, retired or gone.
+//
+// Who the draft is to is the person the record ties to the signal, where it ties one. A page that shows
+// somebody else for it is told the record has moved on. Where the record names nobody on the account for
+// the signal, nobody is stood in: the request has to say who the rep chose, and that has to be one of
+// the people the page offers for it. With nobody named the answer asks for the choice, and with nobody to
+// choose it says so.
+//
+// The key is worked out from the finding as saved and that person, so a version written from an earlier
+// wording of it, from other sources or to somebody else is not this draft, and the version shown has to
+// open on this finding (`findings`, which draftView holds the first cited finding to).
+function signalled(domain: string, account: LiveAccount, m: ReturnType<typeof createModel>, signal: string, person: string | null) {
+  const finding = has(m.signals, signal) ? account.signals?.findings.find((entry) => entry.id === signal) : undefined;
+  if (!finding) return { refused: reply({ error: SIGNAL_CHANGED }, 409) };
+  const tied = m.signalRecipient(signal);
+  if (tied && person && person !== tied) return { refused: reply({ error: SIGNAL_CHANGED }, 409) };
+  const offered = m.signalChoices(signal);
+  const to = tied ?? (person && offered.includes(person) ? person : undefined);
+  if (!to) return { refused: reply({ error: offered.length ? (person ? SIGNAL_CHANGED : CHOOSE) : NO_ONE }, 409) };
+  const selected = { key: signalDraftKey(finding, to), findings: [signal] };
+  return { domain, m, person: to, signal: signal as string | undefined, selected, bundled: Boolean(account.bundled), readOnly: hosted() || Boolean(account.bundled) };
 }
 
 // GET <account>/outreach: the draft saved for the person named, whether one is being written, and
 // how the last request ended. `basedOn` names the signals the draft cites, each with the address that
-// opens it on the overview.
+// opens it on the overview. With `signal` it is the draft written from that signal, to the person its
+// draft is to, and no other: the answer names the signal it is for.
 export async function readDraft(request: Request, named: string, deps: DraftDeps = {}): Promise<Response> {
   try {
-    const found = await recommended(named, new URL(request.url).searchParams.get('person'), deps.nowMs);
+    const asked = new URL(request.url).searchParams;
+    const found = await recommended(named, asked.get('person'), deps.nowMs, asked.get('signal'));
     if ('refused' in found) return found.refused;
-    const { domain, m, person, selected, bundled, readOnly } = found;
+    const { domain, m, person, signal, selected, bundled, readOnly } = found;
     const view = draftView(parseOutreach(await readOutreachText(domain, bundled)), person, (id) => has(m.signals, id), deps.nowMs, selected);
     const { findings = [], ...copy } = view.draft ?? ({} as Partial<ShownDraft>);
     return reply({
       person,
+      ...(signal ? { signal } : {}),
       ...(view.draft ? { draft: { ...copy, basedOn: findings.map((id) => ({ title: m.signals[id].title as string, href: m.sheetHref({ signal: id }) })) } } : {}),
       // Nothing is being written on a read-only copy, whatever state its snapshot was taken in.
       writing: view.writing && !readOnly,
@@ -258,19 +305,22 @@ export async function readDraft(request: Request, named: string, deps: DraftDeps
 }
 
 // POST <account>/outreach: asks the agent for a draft to the person named. The agent admits the
-// request and answers at once. The draft is read back with GET once its turn has ended.
+// request and answers at once. The draft is read back with GET once its turn has ended. With `signal`
+// the agent is asked for that signal's draft, by the finding's id and the key worked out here, and it
+// refuses when its own read of the finding gives another key.
 export async function startDraft(request: Request, named: string, deps: DraftDeps = {}): Promise<Response> {
   if (fromAnotherSite(request)) return reply({ error: 'forbidden' }, 403);
   if (Number(request.headers.get('content-length') ?? 0) > 1024) return reply({ error: 'bad_request' }, 400);
-  const body = (await request.json().catch(() => null)) as { person?: unknown } | null;
+  const body = (await request.json().catch(() => null)) as { person?: unknown; signal?: unknown } | null;
   try {
-    const found = await recommended(named, typeof body?.person === 'string' ? body.person : null, deps.nowMs);
+    const found = await recommended(named, typeof body?.person === 'string' ? body.person : null, deps.nowMs, typeof body?.signal === 'string' ? body.signal : null);
     if ('refused' in found) return found.refused;
-    const { domain, m, person, selected, readOnly } = found;
+    const { domain, m, person, signal, selected, readOnly } = found;
     if (readOnly) return reply({ error: READ_ONLY }, 409);
     const view = draftView(parseOutreach(await readOutreachText(domain)), person, (id) => has(m.signals, id), deps.nowMs, selected);
     if (view.writing) return reply({ ok: true, joined: true });
-    const answer = await (deps.ask ?? askAgent)('/eve/v1/outreach', { method: 'POST', body: { domain, person, recommendationKey: selected.key }, timeoutMs: 25_000 });
+    const scope = signal ? { finding: signal, findingKey: selected.key } : { recommendationKey: selected.key };
+    const answer = await (deps.ask ?? askAgent)('/eve/v1/outreach', { method: 'POST', body: { domain, person, ...scope }, timeoutMs: 25_000 });
     if (answer?.status === 409) return reply({ error: agentProblem(answer) }, 409);
     if (!answer || answer.status >= 300 || !answer.body?.ok) return reply({ error: agentProblem(answer) }, 502);
     return reply({ ok: true, request: answer.body.request }, 202);

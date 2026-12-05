@@ -53,6 +53,12 @@ The account agent starts two specialists in the same step, so they work at the s
 
 On the account pages a rep reads one list of signals, on the Signals tab. There is no list of posts: what a person posted is shown as a source of the signal, or of the tool, that rests on it. Addresses under `/intent` and `/posts` redirect to Signals, and an address that named a post opens that post as a source on the record that rests on it.
 
+A signal that rests on a post is found in that one list and reads as one there. Under its title the row says “X post”, who wrote it and the post’s own opening words, and it is still the one row with its own type, whether it rests on one post or on four (`signalPost` in `apps/web/lib/model.ts`). “X post” and the name of a post in the Source column open the post on X itself, and the quoted words open the saved passage. Any other source a row names opens its own record, as before, and the marks beside it open each other place the signal rests on.
+
+The list is narrowed by the filter under it, by where signals come from and by their type, and the two combine: `/signals?source=x` is the signals that rest on a post on X, and `/signals?source=x&type=hiring` the hiring ones among them. Narrowed to one place, a row leads with its first source from there. Nothing about this changes what is published or the order: a post is on the page only when a finding or a tool cites it, one finding with several sources is one row, and the narrowed list is the same list with rows left out (`feedKeys`).
+
+Every signal has its own “Draft outreach”: a button at the end of its row, the same among the row’s tools, and on its record. It is described under “Draft outreach on the account page” below.
+
 The signals specialist chooses how to search. For a small company it searches directly. When two or three lanes are independent (repositories, engineering writing, what people said in public) it hands each to a `scout`, a nested agent, in one step. Scouts started in one step run at once, each as its own task, and return the sources they read. A scout has no tool that writes to the page. The specialist puts what they bring back beside its own results, interprets it, and publishes.
 
 Three rules hold in code (`apps/agent/lib/signals.ts`), whatever a model writes:
@@ -224,12 +230,13 @@ The day a record was read, confirmed or refreshed is never asked. The page, `rev
 
 ## Outreach drafts and feedback, on request
 
-A third specialist, `outreach`, drafts one email and one LinkedIn connection note to one published person. It runs only when a rep asks for drafts or gives feedback on one. A research or refresh request never reaches it. On the account page it is asked only by “Draft outreach” under the recommendation, described below. It reads the saved records, researches nothing and sends nothing.
+A third specialist, `outreach`, drafts one email and one LinkedIn connection note to one published person. It runs only when a rep asks for drafts or gives feedback on one. A research or refresh request never reaches it. On the account page it is asked only by “Draft outreach”, under the recommendation and on each signal, described below. It reads the saved records, researches nothing and sends nothing.
 
 | Request | How | What happens |
 | --- | --- | --- |
 | Drafts for a researched account | `POST /eve/v1/outreach` with `{ "domain", "person"?, "note"? }` | The agent delegates to `outreach`. No research run is opened and no provider is asked. `note` is the rep’s direction for this one draft. It is followed once and never kept as feedback. |
 | A draft for one person, asked by several callers at once | `POST /eve/v1/outreach` with `{ "domain", "person" }` and nothing else | The first caller opens the request and starts the turn. A caller that posts the same while it is `open` is answered with the same `request` and `joined: true`, and no second turn starts. A post with a `note` or `feedback` always opens its own request. |
+| A draft from one signal | `POST /eve/v1/outreach` with `{ "domain", "person", "finding", "findingKey"? }` | The draft is that finding’s, to that person: the brief leads with the finding and holds no recommendation, and a version is saved for it only when it cites the finding first. The request is scoped by the finding as it is published now and the person (`apps/agent/lib/signal-draft.ts`), so it never joins, and is never answered from, a request for the person’s recommendation. `findingKey` is the key the caller worked out. If the record has moved on the answer is `409`. |
 | Feedback on a draft | `POST /eve/v1/outreach` with `{ "domain", "feedback" }` | The feedback is kept and a new version is drafted. |
 | Research and drafts together | `POST /eve/v1/research` with `{ "domain", "outreach": true }` | The usual run, then drafts to the recommended person. The account page never sends the flag. |
 | Read the result | `GET /eve/v1/outreach?domain=` | Every saved version a rep may read, each feedback note with the drafts it shaped, and each request with how it ended. A version that cites a withheld finding is kept and not read back. Each version says where it stands with Prose and the review in `processing`, and has `copy` only once it has come through both. |
@@ -300,6 +307,13 @@ The rules for the route are in `apps/web/lib/outreach.ts`:
 - Opening the popup for a person nobody has drafted for asks for a draft once. After that a new one is written only on “Redraft”, “Try again” or “Write draft”. A request made while one is being written joins it.
 - A request that ended with no draft shows the agent’s reason, and a failed one shows the error, each with a way to ask again.
 - A read-only copy has no agent. It shows a draft saved with its snapshot and starts none.
+
+Each signal has the same button: at the end of its row and among the row’s tools wherever signals are listed, and among the actions of the signal’s own record. It opens the same popup, with the draft written from that signal.
+
+- The draft is to the person the record ties to the signal, who is the one its row names as its owner (`signalRecipient` in `apps/web/lib/model.ts`). A signal about a team, or about people the account does not hold, has no such person, and nobody is stood in for them. The popup asks the rep who the draft is to, from the people the account holds (`signalChoices`), and asks for nothing until they have said. An account that holds nobody says so. The agent’s brief for a person the rep chose says the record does not tie them to the finding, so the copy is not written as if it did.
+- It is that signal’s draft or none. The route reads and asks by the signal (`GET` and `POST /accounts/<domain>/outreach` with `signal`), and a saved version is shown only when it was written for this signal and this person, opens on this finding, and the finding still reads as it did: its wording, its date, whether it is resolved, and each source’s address, passage and date (`apps/web/lib/signal-draft.ts`, kept word for word with the agent’s). A refresh that confirms the finding keeps its draft. One that changes it leaves the earlier version behind, and the next press asks for a new one.
+- A draft saved for the recommended outreach, for another signal or for the person in general is never opened in its place, and a signal’s draft is never opened in theirs.
+- The sample’s is built from its fixture: the subject, opening and question the signal carries for its owner.
 
 Prose is on when `PROSE_API_KEY` is set, and that is its only setting. Without it research runs as before and no draft has copy to show. `lib/prose.ts` posts to `https://api.slashy.com/v1/chat/completions` with the model `prose`, as its [API reference](https://labs.slashy.com/docs/api-reference/create-a-chat-completion) gives them. The address and model are fixed in code and a redirect is not followed. Copy that holds an email address, a phone number, something shaped like a key, or working notes is not sent.
 

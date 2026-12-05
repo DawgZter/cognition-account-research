@@ -1,7 +1,7 @@
 // Rows for each kind of record, and the inspector that opens them.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type Suggestion, type TierBand, type TierCard, type TierChart, type ToolProduct } from '../lib/model.ts';
+import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type FeedFilter, type FeedOption, type ReportingTree as TreeData, type SheetState, type SignalPost, type Suggestion, type TierBand, type TierCard, type TierChart, type ToolProduct } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
 import { OutreachDeck, OutreachDraft, OutreachSlide, OutreachSlides, type DraftCopy } from './outreach-client.tsx';
@@ -316,10 +316,28 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
 // its type, with the source and the excerpt left to the inspector. `owner` adds who the signal belongs to.
 // `jump` is set where the signal lives on another page, such as a person's own page.
 // A deadline's date reads "Due 30 Jun". Every other signal shows the plain date it happened.
-export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx & { k: string; selected?: string; jump?: boolean; brief?: boolean; owner?: boolean }) {
-  const { people, sheetHref, signalWhen, signals, sourceName, sourceOpen, to, topKey } = model();
+//
+// A signal rests on one source or on several, and stays one row either way. The row names the source it
+// leads with and carries the mark of every other place the signal rests on, each a way to that source.
+// `feed` is what the Signals tab is narrowed by (lib/model.ts): the row then leads with its first source
+// from the place asked for, and its own address keeps the narrowing, so the inspector opens and steps
+// inside the narrowed list.
+//
+// A signal that rests on a post on X says so in the row itself, under its title: “X post”, who wrote it,
+// and the post's own opening words (PostLine, below). It is still the one row, with its own type, whether
+// it rests on one post or on four. The overview's reading leaves the line to the Signals tab.
+//
+// Every row can be drafted from: a button at its end where the row has the room, and the same action
+// among its tools (SignalDraft, below).
+export function SignalRow({ k, selected, keep, sheet, jump, brief, owner, feed }: Ctx & { k: string; selected?: string; jump?: boolean; brief?: boolean; owner?: boolean; feed?: FeedFilter }) {
+  const { feedKeep, people, sheetHref, signalAlso, signalLead, signalPost, signalWhen, signals, sourceName, sourceOpen, to, topKey } = model();
   const s = signals[k];
-  const href = sheet ? sheetHref({ signal: k }) : to('intent', k);
+  const within = feedKeep(feed);
+  const href = sheet ? sheetHref({ signal: k }) : to('intent', k, within);
+  // A source opens over the page the row is on, with whatever that page is narrowed by.
+  const here = { ...keep, ...within };
+  const lead = signalLead(k, feed?.source);
+  const post = brief ? undefined : signalPost(k);
   return (
     <li className={'row rowlink signal-row' + (brief ? ' brief' : '') + (selected === k ? ' selected' : '')}>
       <span className="c-date">
@@ -339,6 +357,7 @@ export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx 
           {s.qualifier && <span className="quiet"> {s.qualifier}</span>}
         </span>
         {k === topKey() && <TopTag />}
+        {post && <PostLine post={post} keep={here} />}
       </span>
       {/* Who the signal is about: a person on the account, or the team or the people its sources name. */}
       {owner && (
@@ -359,14 +378,126 @@ export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx 
           <Pill tone={kindTone(s.kind)}>{s.kind}</Pill>
         </span>
         {!brief && (
-          <span className="c-src" title={sourceName(s.evidence[0])}>
-            <Src k={s.evidence[0]} keep={keep} />
+          <span className="c-src" title={sourceName(lead)}>
+            <SourceIcon k={lead} size={12} />
+            <LeadSource k={lead} keep={here} />
+            <SourceMarks keys={signalAlso(k, feed?.source)} keep={here} />
           </span>
         )}
       </span>
+      {/* Drawn at every width and without a hover, so each signal's draft is one press from its row. */}
+      {!brief && (
+        <span className="c-act">
+          <SignalDraft k={k} as="row" />
+        </span>
+      )}
       {/* The row's “Open source” leads where the signal's own does: to the page, or to the source's record. */}
-      <RowTools href={href} swap={Boolean(selected)} source={sourceOpen(s.evidence[0], srcHref(s.evidence[0], keep)).href} jump={jump} />
+      <RowTools href={href} swap={Boolean(selected)} source={sourceOpen(lead, srcHref(lead, here)).href} jump={jump}>
+        <SignalDraft k={k} as="tool" />
+      </RowTools>
     </li>
+  );
+}
+// The source a row names. A post on X opens the post itself, on X, where the record holds its address,
+// as the marks beside it do. Every other source opens its own record over the list, where it always did,
+// and so does a post saved without an address, as the sample's are (rowSource in lib/model.ts).
+const LeadSource = ({ k, keep }: { k: string; keep?: Keep }) => {
+  const { rowSource, sourceName } = model();
+  const open = rowSource(k, srcHref(k, keep));
+  return open.external ? (
+    <a className="src" href={open.href} target="_blank" rel="noreferrer">
+      {sourceName(k)}
+    </a>
+  ) : (
+    <Src k={k} keep={keep} />
+  );
+};
+// What a row says of the posts on X its signal rests on (signalPost in lib/model.ts). The words “X post”
+// and who wrote it open the first post itself, on X, where the record holds its address. The post's own
+// words follow, and open the saved passage over the list, with its date and everything that rests on it.
+// The line is the post's content and nothing about how it was found.
+const PostLine = ({ post, keep }: { post: SignalPost; keep?: Keep }) => {
+  const open = model().sourceOpen(post.key, srcHref(post.key, keep));
+  const named = (
+    <>
+      <b>{post.label}</b>
+      {post.by && <span> · {post.by}</span>}
+    </>
+  );
+  return (
+    <span className="post-line">
+      {open.external ? (
+        <a className="post-by" href={open.href} target="_blank" rel="noreferrer">
+          {named}
+        </a>
+      ) : (
+        <Stay className="post-by" href={open.href}>
+          {named}
+        </Stay>
+      )}
+      {post.excerpt && (
+        <Stay className="post-says" href={srcHref(post.key, keep)}>
+          “{post.excerpt}”
+        </Stay>
+      )}
+    </span>
+  );
+};
+// The other places a signal rests on, beside the source its row names: one mark each, which opens the
+// first source published there. A post on X opens on X itself where the record holds its address
+// (sourceOpen in lib/model.ts), and a saved snapshot opens its own record over the list.
+const SourceMarks = ({ keys, keep }: { keys: string[]; keep?: Keep }) => {
+  const { sourceName, sourceOpen } = model();
+  if (!keys.length) return null;
+  return (
+    <span className="src-marks">
+      {keys.map((key) => {
+        const open = sourceOpen(key, srcHref(key, keep));
+        return open.external ? (
+          <a href={open.href} target="_blank" rel="noreferrer" aria-label={sourceName(key)} title={sourceName(key)} key={key}>
+            <SourceIcon k={key} size={12} />
+          </a>
+        ) : (
+          <Stay href={open.href} aria-label={sourceName(key)} title={sourceName(key)} key={key}>
+            <SourceIcon k={key} size={12} />
+          </Stay>
+        );
+      })}
+    </span>
+  );
+};
+// The Signals tab's filter: where signals come from, then their type. Each choice replaces the current
+// entry, as every list filter does, and keeps the other choice, so “posts on X” and “hiring” narrow
+// together. A choice is offered only where the account holds a signal for it, with how many it would
+// list, and a kind of choice the account has one of is not offered at all: there is nothing to pick.
+export function SignalFilters({ filter }: { filter: FeedFilter }) {
+  const { feedOptions, to } = model();
+  const { sources, types, all } = feedOptions(filter);
+  const group = (label: string, name: 'source' | 'type', options: FeedOption[], total: number, mark?: (key: string) => ReactNode) =>
+    options.length > 1 && (
+      <nav className="chips" aria-label={label}>
+        <Stay className="chip" href={to('signals', null, { ...filter, [name]: null })} replace aria-current={filter[name] ? undefined : 'true'}>
+          {name === 'source' ? 'All sources' : 'All types'}
+          <span>{total}</span>
+        </Stay>
+        {options.map((option) => (
+          <Stay className="chip" href={to('signals', null, { ...filter, [name]: option.key })} replace key={option.key} aria-current={filter[name] === option.key ? 'true' : undefined}>
+            {mark?.(option.key)}
+            {option.label}
+            <span>{option.count}</span>
+          </Stay>
+        ))}
+      </nav>
+    );
+  // A network's own mark leads its chip. The other places are named in words alone.
+  const bySource = group('Filter by source', 'source', sources, all.sources, (key) => (['x', 'linkedin', 'github'].includes(key) ? <Glyph name={key} size={key === 'x' ? 11 : 12} /> : null));
+  const byType = group('Filter by type', 'type', types, all.types);
+  if (!bySource && !byType) return null;
+  return (
+    <div className="toolbar feed-filters">
+      {bySource}
+      {byType}
+    </div>
   );
 }
 export const SignalHead = ({ owner }: { owner?: boolean }) => (
@@ -376,6 +507,7 @@ export const SignalHead = ({ owner }: { owner?: boolean }) => (
     {owner && <span className="c-owner">Owner</span>}
     <span className="c-type">Type</span>
     <span className="c-src">Source</span>
+    <span className="c-act" />
   </div>
 );
 // A section with nothing in it says which it is: nothing recorded, or nothing collected for this account.
@@ -842,18 +974,20 @@ const signalOnOverview = (): SignalNav => {
     person: (k, person) => sheetHref({ signal: k, person }),
   };
 };
-const signalOnIntent = (): SignalNav => {
+// `keep` is what the Signals tab is narrowed by, carried through every address the inspector uses there.
+const signalOnIntent = (keep: Keep = {}): SignalNav => {
   const { to } = model();
   return {
-    close: to('intent'),
-    at: (k, view) => to('intent', k, { view }),
-    source: (k, key) => to('intent', k, { evidence: key }),
+    close: to('intent', null, keep),
+    at: (k, view) => to('intent', k, { ...keep, view }),
+    source: (k, key) => to('intent', k, { ...keep, evidence: key }),
   };
 };
 // The same reading wherever it opens: the fields, the excerpt the signal rests on and the draft it leads to.
 // The draft is written from this signal and goes out on the channel that can reach its owner. The workflow
 // the signal bears on, with the pilot proposed for it, is one click away on Agentic tools.
-function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: SignalNav }) {
+// `keys` is the list the inspector steps through, when that is not every signal: the Signals tab narrowed.
+function SignalInspector({ k, view, nav, keys }: { k: string; view?: string; nav: SignalNav; keys?: string[] }) {
   const { account, draftChannel, draftHref, evidence, fallsDue, hasDraft, intentKeys, people, relatedPosts, relatedSignals, signals, sourceName, to, topKey, workflows } = model();
   const s = signals[k],
     first = s.evidence[0];
@@ -879,7 +1013,7 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
     </nav>
   );
   return (
-    <Sheet closeHref={nav.close} focusKey={'signal:' + k} tabs={tabs} steps={<SheetStepper keys={intentKeys()} k={k} href={(key) => nav.at(key)} />}>
+    <Sheet closeHref={nav.close} focusKey={'signal:' + k} tabs={tabs} steps={<SheetStepper keys={keys ?? intentKeys()} k={k} href={(key) => nav.at(key)} />}>
       <div className="sheet-head">
         <div>
           <Pill tone={kindTone(s.kind)}>{s.kind}</Pill>
@@ -890,10 +1024,17 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
         </h2>
         <div className="sheet-actions">
           <OpenSource k={first} href={nav.source(k, first)} />
-          {s.person && hasDraft(s.person) && (
-            <Link className="btn lg" href={draftHref(s.person, { signal: k })}>
-              {draftLabel[draftChannel(s.person)]}
-            </Link>
+          {/* The draft written from this signal. The sample opens its own, with the sources it rests on.
+              A researched account asks the agent for this signal's draft and shows it in a popup. */}
+          {account.live ? (
+            <SignalDraft k={k} as="quiet" />
+          ) : (
+            s.person &&
+            hasDraft(s.person) && (
+              <Link className="btn lg" href={draftHref(s.person, { signal: k })}>
+                {draftLabel[draftChannel(s.person)]}
+              </Link>
+            )
           )}
           <CopyLink />
         </div>
@@ -995,7 +1136,9 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
     </Sheet>
   );
 }
-export const SignalSheet = ({ k, view }: { k: string; view?: string }) => <SignalInspector k={k} view={view} nav={signalOnIntent()} />;
+// On the Signals tab. `keep` is what the tab is narrowed by and `keys` the signals it then lists, so the
+// inspector closes back to that list and steps through it.
+export const SignalSheet = ({ k, view, keep, keys }: { k: string; view?: string; keep?: Keep; keys?: string[] }) => <SignalInspector k={k} view={view} nav={signalOnIntent(keep)} keys={keys} />;
 
 // ------------------------------------------------ Person
 // `signal` is where one of the person's signals opens from here. `signalLeaves` marks it as another page.
@@ -1810,23 +1953,61 @@ export const extraRows = (k: string): [string, ReactNode][] =>
 // draft, and the block shows one at a time: the arrows in its header step through them
 // (components/outreach-client.tsx). Nothing heads or ranks them in words. With one recommendation the
 // block is that recommendation and has no arrows, and with none it says so.
+// The sample's draft to one person, as the popup shows it: built from its fixture, from the signal named
+// when one is, and otherwise the person's general one. `cited` are the signals it is shown as based on
+// when it was started from none.
+function fixtureDraft(person: string, from: DraftOrigin, cited: string[] = []): DraftCopy {
+  const { draftBasis, draftParts, evidence, people, sheetHref, signals } = model();
+  const p = people[person];
+  const basis = draftBasis(person, from);
+  const profile: string | undefined = p.profiles?.[0];
+  return {
+    subject: basis.subject,
+    body: draftParts(person, 'email', from).join('\n\n'),
+    linkedin: draftParts(person, 'linkedin', from).join('\n\n'),
+    to: { ...(found(p.email) ? { email: p.email as string } : {}), ...(profile ? { linkedin: evidence[profile].path as string } : {}) },
+    basedOn: (basis.signal ? [basis.signal] : cited).map((key) => ({ title: signals[key].title as string, href: sheetHref({ signal: key }) })),
+  };
+}
 function draftAction(o: Suggestion): ReactNode {
-  const { account, base, draftBasis, draftParts, evidence, hasDraft, people, sheetHref, signals } = model();
+  const { account, base, hasDraft, people, signals } = model();
   const p = people[o.person];
   const who = { person: o.person, name: p.name as string, title: p.title as string, portrait: <Portrait k={o.person} /> };
   if (account.live) return <OutreachDraft {...who} href={base + '/outreach'} />;
   if (!hasDraft(o.person)) return null;
   const from: DraftOrigin = { signal: o.signals.find((key) => signals[key].person === o.person) };
-  const basis = draftBasis(o.person, from);
-  const profile: string | undefined = p.profiles?.[0];
-  const saved: DraftCopy = {
-    subject: basis.subject,
-    body: draftParts(o.person, 'email', from).join('\n\n'),
-    linkedin: draftParts(o.person, 'linkedin', from).join('\n\n'),
-    to: { ...(found(p.email) ? { email: p.email as string } : {}), ...(profile ? { linkedin: evidence[profile].path as string } : {}) },
-    basedOn: (basis.signal ? [basis.signal] : o.signals).map((key) => ({ title: signals[key].title as string, href: sheetHref({ signal: key }) })),
-  };
-  return <OutreachDraft {...who} saved={saved} />;
+  return <OutreachDraft {...who} saved={fixtureDraft(o.person, from, o.signals)} />;
+}
+// “Draft outreach” on one signal: at the end of its row and among the row's tools wherever signals are
+// listed, and among the actions of the signal's own record. It opens the same popup the recommendation's
+// button does, with the draft written from this signal, and nothing is sent from it.
+//
+// It is this signal's draft or none. An account researched from a domain reads and asks for it by the
+// signal, through its own route (lib/outreach.ts): a draft saved for the recommended outreach, for another
+// signal or for an earlier wording of this one is never opened in its place.
+//
+// Who it is to is the person the record ties to the signal (signalRecipient in lib/model.ts). Every signal
+// of a researched account has the button all the same. Where the record names nobody on the account for
+// it, the popup asks the rep who the draft is to, from the people the account holds, and where it holds
+// nobody it says that. No one is put forward as the signal's person who the record does not name.
+//
+// The sample's is built from its fixture, and only where the signal carries its own words for its owner:
+// otherwise the copy would be the person's general draft under this signal's name, so no button is offered.
+export function SignalDraft({ k, as }: { k: string; as: 'tool' | 'row' | 'quiet' }) {
+  const { account, base, draftBasis, hasDraft, people, signalChoices, signalRecipient, signals } = model();
+  const person = signalRecipient(k);
+  const signal = { key: k, title: signals[k].title as string };
+  if (!person) {
+    if (!account.live) return null;
+    const choices = signalChoices(k).map((key) => ({ key, name: people[key].name as string, title: people[key].title as string }));
+    return <OutreachDraft choices={choices} signal={signal} as={as} href={base + '/outreach'} />;
+  }
+  const p = people[person];
+  const who = { person, name: p.name as string, title: p.title as string, portrait: <Portrait k={person} />, signal, as };
+  if (account.live) return <OutreachDraft {...who} href={base + '/outreach'} />;
+  const from: DraftOrigin = { signal: k };
+  if (!hasDraft(person) || !signals[k].draft || draftBasis(person, from).signal !== k) return null;
+  return <OutreachDraft {...who} saved={fixtureDraft(person, from)} />;
 }
 // Goes round the block, header and all, so the pager in the header and the recommendations under it agree
 // on which one is showing. It says who the recommendations are for, in order, and whose record is open.
