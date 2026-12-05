@@ -22,7 +22,7 @@ const research = await import('../lib/research.ts');
 const signals = await import('../lib/signals.ts');
 const outreach = await import('../lib/outreach.ts');
 const rule = await import('../lib/signal-draft.ts');
-const { outreachRequest, outreachTools } = await import('../lib/outreach-tools.ts');
+const { outreachRequest, outreachTools, revisionRequest } = await import('../lib/outreach-tools.ts');
 const text = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
 
 // ---------------------------------------------------------------- Stand-in records
@@ -375,6 +375,73 @@ test('a recommendation that links a verified post and a draft from the signal th
   assert.deepEqual([signals.standingOutreach(again, today, GRACE).version, signals.standingSignalDraft(again, HARNESS, GRACE).key], [advice.version, bound.key]);
   assert.deepEqual(await last(), [forAdvice.id, forSignal.id]);
   assert.deepEqual(saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey]), [[forAdvice.id, adviceKey], [forSignal.id, bound.key]]);
+});
+
+// Prose, as a function that returns each text as it was sent, so a version comes through as written.
+const echo = () => ({ env: { PROSE_API_KEY: 'test-key' }, http: async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content } }] }) });
+
+test('a rep’s own edit of a signal’s draft is saved as that signal’s, and an edit of a recommendation’s draft as the recommendation’s', async () => {
+  const domain = 'edited.example';
+  await researched(domain);
+  const through = { knowledge: [], nowMs: today, prose: echo() };
+  const account = await store.readAccount(domain);
+  const bound = signals.standingSignalDraft(account, HARNESS, GRACE);
+  const advice = signals.standingOutreach(account, today, GRACE);
+  const adviceKey = signals.recommendationKey(signals.savedOutreach(account, GRACE));
+  const forAdviceCopy = { recommendationVersion: advice.version, findings: [JAVA], email: { subject: 'The remaining Java 8 services', body: 'Grace, your engineering blog says every Java 8 service is being retired this year. How are the remaining services staffed?' }, linkedin: 'Grace, your engineering blog says every Java 8 service is being retired this year. How are the remaining ones staffed?' };
+
+  // Grace has a recommendation of her own, about another finding, and a draft for it. Then a draft is
+  // written from the harness signal, which is the latest version to her and the one a review shows.
+  const forAdvice = await outreach.saveDraft(domain, copy(forAdviceCopy), through);
+  const forSignal = await outreach.saveDraft(domain, copy({ findingVersion: bound.version }), through);
+  assert.deepEqual([forAdvice.processing, forSignal.processing, forSignal.id], ['kept', 'kept', 'grace-hopper-v2']);
+
+  // The rep edits the email of the signal's draft. The edit is the signal's next version: under the
+  // signal's key, citing the finding first, and with nothing of her recommendation, though she has one.
+  // The turn that reviews it is asked for by the finding and its version.
+  const body = copy().email.body.replace('What does reviewing what the agent writes cost the team today?', 'What would make reviewing its output cheaper for the team?');
+  const edited = await outreach.saveRevision(domain, { draft: forSignal.id }, { subject: 'Your agent pilot harness', body }, { nowMs: today, prose: echo() });
+  assert.deepEqual([edited.ok, edited.draft, edited.person, edited.finding, edited.findingVersion, edited.recommendationVersion, edited.recommendationKey, edited.ready], [true, 'grace-hopper-v3', GRACE, HARNESS, bound.version, undefined, bound.key, true]);
+  const kept = () => saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey, entry.findings[0]]);
+  assert.deepEqual(kept(), [[forAdvice.id, adviceKey, JAVA], [forSignal.id, bound.key, HARNESS], ['grace-hopper-v3', bound.key, HARNESS]]);
+  assert.equal(saved(domain).drafts.at(-1).email.body, body);
+  const asks = revisionRequest(domain, { person: GRACE, draft: edited.draft, finding: edited.finding, findingVersion: edited.findingVersion });
+  assert.ok(asks.includes(`pass finding ${HARNESS} and findingVersion ${bound.version} with the person, and nothing about the recommendation.`));
+  assert.doesNotMatch(asks, /recommendationVersion/);
+  // A revision with no signal reads as it did.
+  assert.match(revisionRequest(domain, { person: GRACE, draft: 'grace-hopper-v1', recommendationVersion: advice.version }), new RegExp(` Pass recommendationVersion ${advice.version} with the person\\.`));
+  assert.doesNotMatch(revisionRequest(domain, { person: GRACE, draft: 'grace-hopper-v1' }), /finding|recommendationVersion/);
+  // Each selection still has its own last draft: the edit is the signal's, and the recommendation's is untouched.
+  const from = { finding: HARNESS, version: bound.version };
+  assert.deepEqual([(await outreach.outreachBrief(domain, GRACE, today, undefined, from)).lastDraft.id, (await outreach.outreachBrief(domain, GRACE, today, advice.version)).lastDraft.id], ['grace-hopper-v3', forAdvice.id]);
+
+  // An edit made from the same review after the first is saved over the rep's own earlier edit, and stays
+  // the signal's. One made from a review of an older version is not saved over what came since.
+  const second = await outreach.saveRevision(domain, { draft: forSignal.id, own: edited.draft }, { subject: 'Your agent pilot harness', body: body.replace('cheaper', 'quicker') }, { nowMs: today, prose: echo() });
+  assert.deepEqual([second.ok, second.draft, second.recommendationKey, second.finding], [true, 'grace-hopper-v4', bound.key, HARNESS]);
+  const late = await outreach.saveRevision(domain, { draft: forAdvice.id }, { subject: 'The remaining Java 8 services', body: forAdviceCopy.email.body }, { nowMs: today, prose: echo() });
+  assert.deepEqual([late.ok, late.reason], [false, 'superseded']);
+
+  // The signal changes. An edit of the draft written from it is not saved, under any selection, and the
+  // rep is told it is the signal that moved.
+  await store.updateAccount(domain, (held) => void (held.signals.findings.find((entry) => entry.id === HARNESS).sources[0].passage = 'We built an internal harness for the agent pilot, and have since retired it.'));
+  const moved = await outreach.saveRevision(domain, { draft: second.draft }, { subject: 'Your agent pilot harness', body }, { nowMs: today, prose: echo() });
+  assert.deepEqual([moved.ok, moved.reason, moved.why], [false, 'superseded', 'The signal this draft was written from has changed, so your edit was not saved. Ask for a new draft.']);
+  assert.equal(saved(domain).drafts.length, 4);
+
+  // On an account where the latest version to her is the recommendation's, an edit of it is the
+  // recommendation's, also while a draft is being written from the signal for the same person. That
+  // request counts none of it.
+  const other = 'edited-advice.example';
+  await researched(other);
+  const theirs = await store.readAccount(other);
+  const signalKey = signals.standingSignalDraft(theirs, HARNESS, GRACE).key;
+  const writing = await outreach.claimDraftRequest(other, GRACE, today, signalKey);
+  const first = await outreach.saveDraft(other, copy({ ...forAdviceCopy, recommendationVersion: signals.standingOutreach(theirs, today, GRACE).version }), through);
+  const revised = await outreach.saveRevision(other, { draft: first.id }, { subject: 'The remaining Java 8 services', body: forAdviceCopy.email.body.replace('How are', 'Who decides how') }, { nowMs: today, prose: echo() });
+  assert.deepEqual([revised.ok, revised.draft, revised.recommendationKey, revised.recommendationVersion, revised.finding, revised.findingVersion], [true, 'grace-hopper-v2', adviceKey, signals.standingOutreach(theirs, today, GRACE).version, undefined, undefined]);
+  assert.deepEqual(saved(other).drafts.map((entry) => entry.recommendationKey), [adviceKey, adviceKey]);
+  assert.deepEqual(saved(other).requests.find((entry) => entry.id === writing.request.id).drafts, []);
 });
 
 test('the route, the tools and the agents carry the signal through, and none of them substitutes another draft', () => {

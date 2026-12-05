@@ -19,15 +19,22 @@
 // `joined: true` with the same request id, start no turn and close nothing.
 //
 // Research and drafts in one request is the research route's `outreach: true` (agent/channels/research.ts).
+//
+// One more thing reaches this session, from the server's own code and never from a request: a rep's own
+// edit of an email, made in Slack and already saved as a version (lib/outreach-edit.ts). Its turn brings
+// that version through Prose and the review, as this session does for every version, and when the turn
+// ends the edit is settled from the record and the rep's review in Slack is redrawn (settleRevisions).
 import { defineChannel, GET, POST } from 'eve/channels';
 import { localDev, routeAuth, vercelOidc } from 'eve/channels/auth';
 import { failure, reply } from 'eve/events';
 import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
-import { claimDraftRequest, closeRequests, openRequest, outreachReadback } from '../../lib/outreach.ts';
+import { claimDraftRequest, closeRequests, openRequest, outreachReadback, type OutreachRequest, type RequestEnd } from '../../lib/outreach.ts';
 import { outreachRequest } from '../../lib/outreach-tools.ts';
 import { proseStatus } from '../../lib/prose.ts';
 import { recommendationKey, savedOutreach, standingOutreach, standingSignalDraft } from '../../lib/signals.ts';
+import { botCall } from '../../lib/slack-api.ts';
+import { settleRevisions } from '../../lib/slack-outreach.ts';
 import { readAccount } from '../../lib/store.ts';
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -49,7 +56,18 @@ const replyOf = (view: Parameters<typeof reply>[0], turnId: string) =>
     .trim()
     .slice(0, 2000) || undefined;
 
-export default defineChannel<SessionState, { state: SessionState }>({
+// What another channel names to reach an account's drafting session: the account, and the request its
+// message is for.
+type DraftingTarget = { domain: string; requestId: string };
+// Closes the requests a turn was answering, and settles a rep's own edit that one of them was the
+// review of. The edit is read from the record and never from the turn's reply, and a failure to redraw
+// it in Slack changes nothing about how the request ended.
+async function close(domain: string, ids: string[], end: RequestEnd) {
+  const closed: OutreachRequest[] = await closeRequests(domain, ids, end);
+  if (closed.some((request) => request.kind === 'revision')) await settleRevisions(botCall(), closed).catch((error) => console.error('A rep’s edit was not settled: ' + String((error as Error)?.message ?? error).slice(0, 200)));
+}
+
+export default defineChannel<SessionState, { state: SessionState }, DraftingTarget>({
   state: { requests: [] },
   // Hands the session's saved state to the hook below and to the event handlers.
   context: (state) => ({ state }),
@@ -127,6 +145,16 @@ export default defineChannel<SessionState, { state: SessionState }>({
       }
     }),
   ],
+  // The Slack channel's way in, for a rep's own edit. It reaches this hook only from the server's own
+  // code (`to(outreach, target)`), after the edit was saved and its request recorded, so here too the
+  // request is on record before its turn can start. The address is the account's drafting session on
+  // this release, and the message carries its request's id as the route's own send does. No request from
+  // outside arrives here.
+  async receive({ message, target, ...send }, { from }) {
+    const account = normalizeDomain(target.domain);
+    if (!account.ok || account.domain !== target.domain || !/^request-\d+$/.test(target.requestId)) throw new Error('An outreach message needs the account’s normalized domain and the id of its request.');
+    return from(sessionAddress(account.domain)).send(message, { ...send, state: { requests: [target.requestId] } });
+  },
   events: {
     // A caller reads how a request ended from the record, so every way a turn can end is written there.
     // Closing the request is the whole of it: nothing is drafted, kept or retried because a turn ended.
@@ -136,14 +164,14 @@ export default defineChannel<SessionState, { state: SessionState }>({
       if (!domain || !asked.length) return;
       const { turnId, outcome } = event.data as { turnId: string; outcome: string };
       const error = failure(ctx.view, turnId);
-      if (outcome === 'completed') await closeRequests(domain, asked, { outcome: 'completed', reply: replyOf(ctx.view, turnId) });
-      else if (error || outcome === 'failed') await closeRequests(domain, asked, { outcome: 'failed', error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
-      else await closeRequests(domain, asked, { outcome: 'cancelled' });
+      if (outcome === 'completed') await close(domain, asked, { outcome: 'completed', reply: replyOf(ctx.view, turnId) });
+      else if (error || outcome === 'failed') await close(domain, asked, { outcome: 'failed', error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
+      else await close(domain, asked, { outcome: 'cancelled' });
     },
     async 'session.ended'(event, ctx) {
       const domain = accountOf(ctx);
       const data = event.data as { outcome?: string; error?: { message?: string; hint?: string } };
-      if (domain && data.outcome === 'failed') await closeRequests(domain, askedOf(ctx), { outcome: 'failed', error: [data.error?.message ?? 'The session failed.', data.error?.hint].filter(Boolean).join(' ') });
+      if (domain && data.outcome === 'failed') await close(domain, askedOf(ctx), { outcome: 'failed', error: [data.error?.message ?? 'The session failed.', data.error?.hint].filter(Boolean).join(' ') });
     },
   },
 });

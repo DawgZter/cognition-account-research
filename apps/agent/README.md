@@ -138,6 +138,17 @@ A rep mentions the app with a company domain. The thread under that message beco
 
 The rep's pick is a later message in the thread. With a mention it arrives as one, and without one it is heard as a message that mentions nobody, so a plain “yes” needs no tag. Both carry the message's own `ts` to the tool, so the card is on record under the message that picked. A message that gives a domain is handled as before: a mention opens the card with no model, and a message without one gets it from `open_account_card`. Which domain the agent passes is its instruction and the tools' own text, not a check in code: a wrong one costs a card the rep can dismiss, and never a run.
 
+**A draft asked for before the thread has its account.** “Draft an email to someone at modal” asks for the company and then for the draft. The agent used to answer the rep's “yes” with the card and stop, and the rep had to ask for the draft again. The pick now carries the request, once (`CARRIED_DRAFT` in `lib/slack-ambient.ts`, on every way in): the agent calls `open_account_card` with `then: "draft"`, which is a choice of one and holds no text, and the tool decides from the saved record what becomes of it.
+
+| The account | What happens |
+| --- | --- |
+| Has research to draft from | The card is posted and the same turn goes on: `review_account`, then `outreach`, and the draft is the reply in the thread. It is the turn the rep's own message started, so whatever follows a draft in an account's thread follows this one. |
+| Has none yet, or its first run is still open | The card is posted, and under it one message keeps the request: who asked, that it is written from research, and **Write the draft**. The turn ends there. The request is kept on the thread's record (`pending`). |
+| The rep presses **Write the draft** | A signed click (`pressDraft`). Before research has finished it takes nothing and tells that rep so, to them alone. After, it takes the request in one write, redraws its message with no button, and starts the turn that writes the draft with `ctx.send`, which Eve runs as the rep who pressed, in the thread's own session, with the guidance every message in an account's thread carries. |
+| The draft was written some other way first | The press takes the request, says a draft has been written since, and starts nothing. |
+
+One press delivered twice finds the request already taken, and the turn's message is sent under the request's own key, so it is written once. Neither the pick nor the press is a request to send: the tool takes no text and shows no review, the button is not one of a review's controls, and sending stays the rep's own press on a review (see [Sending from a thread](#sending-from-a-thread)). A mention that gives the domain itself still opens the card with no model, so a draft asked for in that same message is not carried: the rep asks for it in the thread.
+
 In a direct message the app answers in a thread under the rep's message, and that thread is the conversation. A “yes” written there is a pick. A “yes” written as a new message outside it starts a conversation with nothing to pick from, and the agent says so and asks for the name or the domain again.
 
 **Messages without a mention.** The app hears what people write in the channel without tagging it, in the channel itself and in any thread (`lib/slack-ambient.ts`). Who a message is for is the agent's own call:
@@ -188,7 +199,7 @@ A run still marked open that has saved nothing for twenty minutes has stopped, a
 | `lib/slack-ambient.ts` | Messages that mention nobody: which are heard, what the agent is told, and the card its tool opens. Also the one text for a company named without its domain, on every way in |
 | `agent/tools/open_account_card.ts`, `agent/tools/no_reply.ts` | The card for a domain given without a mention or for a company the rep picked, and the end of a turn with no reply |
 | `lib/slack-report.ts` | The card's Block Kit, from an account record |
-| `lib/slack-progress.ts` | What a turn shows of its work: Eve's task card and thread status in authored words, with no task's brief, ids, result, prompt or error |
+| `lib/slack-progress.ts` | What a turn shows of its work: Eve's task card and thread status in authored words, with no task's brief, ids, result, prompt or error. The status is sparse: no line for a read of the saved account, none of the model's reasoning or narration, and a task's own title in place of “Waiting on outreach...” and “Reviewing outreach's results...” |
 | `lib/slack-follow.ts`, `lib/slack-follow-start.ts` | The durable follower and the one place it is started |
 | `lib/slack-api.ts` | Slack's Web API with the bot token, for the follower |
 | `lib/research-start.ts` | Admission, the daily limit and the request, shared with the research route |
@@ -227,14 +238,31 @@ One invitation goes from one LinkedIn account to one profile, with a note or wit
 
 **Connecting.** `@app connect gmail`, `reconnect gmail` or `connect linkedin`, as a mention or a direct message, is answered with no model: the rep is shown how their own account stands, with a Gmail sign-in link where one is needed. In a thread the agent does the same through `connect_account`. LinkedIn is connected in UniPile and pinned by the operator, so for LinkedIn it only reports.
 
+**An email the rep asked for is handed over as its review.** When `outreach` returns an email in a Slack turn, the agent calls `review_outreach` in that same turn with the person and `draft`, the id of the version `outreach` returned, which its answer opens with. The review is made of that version or is not made (`prepareOffer`): a draft another thread saved for somebody else at the same moment is not it, and where another request has saved a newer version for the same person, no review is made and the agent says so. So the rep has the email in front of them with its controls from the start, and never a text in the thread they have to ask about again. The review is bound to that version from the moment it is made, and every press on it is held to it. An id can pick a saved version and cannot supply one. With `more` the turn goes on for what the review does not show, such as a LinkedIn note asked for in the same message. A rep whose Gmail is not connected yet is shown the sign-in link and given the email as text. Asked later to see the email again, the agent calls the tool with the person and no id, for the latest version saved for them.
+
+**Editing an email.** The review of an email has an Edit draft control. No dialog opens by itself.
+
+| Step | What happens |
+| --- | --- |
+| The rep presses Edit draft | A Slack modal opens for that rep alone, on the saved subject and text, with who it goes to and from fixed and in view. A reply keeps its conversation's subject, so only its text is a field. Slack allows about three seconds from the press, so the review's record is read, which is one read of the store, and the modal is opened: no provider and no model is asked first (`openEditor` in `lib/slack-outreach.ts`). Opening it writes nothing. |
+| They press Review changes | The submission is a `view_submission`, signed by Slack. Eve 1.6.1 answers 200 to any modal submission that is not its own and hands it to no hook, so the Slack route reads it first (`lib/slack-view.ts`, and the end of `agent/channels/slack.ts`). A modal's payload names no conversation: whose submission it is, in which workspace and conversation, and from which version are read from the review's own record. Slack is answered from one read and one write of that record. A text with something wrong on its face (no text, over the length the messaging guide sets, a placeholder, an em dash in the subject or the text, an address or a number to call) stays in the editor with the reason under its field. Nothing the rep typed is ever replaced for them. Where an em dash sits in a part the editor has no field for, the LinkedIn copy or a reply's own draft subject in a version saved before that rule, the edit is not saved and the rep is told to ask for a new draft. |
+| The text is checked | After the answer. It is saved as the next version by the save every draft goes through (`saveRevision` in `lib/outreach.ts` calls `saveDraft`): the same checks against the cited findings and the proof, and the same ask of Prose. Only the email's words are the rep's. The person, the findings, the proof and the LinkedIn copy are the version they edited from. Where Prose reworded it, the outreach agent compares the rewrite with the rep's text in a turn of the account's drafting session (`revisionRequest`, `receive` in `agent/channels/outreach.ts`), and that turn's end settles the edit from the record (`finishEdit` in `lib/outreach-edit.ts`). |
+| The review shows the checked text | In both places a rep may be looking: the modal, if it is still open, and the review in the thread, which is rewritten in one step to that version. If the checked wording is not word for word what they typed, both say so. A text that was not taken comes back in the editor with the reason, and is kept on the record, so it is never lost. |
+| They press Save to Gmail drafts | The modal's one button. It closes the modal and becomes the same press as Save as Gmail draft on the review, held and written once in the same way, and the review in the thread says how it ended. The modal sends nothing. Send stays on the review, with Slack's question before it. |
+
+While an edit is being checked, and when one was saved and never came through, the review's earlier text is no longer the latest version. No press writes it, and the review says how the edit stands instead. The Socket Mode relay does not carry modal submissions, so the editor works through the Slack ingress and not through `npm run slack:socket`.
+
 | File | Responsibility |
 | --- | --- |
 | `lib/outreach-delivery.ts` | The review as a record, the one press, the ledger, and what is known of the outcome |
+| `lib/outreach-edit.ts` | A rep's own edit of an email's review: what the editor opens on, what becomes of a submission, the check, and the review rewritten to the checked version |
 | `lib/outreach-accounts.ts` | The settings, the rep's mailbox through Vercel Connect, the rep's pinned LinkedIn account |
 | `lib/gmail.ts`, `lib/unipile.ts` | The requests to Gmail and to UniPile v2, and how each answer is read |
-| `lib/slack-outreach.ts` | The review's Block Kit, showing it to one person, the click, and the two entry points from a turn |
+| `lib/slack-outreach.ts` | The review's Block Kit, showing it to one person, the click, the editor's views and its submissions, and the entry points from a turn, one of which hands over an email the agent was asked to draft |
+| `lib/slack-view.ts` | A signed submission of the app's own modal, read from the request before Eve's handler |
 | `agent/tools/review_outreach.ts`, `agent/tools/check_relationship.ts`, `agent/tools/connect_account.ts` | The agent's three tools: show the review, show how the rep stands to a person on LinkedIn, show the rep's own connection |
 | `test/outreach-delivery.test.mjs`, `test/outreach-providers.test.mjs` | The flow and the provider requests, against stand-ins. Nothing in them reaches Slack, Google, UniPile or LinkedIn |
+| `test/slack-draft-editor.test.mjs` | The editor against stand-ins: opening, what is refused and kept, the check with and without a rewrite, saving to Gmail drafts, whose submission is taken, and the signed route. And the handoff of a drafted email as the review of that very version |
 
 Provider tests use stand-ins. To verify a connected account, use a controlled recipient in the sandbox settings and check the resulting Gmail draft or LinkedIn action. LinkedIn member lookup uses the public name in the profile URL. Post lookup uses `activity:<number>`. If UniPile cannot confirm the target, the review cannot send.
 

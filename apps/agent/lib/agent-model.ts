@@ -12,7 +12,8 @@ import { portableHistory } from './portable-history.ts';
 // that began through Gateway carries on (lib/portable-history.ts). Gateway's own route is as it was.
 export function agentModel() {
   const choice = modelChoice();
-  if (choice.mode === 'scripted') return { model: scriptedModel as any, modelContextWindowTokens: 32768 };
+  // Eve budgets the full tool catalog before the local scripted adapter can select its fixed pass.
+  if (choice.mode === 'scripted') return { model: scriptedModel as any, modelContextWindowTokens: 131_072 };
   const settings = modelSettings(choice);
   if (choice.provider === 'gateway') return { model: choice.id!, ...settings };
   const build = { anthropic, openai, chatgpt }[choice.provider!];

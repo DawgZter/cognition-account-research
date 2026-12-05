@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { POST } from '../api/slack.js';
-import { ACK_WITHIN_MS, handle, inScope, ingressConfig, upstreamTarget } from '../lib/ingress.js';
+import { ACK_WITHIN_MS, EDITOR_VIEWS, VIEW_ACK_WITHIN_MS, handle, inScope, ingressConfig, upstreamTarget } from '../lib/ingress.js';
 
 const SLACK = 'slack-signing-secret-for-tests';
 const AGENT = 'agent-signing-secret-for-tests';
@@ -34,6 +34,24 @@ const fromSlack = (body, { secret = SLACK, stamp = seconds(), type = 'applicatio
 
 const mention = (event = {}, envelope = {}) => ({ type: 'event_callback', team_id: 'T0EXAMPLE', api_app_id: 'A0EXAMPLE', event: { type: 'app_mention', user: 'U0REP0001', channel: 'C0B7C6ZP19A', text: '<@U0BOT0001> remote.com', ts: '1765250000.000100', ...event }, event_id: 'Ev0EXAMPLE', ...envelope });
 const click = (payload = {}) => ({ type: 'block_actions', team: { id: 'T0EXAMPLE' }, api_app_id: 'A0EXAMPLE', user: { id: 'U0REP0001', name: 'a rep' }, channel: { id: 'C0B7C6ZP19A' }, container: { message_ts: '1765250001.000200' }, trigger_id: '123.456.abc', actions: [{ action_id: 'account_research', value: 'remote.com' }], ...payload });
+// A submission of the agent's email editor, as Slack sends one: no conversation anywhere in it but what the
+// agent opened the view with. `view` and `payload` override parts of each.
+const submission = (view = {}, payload = {}) => ({
+  type: 'view_submission',
+  team: { id: 'T0EXAMPLE' },
+  api_app_id: 'A0EXAMPLE',
+  user: { id: 'U0REP0001', team_id: 'T0EXAMPLE' },
+  trigger_id: '123.789.def',
+  view: {
+    id: 'V0EXAMPLE',
+    type: 'modal',
+    callback_id: 'outreach_editor',
+    private_metadata: JSON.stringify({ o: 'a'.repeat(24), e: 'b'.repeat(16), c: 'C0B7C6ZP19A', t: 'c'.repeat(16) }),
+    state: { values: { subject: { value: { type: 'plain_text_input', value: 'A subject' } }, body: { value: { type: 'plain_text_input', value: 'What the rep typed.' } } } },
+    ...view,
+  },
+  ...payload,
+});
 const json = (value) => JSON.stringify(value);
 // A click as Slack sends it: a form with one field, spaces as plus signs.
 const form = (value) => 'payload=' + encodeURIComponent(JSON.stringify(value)).replace(/%20/g, '+');
@@ -181,7 +199,15 @@ test('only people’s mentions, messages and clicks in the allowed conversations
     [json({ type: 'app_rate_limited', team_id: 'T0EXAMPLE', api_app_id: 'A0EXAMPLE' }), 'application/json', 'not an event'],
     [form(click({ channel: { id: 'C0SOMEWHERE' } })), FORM, 'another conversation'],
     [form(click({ team: { id: 'T0OTHER' } })), FORM, 'another workspace'],
-    [form(click({ type: 'view_submission' })), FORM, 'not a button click'],
+    // A modal that is not the app's email editor, and an interaction that is neither a click nor a submission.
+    [form(click({ type: 'view_submission' })), FORM, 'not the app’s editor'],
+    [form(submission({ callback_id: 'eve_input_freeform_submit' })), FORM, 'not the app’s editor'],
+    [form(submission({ private_metadata: 'not json' })), FORM, 'not the app’s editor'],
+    [form(submission({ private_metadata: JSON.stringify({ o: 'a'.repeat(24), e: 'b'.repeat(16), c: 'C0SOMEWHERE' }) })), FORM, 'another conversation'],
+    [form(submission({ private_metadata: JSON.stringify({ o: 'a'.repeat(24), e: 'b'.repeat(16) }) })), FORM, 'another conversation'],
+    [form(submission({}, { team: { id: 'T0OTHER' } })), FORM, 'another workspace'],
+    [form(submission({}, { api_app_id: 'A0OTHERAPP' })), FORM, 'another app'],
+    [form(click({ type: 'view_closed' })), FORM, 'not a button click'],
     ['command=%2Fresearch&team_id=T0EXAMPLE&channel_id=C0B7C6ZP19A', FORM, 'no payload'],
     ['not json', 'application/json', 'no payload'],
   ];
@@ -191,6 +217,55 @@ test('only people’s mentions, messages and clicks in the allowed conversations
     const response = await handle(fromSlack(body, { type }), env, { ...quiet(), log, http: upstream.http });
     assert.deepEqual([response.status, upstream.calls.length, lines], [200, 0, ['dropped: ' + reason]], reason);
   }
+});
+
+test('a submission of the email editor is forwarded as Slack sent it, and Slack gets the agent’s answer to it', async () => {
+  // Both of the editor's views, held to the conversation the editor was opened from.
+  assert.deepEqual([...EDITOR_VIEWS], ['outreach_editor', 'outreach_editor_save']);
+  assert.deepEqual(inScope(true, submission(), config), { forward: true, kind: 'view outreach_editor', channel: 'C0B7C6ZP19A', ts: '', view: true });
+  assert.equal(inScope(true, submission({ callback_id: 'outreach_editor_save' }), config).kind, 'view outreach_editor_save');
+  // A submission is a form. The same payload as JSON is no event, and is not forwarded.
+  assert.equal(inScope(false, submission(), config).forward, false);
+
+  // The agent answers with what Slack is to do with the editor: here, the reason under a field. Slack is
+  // given that answer byte for byte, as JSON, and the agent received the bytes Slack sent.
+  const raw = Buffer.from(form(submission()));
+  const stamp = seconds();
+  const errors = '{"response_action":"errors","errors":{"body":"The email is 131 words. The limit here is 120."}}';
+  const upstream = agent(() => new Response(errors, { headers: { 'content-type': 'application/json' } }));
+  const { lines, log } = recorder();
+  const response = await handle(fromSlack(raw, { type: FORM, stamp }), env, { ...quiet(), log, http: upstream.http });
+  assert.deepEqual([response.status, response.headers.get('content-type'), await response.text()], [200, 'application/json', errors]);
+  assert.ok(Buffer.from(upstream.calls[0].init.body).equals(raw), 'the body is the one Slack sent, byte for byte');
+  assert.deepEqual([upstream.calls[0].init.headers['content-type'], upstream.calls[0].init.headers['x-slack-signature']], [FORM, hmac(AGENT, stamp, raw)]);
+  // The log names the view and the conversation, and nothing that was typed.
+  assert.deepEqual(lines, ['forwarded view outreach_editor C0B7C6ZP19A → 200']);
+  assert.doesNotMatch(lines.join('\n'), /What the rep typed|A subject/);
+
+  // An answer with no body closes the editor, and is passed on as that.
+  const closing = await handle(fromSlack(raw, { type: FORM, stamp }), env, { ...quiet(), http: agent(() => new Response(null, { status: 200 })).http });
+  assert.deepEqual([closing.status, await closing.text()], [200, '']);
+
+  // Slack acts on this answer, so it is waited for longer than a click's: a click is answered for at
+  // 1.5 seconds, and a submission at 2.4.
+  assert.deepEqual([ACK_WITHIN_MS, VIEW_ACK_WITHIN_MS], [1500, 2400]);
+  for (const [body, wait] of [[form(click()), ACK_WITHIN_MS], [form(submission()), VIEW_ACK_WITHIN_MS]]) {
+    const waits = [];
+    await handle(fromSlack(body, { type: FORM }), env, { ...quiet(), http: agent(200).http, due: async (ms) => void waits.push(ms) });
+    assert.ok(waits.length === 1 && waits[0] <= wait && waits[0] > wait - 500, `${wait}: ${waits}`);
+  }
+  // An agent that still has not answered does not make Slack wait. The editor closes, the submission is
+  // seen through after the response, and nothing is sent twice.
+  const kept = [];
+  const slow = held();
+  const late = agent(() => slow.promise);
+  const closed = await handle(fromSlack(raw, { type: FORM, stamp }), env, { ...quiet(), http: late.http, due: async () => undefined, waitUntil: (promise) => kept.push(promise) });
+  assert.deepEqual([closed.status, await closed.text(), late.calls.length, kept.length], [200, '', 1, 1]);
+  slow.answer(new Response(errors, { headers: { 'content-type': 'application/json' } }));
+  assert.deepEqual([(await kept[0]).ok, late.calls.length], [true, 1]);
+  // An agent that is down is said to Slack as a failure, which leaves the editor open on what was typed.
+  const down = await handle(fromSlack(raw, { type: FORM, stamp }), env, { ...quiet(), http: agent(503).http });
+  assert.equal(down.status, 503);
 });
 
 test('Slack is told what happened to a delivery whenever that is known in time', async () => {

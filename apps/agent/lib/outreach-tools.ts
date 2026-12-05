@@ -34,7 +34,7 @@ export const outreachTools = {
     }),
   },
   save_draft: {
-    description: `Save one email and one LinkedIn connection note to one published person, as the next version. Every text a rep could send goes through here: a first draft, a reply, a follow-up, a LinkedIn message, and every revision of one. It sends nothing to the contact. The server checks the draft and refuses it with the reason when: the person is not published; no published finding is cited; a figure in the copy is not in a cited finding, the company’s facts or the proof quoted; the copy gives the day a cited source was published, as in “your post on November 2”, and you gave no \`sourceDates\`; the proof is not in Cognition’s knowledge word for word, or an update in the brief has changed or retired it; a placeholder is left in; or a length is over (subject ${LIMITS.subjectWords} words, email body ${LIMITS.emailWords} words, LinkedIn note ${LIMITS.linkedinChars} characters). A draft that passes is then sent to Prose by the server, the email body and the note and nothing else, on every save: you do not ask for it and cannot skip it. Returns the draft as saved, addressed from the record, with the source to open for each finding, and \`processing\`, which says where the version stands. \`waiting\`: Prose rewrote it, and \`candidate\` is to compare with \`evidence\` and settle with review_polish. \`kept\`: Prose answered and no rewrite stood. \`failed\`: Prose did not answer. \`skipped\`: Prose was not asked, and \`detail\` says why. \`copy\` is the text to show the rep and is in the answer only when the version has come through: with no \`copy\` there is nothing to show, neither a candidate nor the draft as you wrote it. A \`timingNote\` in the answer means no finding the draft cites is current today: it is saved all the same, and you tell the rep.`,
+    description: `Save one email and one LinkedIn connection note to one published person, as the next version. Every text a rep could send goes through here: a first draft, a reply, a follow-up, a LinkedIn message, and every revision of one. It sends nothing to the contact. The server checks the draft and refuses it with the reason when: the person is not published; no published finding is cited; a figure in the copy is not in a cited finding, the company’s facts or the proof quoted; the copy gives the day a cited source was published, as in “your post on November 2”, and you gave no \`sourceDates\`; the proof is not in Cognition’s knowledge word for word, or an update in the brief has changed or retired it; a placeholder is left in; the subject, the email or the note uses an em dash (—), which no message goes out with; or a length is over (subject ${LIMITS.subjectWords} words, email body ${LIMITS.emailWords} words, LinkedIn note ${LIMITS.linkedinChars} characters). A draft that passes is then sent to Prose by the server, the email body and the note and nothing else, on every save: you do not ask for it and cannot skip it. Returns the draft as saved, addressed from the record, with the source to open for each finding, and \`processing\`, which says where the version stands. \`waiting\`: Prose rewrote it, and \`candidate\` is to compare with \`evidence\` and settle with review_polish. \`kept\`: Prose answered and no rewrite stood. \`failed\`: Prose did not answer. \`skipped\`: Prose was not asked, and \`detail\` says why. \`copy\` is the text to show the rep and is in the answer only when the version has come through: with no \`copy\` there is nothing to show, neither a candidate nor the draft as you wrote it. A \`timingNote\` in the answer means no finding the draft cites is current today: it is saved all the same, and you tell the rep.`,
     inputSchema: z.object({
       domain: domainInput,
       person: personKey.describe('Key of the published person, from read_brief.'),
@@ -111,6 +111,23 @@ export function outreachRequest(domain: string, ask: { person?: string; recommen
     ? `The rep’s direction for this draft: “${ask.note}” It says what this one draft should do. It is not feedback on a draft, so have nothing kept as feedback.`
     : 'The rep gave no feedback, so have nothing kept as feedback.';
   return `The rep asks for outreach drafts for the account ${domain}${who}: one email and one LinkedIn note. Do not research. Draft from what the account already holds.${selection} ${direction}`;
+}
+// What the account agent is asked when a rep has edited the email themselves, in the review Slack shows
+// them (lib/outreach-edit.ts). The edit is already saved as a version, by the same save every draft goes
+// through, and this asks for the one thing still owed: that version brought through Prose and the review.
+// It carries the account, the person's key and the version's id, and no word of the copy: the turn reads
+// the version from the record. Nobody reads the turn's reply, so it asks for none.
+//
+// The version keeps what the one the rep edited was written for: a recommendation, by its version, or
+// one signal, by its finding and that finding's version. Its review is asked for under the same one.
+export function revisionRequest(domain: string, ask: { person: string; draft: string; recommendationVersion?: string; finding?: string; findingVersion?: string }) {
+  const selection =
+    ask.finding && ask.findingVersion
+      ? ` It was written from one signal: pass finding ${ask.finding} and findingVersion ${ask.findingVersion} with the person, and nothing about the recommendation.`
+      : ask.recommendationVersion
+        ? ` Pass recommendationVersion ${ask.recommendationVersion} with the person.`
+        : '';
+  return `The rep edited the email for the account ${domain}, to the person with key ${ask.person}, in their own words. Their edit is saved as the latest version, with draftId ${ask.draft}, and it has not been through Prose’s rewrite and the review yet. Delegate to \`outreach\` for that one thing: it calls polish_draft for that draftId, compares what Prose returned with the rep’s text and the cited evidence, and settles it with review_polish.${selection} The words are the rep’s own, so have no new draft written, no other version saved and nothing kept as feedback. Do not research. Nobody reads your reply to this: answer in one short sentence that says whether the version came through.`;
 }
 // Added to a research request only when the caller asked for research and drafts together
 // (agent/channels/research.ts). Without it a research request says nothing about drafting.

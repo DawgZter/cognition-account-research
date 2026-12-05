@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { callLabel, emptySessionView } from 'eve/events';
 
-const { progress, progressCard, taskTitle } = await import('../lib/slack-progress.ts');
+const { isQuiet, progress, progressCard, settledAs, taskTitle } = await import('../lib/slack-progress.ts');
 const source = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
 // A delegation to outreach and what came of it, shaped as the leak was: all of it is internal.
@@ -159,13 +159,68 @@ test('the thread status for a call to an agent is the authored title, and a tool
   // The event itself is not changed: only what the rest of the chain renders.
   assert.equal(delegation.data.capability.label, 'Outreach: ' + BRIEF);
 
-  // A tool's label is its own tool's text, and the rest of the chain gets the event as it came.
-  await progress.events['call.requested'](requested({ kind: 'tool', name: 'review_account', label: 'Reading where the account stands' }), {}, next);
+  // A tool that looks outside the saved record keeps its own tool's text, and the rest of the chain gets
+  // the event as it came.
+  await progress.events['call.requested'](requested({ kind: 'tool', name: 'public_search', label: 'Searching the web' }), {}, next);
   assert.deepEqual(handed.slice(1), [undefined]);
+});
+
+test('the status is sparse: a read of the saved account, the model’s own words and Eve’s own process are not shown', async () => {
+  const handed = [];
+  const next = async (changed) => void handed.push(changed === undefined ? 'as it came' : changed);
+  const view = emptySessionView();
+  const { events } = progress;
+
+  // Every answer in an account's thread starts with a read of the record. It sets no status when it
+  // starts, and its closing label is not shown when it ends. The call is still handed on, without it.
+  assert.deepEqual([isQuiet('review_account'), isQuiet('crm__review_account'), isQuiet('public_search'), isQuiet('outreach')], [true, true, false, false]);
+  await events['call.requested']({ type: 'call.requested', data: { callId: 'call_read', owner: { runId: 'run_1' }, capability: { kind: 'tool', name: 'review_account', label: 'Reading where the account stands' } } }, { view }, next);
+  assert.deepEqual(handed, []);
+  const read = { type: 'call.settled', scope: { turnId: 'turn_1', runId: 'run_1' }, data: { callId: 'call_read', outcome: 'completed', label: 'Account read', output: { message: RESULT } } };
+  assert.deepEqual(settledAs(read, { kind: 'tool', name: 'review_account' }), { ...read, data: { ...read.data, label: undefined } });
+  // Any other tool's closing label is its own tool's text, and the event is the one that came.
+  assert.equal(settledAs(read, { kind: 'tool', name: 'public_search' }), read);
+  assert.equal(settledAs(read, undefined), read);
+  // Through the renderer, a call the session's record does not hold goes on as it came.
+  await events['call.settled'](read, { view }, next);
+  assert.deepEqual(handed.splice(0), ['as it came']);
+
+  // A task that has ended. Eve's default reads the task off the event to say “Reviewing outreach's
+  // results...” next, and takes the event's label as the status. It is handed neither: no task, and none
+  // of the agent's own closing words. So the status stays the task's title until what comes of it is in
+  // front of the rep, which after a draft is the review of the email and no reply at all.
+  const task = { kind: 'agent', name: 'outreach' };
+  const ended = { type: 'call.settled', scope: { turnId: 'turn_1', taskId: 'outreach-4hd8sa' }, data: { callId: 'call_outreach_1', outcome: 'completed', label: RESULT, output: { message: RESULT } } };
+  assert.deepEqual(settledAs(ended, task), { ...ended, scope: { turnId: 'turn_1' }, data: { ...ended.data, label: undefined } });
+  // The same however the task ended: failed, or stopped with its turn.
+  const failed = { ...ended, data: { ...ended.data, outcome: 'failed', label: ERROR } };
+  const stopped = { ...ended, data: { ...ended.data, outcome: 'interrupted', reason: 'turn-cancelled' } };
+  assert.deepEqual(settledAs(failed, task), { ...failed, scope: { turnId: 'turn_1' }, data: { ...failed.data, label: undefined } });
+  assert.deepEqual(settledAs(stopped, task), { ...stopped, scope: { turnId: 'turn_1' }, data: { ...stopped.data, label: undefined } });
+  for (const changed of [settledAs(ended, task), settledAs(failed, task), settledAs(stopped, task)]) assert.doesNotMatch(JSON.stringify([changed.scope, changed.data.label]), /outreach-4hd8sa|Saved draft|No recipient|reply/i);
+  // No status of this file's own says what the agent does next: it does not know.
+  assert.doesNotMatch(source('../lib/slack-progress.ts'), /label: '[^']/);
+
+  // “Waiting on outreach...” is all Eve's default does when a model run ends, so it is not reached.
+  await events['model.settled']({ type: 'model.settled', scope: { turnId: 'turn_1' }, data: { runId: 'run_1', outcome: 'completed' } }, { view }, next);
+  // The model's reasoning, as it streams and whole, and what it writes before a tool call.
+  await events['content.delta']({ type: 'content.delta', scope: { runId: 'run_1' }, data: { partId: 'part_1', kind: 'reasoning', delta: 'The rep wants p_7f3a9c21' } }, { view }, next);
+  await events['content.completed']({ type: 'content.completed', data: { partId: 'part_1', runId: 'run_1', kind: 'reasoning', value: BRIEF, phase: 'narration' } }, { view }, next);
+  await events['content.completed']({ type: 'content.completed', data: { partId: 'part_2', runId: 'run_1', kind: 'text', value: 'I will delegate to outreach for p_7f3a9c21.', phase: 'narration' } }, { view }, next);
+  assert.deepEqual(handed, []);
+  // The reply, and its text as it streams, are Eve's to post and are handed on untouched.
+  await events['content.delta']({ type: 'content.delta', scope: { runId: 'run_1' }, data: { partId: 'part_3', kind: 'text', delta: 'Here is' } }, { view }, next);
+  await events['content.delta']({ type: 'content.delta', data: { partId: 'part_3', delta: ' the draft.' } }, { view }, next);
+  await events['content.completed']({ type: 'content.completed', data: { partId: 'part_3', runId: 'run_1', kind: 'text', value: 'Here is the draft.', phase: 'reply' } }, { view }, next);
+  assert.deepEqual(handed, ['as it came', 'as it came', 'as it came']);
+  // Nothing here writes a status of its own: what a rep sees is still set by Eve's default alone.
+  assert.doesNotMatch(source('../lib/slack-progress.ts'), /startTyping|chat\.postMessage|setStatus/);
 });
 
 test('the Slack channel renders with it', () => {
   const channel = source('../agent/channels/slack.ts');
   assert.match(channel, /^import \{ progress \} from '\.\.\/\.\.\/lib\/slack-progress\.ts';$/m);
   assert.match(channel, /\n  renderers: \[\{ received: [^\n]+ \}, progress\],\n/);
+  // Nothing else in the channel renders a turn: no hook of its own posts anything when one ends.
+  assert.doesNotMatch(channel, /'turn\.settled'|SlackRenderer\b/);
 });
