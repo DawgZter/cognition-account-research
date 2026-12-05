@@ -27,6 +27,8 @@ import { normalizeDomain, sameSite } from './domain.ts';
 import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, ownWords as ownWordsOf, ranked, rankedLead, reasonStands, retiredSupport, span, stands, standsUntil, statesDate as wordsState } from './finding-end.ts';
 // Which GitHub accounts stand as the company's own. A link from the company's site is not enough alone.
 import { carriesCompanyName, companyOf, linkedAccounts, orgStanding, ownedOrgs } from './github-orgs.ts';
+// What a draft asked for from one signal is bound to: the rule the page works the same key out by.
+import { signalDraftKey } from './signal-draft.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type OutreachPost, type PersonPost, type PostLeftOut, type RankedFinding, type Ranking, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
 // Which held X handle stands as verified, and which saved record is withheld for resting on one that does
 // not: the rule the page reads the same record by too.
@@ -1916,6 +1918,29 @@ export function standingOptions(account: Account, nowMs = Date.now()): StandingO
     if (standing) read.push(standing);
   }
   return read;
+}
+
+// ---------------------------------------------------------------- A draft asked for from one signal
+// A rep can ask for a draft from any signal on the page, and it is that signal's draft and nobody
+// else's: not the account's recommendation, and not the strongest finding. This is what such a draft is
+// bound to, as a reader may use it on the day it reads: the finding as it is published now, and the
+// person it is to. `key` scopes the request and every version saved for it (lib/signal-draft.ts, which
+// the page holds word for word), and `version` is that key as a tool call can carry it, as a
+// recommendation's is.
+//
+// Only a finding a rep may be shown, and only a published person. A finding that is withheld, retired or
+// gone has no draft, and a version written from it is not handed on. A finding that has aged or been
+// resolved is still one a rep can ask about, knowing how it stands, so neither is refused here: the brief
+// says how it stands on the day. The person need not be one the finding names. Who a signal's button
+// writes to is the page's to say, and the key holds that person, so a version to one person is never read
+// as the draft to another.
+export type SignalDraft = { key: string; version: string; finding: Finding };
+export function standingSignalDraft(account: Account, findingId: string, person: string): SignalDraft | undefined {
+  if (!findingId || !account.people?.[person]?.publishedAt) return undefined;
+  const finding = standingSignals(account)?.findings.find((entry) => entry.id === findingId);
+  if (!finding) return undefined;
+  const key = signalDraftKey(finding, person);
+  return { key, version: recommendationVersion(key), finding };
 }
 
 // ---------------------------------------------------------------- Which finding leads, and who is first

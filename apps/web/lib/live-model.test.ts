@@ -11,6 +11,7 @@ delete process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
 const { fromLive } = await import('./live-model.ts');
 const { createModel, found, sample, tabs } = await import('./model.ts');
 const { plainOutcome, withoutSetup } = await import('./run-copy.ts');
+const { draftAnswers, draftAsk, draftReadHref } = await import('./outreach-deck.ts');
 
 const field = (status: string, value?: string, extra: object = {}) => ({ status, value, ...extra });
 const person = (key: string, name: string, title: string, over: object = {}) => ({
@@ -532,6 +533,110 @@ test('signals are listed strongest first and then by date, each with every sourc
   assert.deepEqual([s.postHome(post18), s.to('posts', post18), s.postSheetHref(post18)], [{ section: 'signals', key: 'java-8' }, `${base}/signals/java-8?evidence=${post18}`, `${base}?signal=java-8&evidence=${post18}`]);
   assert.deepEqual([s.personSignals('mae'), s.personSignals('annie'), s.relatedPosts('java-8')], [['java-8'], [], [post18]]);
   assert.deepEqual(s.tabs, tabs);
+});
+
+test('on a researched account a signal that rests on a post on X is in the one list, picked out by source and by type, and opens the post itself', () => {
+  const JUNE = Date.UTC(2026, 5, 10);
+  const s = researched(() => {}, JUNE);
+  const at = (path: string) => Object.keys(s.evidence).find((k) => s.evidence[k].path === path)!;
+  const [page, post, said, file] = [at('northwind.example/engineering/java-8'), at('x.com/maej/status/18'), at('conf.example.org/talks/42'), at('github.com/northwind/platform/blob/HEAD/AGENTS.md')];
+  // One finding with two sources is one signal, listed under both places it rests on.
+  assert.deepEqual(s.intentKeys().map((k) => [k, s.signalSources(k)]), [['java-8', ['company', 'x']], ['queue', ['doc']], ['agents', ['github']]]);
+  assert.deepEqual(s.feedKeys(), ['java-8', 'queue', 'agents']);
+  assert.deepEqual([s.feedKeys({ source: 'x' }), s.feedKeys({ source: 'github' }), s.feedKeys({ type: 'workload' }), s.feedKeys({ source: 'x', type: 'deadline' }), s.feedKeys({ source: 'x', type: 'tooling' })], [['java-8'], ['agents'], ['queue'], ['java-8'], []]);
+  assert.deepEqual(s.feedOptions(), {
+    sources: [
+      { key: 'x', label: 'Posts on X', count: 1 },
+      { key: 'github', label: 'GitHub', count: 1 },
+      { key: 'company', label: 'Company pages', count: 1 },
+      { key: 'doc', label: 'Other sources', count: 1 },
+    ],
+    types: [
+      { key: 'deadline', label: 'Deadline', count: 1 },
+      { key: 'workload', label: 'Workload', count: 1 },
+      { key: 'tooling', label: 'Tooling', count: 1 },
+    ],
+    all: { sources: 3, types: 3 },
+  });
+  // In the whole list the row leads with the page the signal quotes and marks the post beside it. Narrowed
+  // to posts on X it leads with the post, and its “Open source” is the post on X itself.
+  assert.deepEqual([s.signalLead('java-8'), s.signalAlso('java-8'), s.signalLead('java-8', 'x'), s.signalAlso('java-8', 'x')], [page, [post], post, [page]]);
+  assert.deepEqual(s.sourceOpen(s.signalLead('java-8', 'x'), '?evidence=' + post), { href: 'https://x.com/maej/status/18', external: true });
+  assert.deepEqual([s.signalLead('queue'), s.signalAlso('queue'), s.signalLead('agents', 'github')], [said, [], file]);
+  assert.equal(s.to('signals', null, s.feedKeep(s.feedFilter({ source: 'x', type: 'deadline' }))), base + '/signals?source=x&type=deadline');
+  assert.deepEqual([s.feedFilter({ source: 'linkedin' }), s.feedFilter({ type: 'hiring' })], [{}, {}]);
+  // The post is still only a source of what cites it: a tool that rests on it adds no signal.
+  assert.ok(s.toolsUsed['cloud-agent--platform'].evidence.includes(post) && s.signalKeys().length === 3);
+
+  // Publishing and ranking are untouched by any of this: the list narrowed is the list, in its order.
+  for (const option of [...s.feedOptions().sources.map((entry) => ({ source: entry.key })), ...s.feedOptions().types.map((entry) => ({ type: entry.key }))]) {
+    const narrowed = s.feedKeys(option);
+    assert.deepEqual(narrowed, s.intentKeys().filter((k) => narrowed.includes(k)), JSON.stringify(option));
+  }
+  // A record no run researched signals for offers nothing to narrow.
+  assert.deepEqual([m.feedKeys(), m.feedOptions()], [[], { sources: [], types: [], all: { sources: 0, types: 0 } }]);
+
+  // Who a signal's draft is to: the person the record ties to it, where they are on the account. A signal
+  // about a team, or about somebody the account does not hold, has no such person, and none is stood in
+  // for them: not the person the account recommends, and not its first contact. The rep is offered the
+  // people the account holds instead, the buying group in its order.
+  assert.deepEqual([s.signals.queue.person, s.signals.agents.person, s.outreach()?.person], [undefined, undefined, 'mae']);
+  assert.deepEqual(s.intentKeys().map((k) => s.signalRecipient(k)), ['mae', undefined, undefined]);
+  assert.deepEqual([s.signalChoices('java-8'), s.signalChoices('queue'), s.signalChoices('agents')], [[], s.buyingGroup, s.buyingGroup]);
+  assert.deepEqual([...s.buyingGroup].sort(), ['annie', 'mae']);
+  const tied = researched((account) => void (account.signals.findings[0].people = [{ name: 'Annie Easley', key: 'annie' }]), JUNE);
+  assert.deepEqual([tied.signals.queue.person, tied.signalRecipient('queue'), tied.signalChoices('queue'), tied.signalRecipient('java-8')], ['annie', 'annie', [], 'mae']);
+  // With nobody published there is no one to offer, and that is all there is to say.
+  const nobody = researched((account) => {
+    delete account.outreach;
+    for (const entry of Object.values<any>(account.people)) delete entry.publishedAt;
+  }, JUNE);
+  assert.deepEqual([nobody.buyingGroup, nobody.signalRecipient('queue'), nobody.signalChoices('queue')], [[], undefined, []]);
+});
+
+test('a signal’s row says when it rests on a post on X: “X post”, who wrote it and the post’s own words, as one signal whatever the number of posts', () => {
+  const JUNE = Date.UTC(2026, 5, 10);
+  const s = researched(() => {}, JUNE);
+  const at = (model: any, path: string) => Object.keys(model.evidence).find((k) => model.evidence[k].path === path)!;
+  // The Java 8 signal leads with the company's page and rests on Mae's post too. Its row says so, with
+  // the post's own words, and the line opens the post on X itself. A signal with no post has no such line.
+  assert.deepEqual(s.signalPost('java-8'), { key: at(s, 'x.com/maej/status/18'), count: 1, label: 'X post', by: 'Mae Jemison', excerpt: 'The last twelve services are the hard ones.' });
+  assert.deepEqual([s.signalPost('queue'), s.signalPost('agents')], [undefined, undefined]);
+  assert.deepEqual(s.sourceOpen(s.signalPost('java-8')!.key, '?evidence=x'), { href: 'https://x.com/maej/status/18', external: true });
+  // The source a row names: a post on X opens the post itself, whether the row leads with it or not. Any
+  // other source opens its own record over the list, as it did, and the row's “Open source” still opens
+  // that source's page. A post saved without an address, as the sample's are, opens its own record.
+  const [page, post] = [at(s, 'northwind.example/engineering/java-8'), at(s, 'x.com/maej/status/18')];
+  assert.deepEqual([s.rowSource(post, '?evidence=' + post), s.rowSource(page, '?evidence=' + page)], [{ href: 'https://x.com/maej/status/18', external: true }, { href: '?evidence=' + page, external: false }]);
+  assert.deepEqual(s.sourceOpen(page, '?evidence=' + page), { href: 'https://northwind.example/engineering/java-8', external: true });
+  assert.deepEqual(s.rowSource(s.signalLead('java-8', 'x'), '?evidence=' + post), { href: 'https://x.com/maej/status/18', external: true });
+  assert.deepEqual(sample.rowSource('dates', '?evidence=dates'), { href: '?evidence=dates', external: false });
+  // The signal keeps its own type and its place: saying it rests on a post changes neither.
+  assert.deepEqual([s.signals['java-8'].kind, s.intentKeys()], ['Deadline', ['java-8', 'queue', 'agents']]);
+
+  // Four posts, by two people, are one finding and one line: the count, who wrote them, and the first
+  // post's words. A writer the account does not hold is named as the post names them.
+  const more = (id: number, passage: string, author: object) => cited('https://x.com/maej/status/' + id, 'X', passage, { relation: 'employee_statement', date: '2026-06-0' + (id - 12), author, supports: 'What the post says.' });
+  const four = researched((account) => {
+    account.signals.findings[1].sources = [xPost, more(19, 'We moved forty services this quarter.', { name: 'Mae Jemison', key: 'mae' }), more(20, 'Reviewing the last twelve took a month.', { name: 'Mary Jackson', role: 'Staff Engineer' }), more(21, 'The date is holding.', { name: 'Mae Jemison', key: 'mae' })];
+  }, JUNE);
+  assert.deepEqual([four.signalKeys().length, four.intentKeys(), four.signalSources('java-8')], [3, ['java-8', 'queue', 'agents'], ['x']]);
+  assert.deepEqual(four.signalPost('java-8'), { key: at(four, 'x.com/maej/status/18'), count: 4, label: '4 X posts', by: 'Mae Jemison +1', excerpt: 'The last twelve services are the hard ones.' });
+  assert.equal(four.signalLead('java-8'), at(four, 'x.com/maej/status/18'));
+  assert.deepEqual(four.feedKeys({ source: 'x' }), ['java-8']);
+
+  // A long post is quoted by its opening words, cut at a word and marked as cut, and only its first line.
+  const LONG = 'The last twelve services are the hard ones because each of them still depends on a library nobody has touched since the team that wrote it moved on to other work.';
+  const long = researched((account) => void (account.signals.findings[1].sources = [blog, { ...xPost, passage: LONG + '\nA second paragraph.' }]), JUNE);
+  const quoted = long.signalPost('java-8')!.excerpt!;
+  assert.ok(quoted.endsWith('…') && quoted.length <= 121 && LONG.startsWith(quoted.slice(0, -1)) && LONG[quoted.length - 1] === ' ', quoted);
+  assert.doesNotMatch(quoted, /second paragraph/);
+  // When the signal's title already says the post's words, the line names the post and does not repeat them.
+  const same = researched((account) => void (account.signals.findings[1].title = 'Mae Jemison: the last twelve services are the hard ones'), JUNE);
+  assert.deepEqual(same.signalPost('java-8'), { key: at(same, 'x.com/maej/status/18'), count: 1, label: 'X post', by: 'Mae Jemison' });
+  // A source on X that is not a post, such as a profile, is not said to be one.
+  const profile = researched((account) => void (account.signals.findings[1].sources = [blog, { ...xPost, url: 'https://x.com/maej', canonical: 'x.com/maej' }]), JUNE);
+  assert.equal(profile.signalPost('java-8'), undefined);
 });
 
 test('“Open source” leads to the page a source was read from, a source saved without one opens its own record, and X is named once', () => {
@@ -1064,8 +1169,18 @@ test('several recommendations are one block stepped by hand, and one or none has
   // Nothing ranks or heads them in words, and the popup is asked for the person each one is for.
   assert.doesNotMatch(records + client, /Also consider/);
   assert.match(records, /const who = \{ person: o\.person, name: p\.name as string, title: p\.title as string, portrait: <Portrait k=\{o\.person\} \/> \};/);
-  assert.match(client, /fetch\(href \+ '\?person=' \+ encodeURIComponent\(person\)/);
-  assert.match(client, /body: JSON\.stringify\(\{ person \}\)/);
+  // What the popup sends is what these say, and nothing else (lib/outreach-deck.ts). A request for a
+  // recommendation names the person it is for and no more, as it always did. One made from a signal
+  // names that signal beside the person, and only then.
+  assert.deepEqual(draftAsk('mae'), { person: 'mae' });
+  assert.deepEqual(Object.keys(draftAsk('mae')), ['person']);
+  assert.equal(draftReadHref(base + '/outreach', 'mae'), base + '/outreach?person=mae');
+  assert.deepEqual(draftAsk('mae', 'java-8'), { person: 'mae', signal: 'java-8' });
+  assert.equal(draftReadHref(base + '/outreach', 'mae jemison', 'java 8'), base + '/outreach?person=mae%20jemison&signal=java%208');
+  // An answer for a recommendation is taken as it comes. One for a signal has to say it is for that signal.
+  assert.deepEqual([draftAnswers({ person: 'mae' }), draftAnswers({ person: 'mae', signal: 'java-8' }, 'java-8'), draftAnswers({ person: 'mae' }, 'java-8'), draftAnswers({ person: 'mae', signal: 'queue' }, 'java-8'), draftAnswers(null), draftAnswers(null, 'java-8')], [true, true, false, false, false, false]);
+  // The popup builds neither by hand.
+  for (const helper of ['draftAsk', 'draftReadHref', 'draftAnswers']) assert.ok(client.includes(helper + '('), helper);
 });
 
 test('a suggestion written from a finding the research has since retired is not drawn, for the recommended one or the second, and one that cites nothing still is', () => {

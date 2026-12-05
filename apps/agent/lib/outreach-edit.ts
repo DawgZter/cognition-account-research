@@ -221,7 +221,7 @@ export async function checkEdit(id: string, deps: EditDeps = {}): Promise<Checke
   });
   if (revised.ready) return finishEdit(id, deps);
   if (!request) return problem(id, edit.id, NOT_STARTED, version);
-  return { kind: 'review', offer: noted ?? offer, ask: { domain: offer.domain, request: request.id, message: revisionRequest(offer.domain, { person: revised.person, draft: version, ...(revised.recommendationVersion ? { recommendationVersion: revised.recommendationVersion } : {}) }) } };
+  return { kind: 'review', offer: noted ?? offer, ask: { domain: offer.domain, request: request.id, message: revisionRequest(offer.domain, { person: revised.person, draft: version, ...(revised.recommendationVersion ? { recommendationVersion: revised.recommendationVersion } : {}), ...(revised.finding && revised.findingVersion ? { finding: revised.finding, findingVersion: revised.findingVersion } : {}) }) } };
 }
 // The turn that would review a saved edit could not be started. Its request is closed, so nobody waits
 // on it, and the edit is said to be saved and unchecked.

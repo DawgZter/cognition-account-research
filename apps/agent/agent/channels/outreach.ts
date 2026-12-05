@@ -1,7 +1,8 @@
 // The way in to drafting, apart from research. A rep's request for drafts, or their feedback on one, is
 // posted here for an account that is already researched, and the saved drafts are read back from here.
-// The account page posts here only from “Draft outreach” under its recommendation, for the person it
-// recommends and with no note or feedback (apps/web/lib/outreach.ts).
+// The account page posts here from “Draft outreach” under its recommendation, for the person it
+// recommends, and from “Draft outreach” on one signal, for that signal and the person its draft is to.
+// Neither carries a note or feedback (apps/web/lib/outreach.ts).
 //
 // It starts no research run and spends no provider credit: the turn it starts reads the saved records.
 // It takes the same callers as the research routes, this project's own server code or the machine itself
@@ -31,7 +32,7 @@ import { modelChoice } from '../../lib/model.ts';
 import { claimDraftRequest, closeRequests, openRequest, outreachReadback, type OutreachRequest, type RequestEnd } from '../../lib/outreach.ts';
 import { outreachRequest } from '../../lib/outreach-tools.ts';
 import { proseStatus } from '../../lib/prose.ts';
-import { recommendationKey, savedOutreach, standingOutreach } from '../../lib/signals.ts';
+import { recommendationKey, savedOutreach, standingOutreach, standingSignalDraft } from '../../lib/signals.ts';
 import { botCall } from '../../lib/slack-api.ts';
 import { settleRevisions } from '../../lib/slack-outreach.ts';
 import { readAccount } from '../../lib/store.ts';
@@ -92,7 +93,7 @@ export default defineChannel<SessionState, { state: SessionState }, DraftingTarg
     POST('/eve/v1/outreach', async (request, { from }) => {
       const caller = await authenticate(request);
       if (caller instanceof Response) return caller;
-      const body = (await request.json().catch(() => null)) as { domain?: unknown; person?: unknown; recommendationKey?: unknown; note?: unknown; feedback?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { domain?: unknown; person?: unknown; recommendationKey?: unknown; finding?: unknown; findingKey?: unknown; note?: unknown; feedback?: unknown } | null;
       const result = normalizeDomain(body?.domain);
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
       const domain = result.domain;
@@ -110,14 +111,26 @@ export default defineChannel<SessionState, { state: SessionState }, DraftingTarg
       // at once. It is claimed in one write of the record: the caller who finds one already being
       // answered is handed that request to wait on, and no second turn is started for it. A note or
       // feedback is the caller's own words and always opens a request of its own.
-      const rec = person ? savedOutreach(account, person) : undefined;
-      const key = rec && (body?.recommendationKey !== undefined || (!note && !feedback)) ? recommendationKey(rec) : undefined;
-      const version = key ? standingOutreach(account, Date.now(), person)?.version : undefined;
-      if ((body?.recommendationKey !== undefined && body.recommendationKey !== key) || (key && !version))
+      //
+      // A draft asked for from one signal names the finding. It is that signal's draft, to the person
+      // named, and is scoped by the signal's own key (standingSignalDraft in lib/signals.ts): the finding
+      // as the account publishes it now, and the person. A page that read an earlier wording of the
+      // finding sends the key it worked out, and is told to reload when the record has moved on. Such a
+      // request is never answered from the person's recommendation, and never joins a request for it.
+      const finding = said(body?.finding, 160);
+      if (finding && !person) return json({ ok: false, domain, error: 'A draft from one signal names the person it is to.' }, 400);
+      if (finding && body?.recommendationKey !== undefined) return json({ ok: false, domain, error: 'A draft is asked for from a recommendation or from one signal, not both.' }, 400);
+      const signal = finding ? standingSignalDraft(account, finding, person) : undefined;
+      if (finding && (!signal || (body?.findingKey !== undefined && body.findingKey !== signal.key)))
+        return json({ ok: false, domain, error: 'The signal changed or was withdrawn. Reload the account.' }, 409);
+      const rec = person && !signal ? savedOutreach(account, person) : undefined;
+      const key = signal?.key ?? (rec && (body?.recommendationKey !== undefined || (!note && !feedback)) ? recommendationKey(rec) : undefined);
+      const version = key && !signal ? standingOutreach(account, Date.now(), person)?.version : undefined;
+      if (!signal && ((body?.recommendationKey !== undefined && body.recommendationKey !== key) || (key && !version)))
         return json({ ok: false, domain, error: 'The recommendation changed or was withdrawn. Reload the account.' }, 409);
       const claim = person && !note && !feedback ? await claimDraftRequest(domain, person, Date.now(), key) : undefined;
       if (claim?.joined) return json({ ok: true, domain, kind, request: claim.request.id, joined: true, read: '/eve/v1/outreach?domain=' + domain }, 202);
-      const message = outreachRequest(domain, { recommendationVersion: version, person: person || undefined, note: note || undefined, feedback: feedback || undefined });
+      const message = outreachRequest(domain, { recommendationVersion: version, person: person || undefined, note: note || undefined, feedback: feedback || undefined, ...(signal ? { finding: signal.finding.id, findingVersion: signal.version } : {}) });
       // Recorded before the turn can start, so the first tool call of that turn already finds it.
       const asked = claim?.request ?? (await openRequest(domain, { kind, recommendationKey: key, person: person || undefined, words: feedback || note || undefined }));
       try {

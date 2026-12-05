@@ -66,7 +66,8 @@ import { normalizeDomain, releaseId } from './domain.ts';
 import { MONTHS } from './finding-end.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, emDashIn, proseRewrite, proseStatus, unsendable, type CopyKind, type ProseDeps } from './prose.ts';
-import { findingTiming, latestDate, leadFinding, namedLead, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
+import { signalScope } from './signal-draft.ts';
+import { findingTiming, latestDate, leadFinding, namedLead, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignalDraft, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -109,6 +110,10 @@ export type Polish = {
   review?: { at: string; email?: { decision: 'accept' | 'refine' | 'decline'; reason: string }; linkedin?: { decision: 'accept' | 'refine' | 'decline'; reason: string } };
 };
 export type Draft = {
+  // What the version was written for, when the rep selected something: a saved recommendation
+  // (recommendationKey in lib/signals.ts), or one signal and the person its draft is to
+  // (lib/signal-draft.ts). The two keys never read as each other. Absent on a version written for the
+  // person in general.
   recommendationKey?: string;
   id: string;
   person: string;
@@ -259,8 +264,14 @@ const readable = (drafts: Draft[], account: Account | null) => {
 // saved for no recommendation in particular is not held to one. The account page reads a draft by the
 // same key and shows none for a recommendation it does not draw.
 const STALE_ADVICE = 'It was written for a recommendation that has since changed or been withdrawn.';
+const STALE_SIGNAL = 'It was written from a signal that has since changed or been withdrawn.';
+// A version written from one signal is held to that signal the same way: the account still publishes the
+// finding, it reads as it did when the version was written, sources and all, and the person is still
+// published (standingSignalDraft in lib/signals.ts). Otherwise it is nobody's draft any more.
 const forStandingAdvice = (draft: Draft, account: Account | null) => {
   if (!draft.recommendationKey) return true;
+  const signal = signalScope(draft.recommendationKey);
+  if (signal) return Boolean(account && signal.person === draft.person && standingSignalDraft(account, signal.signal, draft.person)?.key === draft.recommendationKey);
   const current = account ? savedOutreach(account, draft.person) : undefined;
   return Boolean(account && current && recommendationKey(current) === draft.recommendationKey && standingOutreach(account, undefined, draft.person)?.version);
 };
@@ -458,6 +469,19 @@ const companyText = (account: Account) => [account.identity.name, account.identi
 const groundsOf = (account: Account, person: Person, cites: Finding[], quote?: string) => numbers([companyText(account), person.title, ...cites.map(findingText), quote ?? ''].join(' '));
 const researched = (account: Account | null): account is Account => account?.identity.status === 'resolved';
 const NOT_RESEARCHED = (domain: string) => `No research is saved for ${domain}. Drafts are written from a researched account, so research it first.`;
+// A draft asked for from one signal is that signal's, as it read when the rep asked, to the person named.
+const SIGNAL_CHANGED = 'That signal changed or was withdrawn, or no person is named for its draft. Reopen the account before drafting.';
+const FROM_SIGNAL =
+  'The rep asked for a draft from this one signal. It is the finding marked `selected`, and the message opens on it: what its own sources say, in the account’s terms, to this person. Cite it first in save_draft and pass `findingVersion`. Another finding may be cited beside it only where it bears on the same work. Do not draft the account’s recommendation, the strongest finding or a general pitch in its place. When its sources do not carry a message to this person, do not draft: say what is missing in one sentence.';
+// A rep can choose who a signal's draft is to when the record names nobody on the account for it. The
+// record then shows no tie between that person and the finding, and the draft is not to invent one.
+const REP_CHOSE =
+  'The record does not name this person in the finding, and none of its sources is theirs: the rep chose them for it. Write to them about it as something at their company, and say whose words a source is. Do not write that they said it, own it, lead it or work on it, and ask no question that assumes they do. If nothing connects it to what the brief says of them, say so to the rep and do not draft.';
+// Whether the record ties a person to a finding: it names them, or one of its sources is theirs.
+const tiedTo = (finding: Finding, person: Person) => {
+  const same = (entry?: { name?: string; key?: string }) => Boolean(entry) && (entry!.key === person.key || (!entry!.key && wordsIn(entry!.name ?? '') === wordsIn(person.name)));
+  return finding.people.some(same) || finding.sources.some((source) => same(source.author));
+};
 // A brief is read, and a draft written, on any day after the research. How each finding stands on that
 // day comes with it (findingTiming in lib/signals.ts), and these say what that means for the copy. They
 // advise and refuse nothing: whether a rep still wants a message about work that has aged is the rep's
@@ -585,12 +609,20 @@ export async function closeRequests(domain: string, ids: string[], end: RequestE
 // What a draft is written from, read from the saved records. It asks no provider and needs no open run.
 // `nowMs` is the day it is read on, which decides how each finding stands and whether a saved reason to
 // write now is still handed on.
-export async function outreachBrief(domain: string, personKey?: string, nowMs = Date.now(), version?: string) {
+//
+// `from` is the one signal the rep asked for a draft from, with the version the request was admitted
+// with (standingSignalDraft in lib/signals.ts). The brief is then that signal's: it leads the findings and
+// is marked `selected`, the last draft handed on is the last one written from it to this person, and the
+// account's recommendation is not in the brief at all, so nothing in it pulls the draft toward another
+// angle. A signal that has changed since, or names no person, ends the request.
+export async function outreachBrief(domain: string, personKey?: string, nowMs = Date.now(), version?: string, from?: { finding: string; version: string }) {
   const account = await readAccount(domain);
   if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
   const group = published(account);
   if (!group.length) return { ready: false as const, note: `The account at ${domain} has no published person to write to.` };
   if (personKey && !account.people[personKey]?.publishedAt) return { ready: false as const, note: `“${personKey}” is not a published person at ${domain}.`, contacts: group.map((person) => ({ key: person.key, name: person.name, title: person.title })) };
+  const signal = from && personKey ? standingSignalDraft(account, from.finding, personKey) : undefined;
+  if (from && (version || signal?.version !== from.version)) return { ready: false as const, note: SIGNAL_CHANGED };
   const chosen = personKey ?? account.outreach?.person ?? account.recommendation?.person;
   const person = chosen ? account.people[chosen] : undefined;
   if (!person?.publishedAt) return { ready: false as const, note: 'No contact is recommended for this account. Name the person to write to by key.', contacts: group.map((entry) => ({ key: entry.key, name: entry.name, title: entry.title })) };
@@ -603,7 +635,7 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   // The finding the recommended outreach was recorded to lead with leads here too, as on the page.
   const named = namedLead(account, nowMs);
   const findings = orderedFindings(signals, nowMs, named);
-  const linked = new Set(version ? recommended?.findings : []);
+  const linked = new Set(signal ? [signal.finding.id] : version ? recommended?.findings : []);
   if (linked.size) findings.sort((a, b) => Number(linked.has(b.id)) - Number(linked.has(a.id)));
   const lead = leadFinding(signals, nowMs, named);
   const timings = findings.map((finding) => findingTiming(finding, nowMs));
@@ -611,7 +643,7 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   const current = await currentKnowledge({ topics: TOPICS });
   // The latest version that may be read. A later one that cites a withheld finding is not handed on, so
   // none of its copy reaches the next draft.
-  const selectedKey = version ? recommendationKey(savedOutreach(account, person.key)!) : undefined;
+  const selectedKey = signal?.key ?? (version ? recommendationKey(savedOutreach(account, person.key)!) : undefined);
   // A version written for a recommendation that has since changed or is withheld is not handed on as the
   // last one either: its copy is not what a rep is shown, here or on the page.
   const latest = latestFor(selectedKey ? drafts.filter((draft) => draft.recommendationKey === selectedKey) : drafts, person.key);
@@ -636,7 +668,15 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
     // the note's own supporting sources, so the draft reads the person's words and not only the note's
     // account of them. Nothing else about a draft changes: it still cites a published finding, and every
     // check on saving one is as it was.
-    recommended,
+    //
+    // A draft asked for from one signal is handed neither the note nor its posts: both are the
+    // recommendation's, about another angle. That draft reads the selected finding's own sources, which
+    // are where a post it rests on is quoted.
+    recommended: signal ? undefined : recommended,
+    // The one signal the rep asked for a draft from, and what that asks of the draft.
+    // Where the record does not tie this person to the finding, the rep chose them, and the brief says
+    // so: nothing is to be written as if they said it, own it or work on it.
+    ...(signal ? { signal: { finding: signal.finding.id, version: signal.version, read: FROM_SIGNAL + (tiedTo(signal.finding, person) ? '' : ' ' + REP_CHOSE) } } : {}),
     findings: findings.map((finding, index) => ({
       id: finding.id,
       title: finding.title,
@@ -665,7 +705,7 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
     // How to read each finding's `timing`, and what to tell the rep when none of them is current.
     // And what the dates in it are for: judging and checking, not the copy.
     ...(findings.length ? { timingGuide: TIMING_GUIDE, dateGuide: DATE_GUIDE } : {}),
-    ...(findings.length && !timings.some(standsToday) ? { nothingCurrent: version
+    ...(findings.length && !timings.some(standsToday) ? { nothingCurrent: version || signal
       ? 'The selected evidence can support a dated observation and a discovery question. Give no current urgency without a current source.'
       : NOTHING_CURRENT } : {}),
     // What Cognition's own pages have changed since the skills were written. Each update replaces what
@@ -691,7 +731,9 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
 }
 
 // ---------------------------------------------------------------- Saving a draft
-export type DraftInput = { recommendationVersion?: string; person: string; email: { subject: string; body: string }; linkedin: string; findings: string[]; proof?: { quote: string }; feedback?: string[]; sourceDates?: string };
+// `findingVersion` is given for a draft asked for from one signal: the version its brief gave. The finding
+// is the one the draft cites first.
+export type DraftInput = { recommendationVersion?: string; findingVersion?: string; person: string; email: { subject: string; body: string }; linkedin: string; findings: string[]; proof?: { quote: string }; feedback?: string[]; sourceDates?: string };
 const PLACEHOLDER = /\{[^{}\n]{1,40}\}|\[[A-Z][^\]\n]{0,40}\]|<[a-z][a-z _-]{1,30}>/;
 
 // Checks a draft against the records, asks Prose to reword it, and saves it as the next version for that
@@ -740,7 +782,14 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
         throw new Error(`Keep the selected comparison with ${tool.name} in both the email and the LinkedIn note.`);
     }
   }
-  const key = selected ? recommendationKey(savedOutreach(account, person.key)!) : undefined;
+  // A draft asked for from one signal opens on that signal, as it reads today, to this person. The
+  // version says which signal the brief was read for, and the finding cited first has to be it: a draft
+  // that opens on anything else is not that signal's draft, and one written from a signal that has
+  // changed since is written from what the account no longer says.
+  const fromSignal = input.findingVersion ? standingSignalDraft(account, cited[0], person.key) : undefined;
+  if (input.findingVersion && (input.recommendationVersion || fromSignal?.version !== input.findingVersion))
+    throw new Error('The draft was asked for from one signal, and it has to open on that signal as it reads now: cite the selected finding first, with the `findingVersion` its brief gave and no `recommendationVersion`. If the signal changed or was withdrawn, read its brief again.');
+  const key = fromSignal?.key ?? (selected ? recommendationKey(savedOutreach(account, person.key)!) : undefined);
 
   // The knowledge as it stands now. It is read from a saved record and never fails: when the updates
   // cannot be read the skills stand alone, and the draft says so.
@@ -781,7 +830,7 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   await update<DraftsDoc>(domain, () => ({ domain, drafts: [] }), (doc) => {
     const requests = (doc.requests ?? []).filter((request) => asRead(request, savedAt).status === 'open' && here(request) && concerns(request, person.key));
     if (!key && requests.length && requests.every((request) => request.recommendationKey))
-      throw new Error('This request selects a recommendation. Save with the version from its brief.');
+      throw new Error('This request selects a recommendation or one signal. Save with the version from its brief.');
     const version = Math.max(0, ...doc.drafts.filter((draft) => draft.person === person.key).map((draft) => draft.version)) + 1;
     const basis = { snapshot: current.baseline.snapshot, freshness: current.freshness, ...(current.checked ? { checkedAt: current.checked.at } : {}) };
     const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, ...(key ? { recommendationKey: key } : {}), at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed, ...(sourceDays.length && datedWhy ? { sourceDates: datedWhy } : {}) };
@@ -873,7 +922,7 @@ export function problemsIn(edit: EmailEdit): EditProblem[] {
 //   superseded  nothing was saved: the version the rep edited from is no longer the latest one
 //   unavailable nothing was saved: an edit cannot be checked on this server just now
 export type Revised =
-  | { ok: true; draft: string; person: string; recommendationVersion?: string; recommendationKey?: string; processing: Processing['state']; ready: boolean; detail?: string }
+  | { ok: true; draft: string; person: string; recommendationVersion?: string; finding?: string; findingVersion?: string; recommendationKey?: string; processing: Processing['state']; ready: boolean; detail?: string }
   | { ok: false; reason: 'refused' | 'superseded' | 'unavailable'; why: string; problems?: EditProblem[] };
 const NEWER = 'A newer draft was saved after this review was made, so your edit was not saved over it. Nothing was changed. Ask for the review again.';
 const NOT_SAVED = 'Your edit could not be saved as a new version, so nothing was changed. Ask for a new draft.';
@@ -893,8 +942,15 @@ export async function saveRevision(domain: string, from: { draft: string; own?: 
   // What the rep edited is what they were shown: a version that has come through, to a person still on
   // the page, with nothing saved over it but their own earlier edit.
   if (!base || !latest || !person?.publishedAt || !processingOf(base).ready || (latest.id !== from.draft && latest.id !== from.own)) return no('superseded', NEWER);
-  const version = base.recommendationKey ? standingOutreach(account, deps.nowMs, person.key)?.version : undefined;
-  if (base.recommendationKey && (!version || !forStandingAdvice(base, account))) return no('superseded', 'The recommendation this draft was written for has changed, so your edit was not saved. Ask for a new draft.');
+  // An edit stays what the version it was made from is. One written from one signal is saved as that
+  // signal's next version, to the same person, while the signal still reads as it did: never as the
+  // draft for the person's recommendation, which is another draft about another angle, and never
+  // refused because the person has no recommendation. One written for a recommendation is saved for it.
+  const scope = signalScope(base.recommendationKey);
+  const signal = scope ? standingSignalDraft(account, scope.signal, person.key) : undefined;
+  if (scope && (!signal || !forStandingAdvice(base, account))) return no('superseded', 'The signal this draft was written from has changed, so your edit was not saved. Ask for a new draft.');
+  const version = base.recommendationKey && !scope ? standingOutreach(account, deps.nowMs, person.key)?.version : undefined;
+  if (base.recommendationKey && !scope && (!version || !forStandingAdvice(base, account))) return no('superseded', 'The recommendation this draft was written for has changed, so your edit was not saved. Ask for a new draft.');
 
   const shown = copyOfDraft(base);
   const subject = edit.subject === undefined ? base.email.subject : line(edit.subject);
@@ -922,7 +978,7 @@ export async function saveRevision(domain: string, from: { draft: string; own?: 
       domain,
       {
         person: person.key,
-        ...(version ? { recommendationVersion: version } : {}),
+        ...(signal ? { findingVersion: signal.version } : version ? { recommendationVersion: version } : {}),
         email: { subject, body },
         linkedin: shown.linkedin,
         findings: base.findings,
@@ -932,7 +988,7 @@ export async function saveRevision(domain: string, from: { draft: string; own?: 
       },
       { knowledge: base.proof ? [{ source: base.proof.source, ...(base.proof.snapshot ? { snapshot: base.proof.snapshot } : {}), text: base.proof.quote }] : [], nowMs: deps.nowMs, prose: deps.prose },
     );
-    return { ok: true, draft: saved.id, person: person.key, ...(version ? { recommendationVersion: version } : {}), ...(base.recommendationKey ? { recommendationKey: base.recommendationKey } : {}), processing: saved.processing, ready: Boolean(saved.copy), ...(saved.detail ? { detail: saved.detail } : {}) };
+    return { ok: true, draft: saved.id, person: person.key, ...(version ? { recommendationVersion: version } : {}), ...(signal ? { finding: signal.finding.id, findingVersion: signal.version } : {}), ...(base.recommendationKey ? { recommendationKey: base.recommendationKey } : {}), processing: saved.processing, ready: Boolean(saved.copy), ...(saved.detail ? { detail: saved.detail } : {}) };
   } catch (error) {
     // A cancelled request stops like any other work. Any other refusal wrote nothing. What saveDraft says
     // of the copy itself is plain enough for a rep. What it says to the specialist, in tool names, is not.
@@ -1082,7 +1138,10 @@ const summed = (parts: Parts, review: Polish['review'], settled: Texts): Polish[
 async function draftForPolish(domain: string, account: Account | null, person: string, draftId?: string) {
   const drafts = await draftsOf(domain, account);
   const draft = draftId ? drafts.find((entry) => entry.id === draftId && entry.person === person) : latestFor(drafts, person);
-  if (draft?.recommendationKey) {
+  if (draft?.recommendationKey && signalScope(draft.recommendationKey)) {
+    // Written from one signal: revised only while that signal reads as it did, to the same person.
+    if (!forStandingAdvice(draft, account)) throw new Error('The signal this copy was written from changed or was withdrawn, so the copy is not revised. Read its brief before revising the copy.');
+  } else if (draft?.recommendationKey) {
     const current = account && savedOutreach(account, person);
     if (!current || recommendationKey(current) !== draft.recommendationKey) throw new Error('The recommendation changed. Read its brief before revising the copy.');
     // The same recommendation, withheld since: a finding it was written from was retired or is withheld.
@@ -1334,7 +1393,10 @@ export async function latestDraft(domain: string, personKey?: string) {
   const person = account.people[draft.person];
   if (!person?.publishedAt) return { ready: false as const, note: `${draft.to.name} is no longer a published person at ${domain}, so the draft to them is not sent.` };
   // What the page would not show is not sent from Slack either. No earlier version stands in for it.
-  if (!forStandingAdvice(draft, account)) return { ready: false as const, note: `The latest draft to ${draft.to.name} is not sent. ${STALE_ADVICE} Have outreach write one from the recommendation as it stands now, and give the rep the draft it returns.` };
+  if (!forStandingAdvice(draft, account))
+    return signalScope(draft.recommendationKey)
+      ? { ready: false as const, note: `The latest draft to ${draft.to.name} is not sent. ${STALE_SIGNAL} Have outreach write one from what the account holds now, and give the rep the draft it returns.` }
+      : { ready: false as const, note: `The latest draft to ${draft.to.name} is not sent. ${STALE_ADVICE} Have outreach write one from the recommendation as it stands now, and give the rep the draft it returns.` };
   const stands = processingOf(draft);
   if (!stands.ready) return { ready: false as const, note: `The latest draft to ${draft.to.name} has not been through Prose and its review, so it has no copy to send. ${stands.note} Have outreach bring it through first, which asks Prose again, and give the rep the draft it returns.` };
   // A version saved before the rule can hold an em dash, as written or in a rewrite reviewed then. It is

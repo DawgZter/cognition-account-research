@@ -8,6 +8,9 @@ import { domainInput } from './tool-input.ts';
 const personKey = z.string().min(2).max(80);
 const draftId = z.string().optional().describe('ID of the exact version returned by save_draft.');
 const recommendationVersion = z.string().regex(/^[a-f0-9]{64}$/).optional().describe('The selected recommendation version supplied by the parent or returned by read_brief.');
+// A draft asked for from one signal: the finding, and the version it was admitted with.
+const finding = z.string().min(2).max(160).optional().describe('Id of the one finding the rep asked for a draft from, as the parent supplied it. Give it with `findingVersion` and the person, and never with `recommendationVersion`.');
+const findingVersion = z.string().regex(/^[a-f0-9]{64}$/).optional().describe('The version of the selected finding, supplied by the parent or returned by read_brief in `signal.version`.');
 // One decision on one part of a candidate rewrite.
 const partReview = (part: string) =>
   z
@@ -21,11 +24,13 @@ const partReview = (part: string) =>
 export const outreachTools = {
   read_brief: {
     description:
-      'Read what a draft is written from, out of the saved records: the company, the contact with their title and the email address or LinkedIn profile on file, the account agent’s note on what to raise, every published finding with its sources and their exact passages and with `timing`, which is how the finding stands on the day you read it, the agentic tools the account holds, the rep’s feedback that applies here, the last draft for this contact with `shown`, the copy the rep was given of it, or `notShown` when the rep has seen none of it because it has not been through Prose and your review, `asked` when the rep’s request came through the outreach route, which is their words as posted and whether they are a direction for this one draft or feedback to keep, and `knowledge`: what Cognition’s own pages have changed since the skills were written, and how recently they were checked. An update replaces what the skill says on the same point, and a retired one is no longer claimed. It asks no provider, spends nothing and needs no research run. `ready: false` says what is missing. `noEvidence` means there is nothing to open a message with: do not draft. `noProse` means Prose is not set up on this server, so a draft saved now would be shown to nobody: do not draft, and tell the rep. A brief can be read long after the research, so `timingGuide` says how to read each finding’s `timing`, `dateGuide` says what the dates in it are for, which is judging and checking and not the copy, and `nothingCurrent` means no finding is current today: tell the rep the research needs a refresh, and write of nothing as work going on now. A dated selected finding can still ground a historical discovery question.',
+      'Read what a draft is written from, out of the saved records: the company, the contact with their title and the email address or LinkedIn profile on file, the account agent’s note on what to raise, every published finding with its sources and their exact passages and with `timing`, which is how the finding stands on the day you read it, the agentic tools the account holds, the rep’s feedback that applies here, the last draft for this contact with `shown`, the copy the rep was given of it, or `notShown` when the rep has seen none of it because it has not been through Prose and your review, `asked` when the rep’s request came through the outreach route, which is their words as posted and whether they are a direction for this one draft or feedback to keep, and `knowledge`: what Cognition’s own pages have changed since the skills were written, and how recently they were checked. An update replaces what the skill says on the same point, and a retired one is no longer claimed. It asks no provider, spends nothing and needs no research run. `ready: false` says what is missing. `noEvidence` means there is nothing to open a message with: do not draft. `noProse` means Prose is not set up on this server, so a draft saved now would be shown to nobody: do not draft, and tell the rep. A brief can be read long after the research, so `timingGuide` says how to read each finding’s `timing`, `dateGuide` says what the dates in it are for, which is judging and checking and not the copy, and `nothingCurrent` means no finding is current today: tell the rep the research needs a refresh, and write of nothing as work going on now. A dated selected finding can still ground a historical discovery question. When the rep asked for a draft from one signal, pass its `finding` and `findingVersion` with the person: the brief then has `signal` and no `recommended`, the finding marked `selected` is the one the message opens on, and `lastDraft` is the last one written from that signal to that person.',
     inputSchema: z.object({
       domain: domainInput,
       recommendationVersion,
       person: personKey.optional().describe('Key of the published person to write to. Leave out to write to the person the account recommends.'),
+      finding,
+      findingVersion,
     }),
   },
   save_draft: {
@@ -34,6 +39,7 @@ export const outreachTools = {
       domain: domainInput,
       person: personKey.describe('Key of the published person, from read_brief.'),
       recommendationVersion,
+      findingVersion: findingVersion.describe('For a draft asked for from one signal: the `signal.version` its brief gave. The finding cited first has to be that signal. Never with `recommendationVersion`.'),
       email: z.object({
         subject: z.string().min(3).max(120).describe(`At most ${LIMITS.subjectWords} words. No “Subject:” prefix.`),
         body: z.string().min(40).max(1500).describe(`The body as plain text, at most ${LIMITS.emailWords} words, opening on what is verified about this account, referred to by what it says and not by the day it was published. No signature block.`),
@@ -89,9 +95,17 @@ export const outreachTools = {
 // “The rep adds: …”, with nothing to say what it was, and beside an earlier draft a note that itself
 // asked for a draft was read as a comment on that draft and kept as feedback. The note is now named for
 // what it is. The same is held in code, whatever is read into the words (recordFeedback in lib/outreach.ts).
-export function outreachRequest(domain: string, ask: { person?: string; recommendationVersion?: string; note?: string; feedback?: string } = {}) {
+//
+// A draft asked for from one signal names the finding and its version, and says in so many words that it
+// is that signal's draft: not the recommendation's, and not the strongest finding's.
+export function outreachRequest(domain: string, ask: { person?: string; recommendationVersion?: string; finding?: string; findingVersion?: string; note?: string; feedback?: string } = {}) {
   const who = ask.person ? `, to the person with key ${ask.person}` : '';
-  const selection = ask.recommendationVersion ? ` Pass recommendationVersion ${ask.recommendationVersion} and the selected person to outreach. Draft the saved recommendation’s specific angle.` : '';
+  const selection =
+    ask.finding && ask.findingVersion
+      ? ` The rep asked from one signal. Pass finding ${ask.finding}, findingVersion ${ask.findingVersion} and the selected person to outreach. Draft from that finding and its own sources. Do not draft the account’s recommendation or another finding in its place.`
+      : ask.recommendationVersion
+        ? ` Pass recommendationVersion ${ask.recommendationVersion} and the selected person to outreach. Draft the saved recommendation’s specific angle.`
+        : '';
   if (ask.feedback) return `The rep gives feedback on the outreach drafts for the account ${domain}${who}: “${ask.feedback}” Have it kept and the drafts revised.${selection} Do not research.`;
   const direction = ask.note
     ? `The rep’s direction for this draft: “${ask.note}” It says what this one draft should do. It is not feedback on a draft, so have nothing kept as feedback.`
@@ -103,8 +117,16 @@ export function outreachRequest(domain: string, ask: { person?: string; recommen
 // through, and this asks for the one thing still owed: that version brought through Prose and the review.
 // It carries the account, the person's key and the version's id, and no word of the copy: the turn reads
 // the version from the record. Nobody reads the turn's reply, so it asks for none.
-export function revisionRequest(domain: string, ask: { person: string; draft: string; recommendationVersion?: string }) {
-  const selection = ask.recommendationVersion ? ` Pass recommendationVersion ${ask.recommendationVersion} with the person.` : '';
+//
+// The version keeps what the one the rep edited was written for: a recommendation, by its version, or
+// one signal, by its finding and that finding's version. Its review is asked for under the same one.
+export function revisionRequest(domain: string, ask: { person: string; draft: string; recommendationVersion?: string; finding?: string; findingVersion?: string }) {
+  const selection =
+    ask.finding && ask.findingVersion
+      ? ` It was written from one signal: pass finding ${ask.finding} and findingVersion ${ask.findingVersion} with the person, and nothing about the recommendation.`
+      : ask.recommendationVersion
+        ? ` Pass recommendationVersion ${ask.recommendationVersion} with the person.`
+        : '';
   return `The rep edited the email for the account ${domain}, to the person with key ${ask.person}, in their own words. Their edit is saved as the latest version, with draftId ${ask.draft}, and it has not been through Prose’s rewrite and the review yet. Delegate to \`outreach\` for that one thing: it calls polish_draft for that draftId, compares what Prose returned with the rep’s text and the cited evidence, and settles it with review_polish.${selection} The words are the rep’s own, so have no new draft written, no other version saved and nothing kept as feedback. Do not research. Nobody reads your reply to this: answer in one short sentence that says whether the version came through.`;
 }
 // Added to a research request only when the caller asked for research and drafts together
