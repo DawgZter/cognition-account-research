@@ -521,12 +521,79 @@ test('signals are listed strongest first and then by date, each with every sourc
   // Signals are records of the Signals tab, in search, and on the run that recorded them.
   assert.equal(s.to('intent', 'java-8'), base + '/signals/java-8');
   assert.ok(s.hasRecord('signals', 'queue') && s.hasRecord('intent', 'agents') && !s.hasRecord('signals', 'gone'));
-  assert.deepEqual(s.searchScopes.map(([scope]) => scope), ['signals', 'people', 'tools', 'org', 'facts']);
+  assert.deepEqual(s.searchScopes.map(([scope]) => scope), ['signals', 'people', 'posts', 'tools', 'org', 'facts']);
   assert.deepEqual(s.runFor('run-2').outputs, [['people', 'annie'], ['people', 'mae'], ['intent', 'queue'], ['intent', 'java-8'], ['tools', 'cursor-like--company-wide'], ['tools', 'cloud-agent--platform']]);
   for (const [name, record] of s.runFor('run-2').outputs) assert.ok(s.hasRecord(name, record), name + '/' + record);
-  // Nothing is said to be uncollected once it is, and posts stay no section of their own.
-  assert.deepEqual([s.unsupported('intent'), s.unsupported('tools'), s.unsupported('posts'), s.posts], [undefined, undefined, 'Not collected yet.', []]);
+  // Nothing is said to be uncollected once it is. Posts have no tab of their own: a published person's
+  // own post that a finding or a tool cites is listed once, under Signals and on their page.
+  assert.deepEqual([s.unsupported('intent'), s.unsupported('tools'), s.unsupported('posts'), s.posts], [undefined, undefined, undefined, [key('x.com/maej/status/18')]]);
   assert.deepEqual(s.tabs, tabs);
+});
+
+test('one person’s own use of a tool is drawn as theirs and never as a team’s, and what they posted is on their page', () => {
+  const post = (id: string, date: string, passage: string, over: object = {}) =>
+    cited(`https://x.com/maej/status/${id}`, 'X', passage, { relation: 'employee_statement', date, author: { name: 'Mae Jemison', key: 'mae' }, supports: 'What Mae Jemison says about her own work.', ...over });
+  const remote = post('21', '2026-11-30', 'I run a coding agent on a remote box for my own side projects.');
+  const trying = post('22', '2026-12-02', 'Trying a second terminal agent this week to compare the two.');
+  const weighing = post('23', '2026-12-03', 'Thinking about how much of our build tooling we could move without being locked in.');
+  const older = post('24', '2026-11-12', 'We shipped the new scheduler last week and it has held up.');
+  const own = (account: any) => {
+    account.signals.tools.push(
+      { id: 'terminal-agent--personal-mae', name: 'Terminal agent', category: 'Coding agent', scope: 'personal', team: 'Not stated', adoption: 'in_use', use: 'Runs it on a remote machine for her own side projects.', people: [{ name: 'Mae Jemison', key: 'mae' }], questions: ['Does the platform team share it?'], sources: [remote], ...stamp },
+      { id: 'second-agent--personal-mae', name: 'Second agent', category: 'Coding agent', scope: 'personal', team: 'Not stated', adoption: 'evaluating', use: 'Trying it for a week beside the first.', people: [{ name: 'Mae Jemison', key: 'mae' }], questions: [], sources: [trying], ...stamp },
+      // The same tool at a team, from the repository: a record of its own beside her personal one.
+      { id: 'terminal-agent--platform', name: 'Terminal agent', category: 'Coding agent', team: 'Platform', adoption: 'in_use', use: 'The platform repository is set up for it.', people: [], questions: [], sources: [repoFile], ...stamp },
+    );
+    // Two posts kept for her page, and one for somebody who is not published.
+    const kept = (id: string, source: object, person = { name: 'Mae Jemison', key: 'mae' }) => ({ id, person, source, ...stamp });
+    account.signals.posts = [kept('post-a', weighing), kept('post-b', older), kept('post-c', { ...older, url: 'https://x.com/dv/status/9', canonical: 'x.com/dv/status/9', author: { name: 'Dorothy Vaughan', key: 'dorothy' } }, { name: 'Dorothy Vaughan', key: 'dorothy' })];
+  };
+  const s = researched(own);
+  const key = (path: string) => Object.keys(s.evidence).find((k) => s.evidence[k].path === path)!;
+
+  // Her own use carries its own label, names her where a team would be named, and has no team.
+  const mine = s.toolsUsed['terminal-agent--personal-mae'];
+  assert.deepEqual([mine.signal, mine.summary, mine.location], ['Personal use', 'Mae Jemison · Runs it on a remote machine for her own side projects.', 'Mae Jemison']);
+  assert.deepEqual(mine.details, [['Scope', 'One person’s own use'], ['Adoption', 'Personal use'], ['Used for', 'Runs it on a remote machine for her own side projects.'], ['Named', { person: 'mae' }]]);
+  assert.deepEqual([s.toolsUsed['second-agent--personal-mae'].signal, s.toolsUsed['second-agent--personal-mae'].details[0]], ['Experimenting', ['Scope', 'One person’s own use']]);
+  // The team's record of the same tool reads as a team's, as it always did.
+  assert.deepEqual([s.toolsUsed['terminal-agent--platform'].signal, s.toolsUsed['terminal-agent--platform'].details[0]], ['In use', ['Team', 'Platform']]);
+  // At the same level a team's record comes before one person's, so the overview's one tile for the tool
+  // is the team's. On the tab the two tiles say which is which.
+  const order = s.confirmedTools().map(([k]) => k);
+  assert.ok(order.indexOf('terminal-agent--platform') < order.indexOf('terminal-agent--personal-mae'));
+  assert.ok(s.overviewTools().some(([k]) => k === 'terminal-agent--platform') && !s.overviewTools().some(([k]) => k === 'terminal-agent--personal-mae'));
+  assert.deepEqual([s.toolPlace('terminal-agent--platform'), s.toolPlace('terminal-agent--personal-mae'), s.toolPlace('second-agent--personal-mae')], ['Platform', 'Mae Jemison', undefined]);
+  // No record of hers reads as “In use” or “Evaluating”, the words for a team.
+  for (const id of ['terminal-agent--personal-mae', 'second-agent--personal-mae']) assert.ok(!['In use', 'Pilot', 'Evaluating'].includes(s.toolsUsed[id].signal), id);
+
+  // Her posts: the ones her tools and the finding cite and the two kept for her page, each once, the
+  // latest first. The post kept for somebody who is not published is not drawn.
+  assert.deepEqual(s.posts, [key('x.com/maej/status/23'), key('x.com/maej/status/22'), key('x.com/maej/status/21'), key('x.com/maej/status/24'), key('x.com/maej/status/18')]);
+  assert.ok(s.posts.every((k: string) => s.evidence[k].author === 'mae'));
+  assert.equal(Object.values(s.evidence).some((source: any) => source.path === 'x.com/dv/status/9'), false);
+  assert.deepEqual([s.unsupported('posts'), s.postAuthors(), s.hasRecord('posts', key('x.com/maej/status/23'))], [undefined, [['mae', 5]], true]);
+  const kept = s.evidence[key('x.com/maej/status/23')];
+  assert.deepEqual([kept.quote, kept.context, kept.date, kept.type], [weighing.passage, 'What Mae Jemison says about her own work.', '3 Dec 2026', 'Employee statement']);
+  // A post that names a tool sits with that tool, and the rest are what she said about the work itself.
+  assert.deepEqual(s.postTool(key('x.com/maej/status/21'))![0], 'terminal-agent--personal-mae');
+  assert.equal(s.postTool(key('x.com/maej/status/23')), undefined);
+  // A post kept twice, or kept and cited, is one row: the page lists a post by its address.
+  const twice = researched((account) => {
+    own(account);
+    account.signals.posts.push({ id: 'post-d', person: { name: 'Mae Jemison', key: 'mae' }, source: { ...remote, passage: 'for my own side projects' }, ...stamp });
+  });
+  assert.equal(twice.posts.length, 5);
+
+  // A kept post is held to the handle it is on, exactly as a finding is. While @maej is only a candidate
+  // none of her posts is drawn, kept or cited, and all are drawn again once a public page confirms it.
+  const holding = (evidence: object) => (account: any) => {
+    own(account);
+    account.x = { handles: [{ handle: 'maej', owner: 'person', person: 'Mae Jemison', evidence, verifiedAt: '2026-12-01T09:00:00.000Z', runId: 'run-1' }], searches: [] };
+  };
+  const candidate = researched(holding({ kind: 'profile', provider: 'A provider', person: 'mae' }));
+  assert.deepEqual([candidate.posts, candidate.unsupported('posts'), candidate.hasRecord('tools', 'terminal-agent--personal-mae'), candidate.hasRecord('tools', 'terminal-agent--platform')], [[], 'Not collected yet.', false, true]);
+  assert.equal(researched(holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' })).posts.length, 5);
 });
 
 test('agentic tools are one record per tool and team, labelled by how far their sources go', () => {
@@ -680,6 +747,60 @@ test('a second suggestion is for somebody else, and is read on its own by every 
   // An entry saved with no findings is shown with no signals under it, and breaks nothing.
   const bare = researched((account) => void (account.additionalOutreach = [{ person: 'annie', message: 'Ask Annie.', at: saved.at, runId: 'run-2' }]));
   assert.deepEqual(bare.outreaches()[1], { person: 'annie', text: 'Ask Annie.', whyNow: undefined, signals: [] });
+});
+
+test('a suggestion written from a finding the research has since retired is not drawn, for the recommended one or the second, and one that cites nothing still is', () => {
+  const first = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: undefined, signals: ['java-8'] };
+  const second = (over: object = {}) => ({ person: 'annie', message: 'Annie runs tool evaluations for the group whose review queue tripled. Ask what a trial would have to show.', findings: ['queue'], at: '2026-12-07T10:04:56.000Z', runId: 'run-2', ...over });
+  const also = { person: 'annie', text: second().message, whyNow: undefined, signals: ['queue'] };
+  const beside = (advice: object) => (account: any) => void (account.additionalOutreach = [advice]);
+  // The record as the agent leaves it when the research retires a finding (apps/agent/lib/signals.ts): the
+  // finding is moved whole from the published ones to `retired`, with why. No recommendation is rewritten.
+  const retire = (...ids: string[]) => (account: any) => {
+    for (const id of ids) {
+      const [gone] = account.signals.findings.splice(account.signals.findings.findIndex((finding: any) => finding.id === id), 1);
+      account.signals.retired = [...(account.signals.retired ?? []), { ...gone, retired: { at: '2026-12-08T09:00:00.000Z', runId: 'run-3', reason: 'Ordinary work that changes nothing a rep would do.' } }];
+    }
+  };
+  // Read on 19 June 2026, while a reason recorded on a post of 5 June still stands.
+  const JUNE = Date.UTC(2026, 5, 19);
+  const drawn = (...changes: ((account: any) => void)[]) => researched((account) => void changes.forEach((change) => change(account)), JUNE);
+  assert.deepEqual(drawn(beside(second())).outreaches(), [first, also]);
+
+  // The finding only the second rests on is retired. The second is not drawn, the signal is off the page,
+  // and the recommended one, which never cited it, is drawn exactly as it was.
+  const queueGone = drawn(beside(second()), retire('queue'));
+  assert.deepEqual([queueGone.outreaches(), queueGone.outreach(), queueGone.signalKeys().includes('queue')], [[first], first, false]);
+  // Mixed support: the second cites the retired finding and one that is still published. Its note was
+  // written from both, so it is not drawn with the one link it has left.
+  const mixed = second({ findings: ['queue', 'java-8'] });
+  assert.deepEqual([drawn(beside(mixed)).outreaches(), drawn(beside(mixed), retire('queue')).outreaches()], [[first, { ...also, signals: ['queue', 'java-8'] }], [first]]);
+  // The other way round: the recommended one's finding is retired and the second's is not. The second is
+  // drawn alone, as it is when the recommended one is withheld for any other reason.
+  const javaGone = drawn(beside(second()), retire('java-8'));
+  assert.deepEqual([javaGone.outreach(), javaGone.outreaches()], [null, [also]]);
+
+  // No reason to write now outlives the finding it was recorded on. Here both have one that still stands
+  // by its own day. With every finding retired, neither suggestion is drawn, so neither reason is.
+  const [june30, queued] = ['The retirement date is June 30.', 'The queue tripled this year.'];
+  const timed = (account: any) => void (account.outreach.whyNowBasis = { finding: 'java-8', url: xPost.url, passage: xPost.passage, date: '2026-06-05', days: 90, until: '2026-09-04T00:00:00.000Z' });
+  const queuedOn = { finding: 'queue', url: talk.url, passage: talk.passage, date: '2026-06-05', days: 14, until: '2026-06-20T00:00:00.000Z' };
+  const reasoned = second({ whyNow: queued, whyNowBasis: queuedOn });
+  assert.deepEqual(drawn(timed, beside(reasoned)).outreaches().map((o) => o.whyNow), [june30, queued]);
+  const nothingLeft = drawn(timed, beside(reasoned), retire('queue', 'java-8', 'agents'));
+  assert.deepEqual([nothingLeft.outreaches(), nothingLeft.outreach(), nothingLeft.signalKeys()], [[], null, []]);
+  // A reason counts as support too: a suggestion that lists no finding and rests its reason on a retired
+  // one is not drawn either.
+  const reasonOnly = second({ findings: [], whyNow: queued, whyNowBasis: queuedOn });
+  assert.deepEqual([drawn(beside(reasonOnly)).outreaches()[1], drawn(beside(reasonOnly), retire('queue')).outreaches()], [{ ...also, whyNow: queued, signals: [] }, [first]]);
+
+  // A suggestion that cites nothing was written without a finding, so nothing retired can take it down.
+  const bare = { person: 'annie', message: 'Ask Annie.', at: '2026-12-07T10:04:56.000Z', runId: 'run-2' };
+  assert.deepEqual(drawn(beside(bare), retire('queue', 'java-8', 'agents')).outreaches(), [{ person: 'annie', text: 'Ask Annie.', whyNow: undefined, signals: [] }]);
+  // And one whose finding is published again is drawn again: only a finding that is retired and not
+  // published counts, and an id the record holds nowhere, as the recommended one cites, never did.
+  const backAgain = (account: any) => void (account.signals.retired = [{ id: 'queue', retired: { at: '2026-12-08T09:00:00.000Z', runId: 'run-3', reason: 'Retired, and then published again.' } }]);
+  assert.deepEqual(drawn(beside(second()), backAgain).outreaches(), [first, also]);
 });
 
 test('a signal or a tool that rests on a post attributed on a provider’s profile alone is not drawn, and is drawn again once a public page confirms the handle', () => {

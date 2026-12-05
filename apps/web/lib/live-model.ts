@@ -49,8 +49,8 @@ import {
 } from './live.ts';
 // When a finding stops standing, which one leads, and whether a saved reason to write now is still
 // carried by what it was recorded on: the agent's own rule, word for word.
-import { leadOf, reasonStands } from './finding-end.ts';
-import { holderKey, independent, outreachWithheld, readableSignals, withheldRecords } from './x-authorship.ts';
+import { leadOf, reasonStands, retiredSupport } from './finding-end.ts';
+import { holderKey, independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
 import { logoUrl } from './tool-logos.ts';
@@ -113,6 +113,12 @@ const relationWords: Record<string, string> = {
 };
 // How far a tool's sources go. Use, a pilot and an evaluation come first, since those are what a rep asks about.
 const adoptionWords: Record<string, string> = { in_use: 'In use', pilot: 'Pilot', evaluating: 'Evaluating', declined: 'Declined', mentioned: 'Mentioned', reported: 'Reported' };
+// One person's own use of a tool is never labelled as a team's. What they say they work with is their
+// personal use, and what they say they are trying is them experimenting. A tool they only name or say
+// they dropped reads as it does for a team, and the record says whose it is.
+const personalWords: Record<string, string> = { in_use: 'Personal use', evaluating: 'Experimenting' };
+// Where a person's own words are read as a post of theirs: the networks a post has an author on.
+const POST_PUBLISHERS = ['X', 'LinkedIn'];
 const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 // A date a source states, in the forms the pages read. A day is "5 Jun 2026" and a month "Jun 2026". A
 // year alone is shown as the year. A source that states none says so and is never given the day it was
@@ -366,10 +372,19 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   }
   const toolRecords: Dataset['toolsUsed'] = {};
   const adoptionOrder = Object.keys(adoptionWords);
-  for (const tool of [...(held?.tools ?? [])].sort((a, b) => adoptionOrder.indexOf(a.adoption) - adoptionOrder.indexOf(b.adoption) || a.name.localeCompare(b.name) || a.team.localeCompare(b.team))) {
-    const label = adoptionWords[tool.adoption] ?? 'Mentioned';
-    const scoped = Boolean(tool.team) && tool.team !== 'Not stated';
+  // One person's own use of a tool is a record of its own, and is drawn as that person's and never as a
+  // team's: its own label, the person where a team would be named, and no team.
+  const isPersonal = (tool: { scope?: string }) => tool.scope === 'personal';
+  // By how far the sources go, a team's record before one person's at the same level, then by name.
+  for (const tool of [...(held?.tools ?? [])].sort(
+    (a, b) => adoptionOrder.indexOf(a.adoption) - adoptionOrder.indexOf(b.adoption) || Number(isPersonal(a)) - Number(isPersonal(b)) || a.name.localeCompare(b.name) || a.team.localeCompare(b.team),
+  )) {
+    const personal = isPersonal(tool);
+    const label = (personal ? personalWords[tool.adoption] : undefined) ?? adoptionWords[tool.adoption] ?? 'Mentioned';
+    const scoped = !personal && Boolean(tool.team) && tool.team !== 'Not stated';
     const linked = [...new Set(tool.people.map(personKeyOf).filter((key): key is string => Boolean(key)))];
+    // Whose own use it is, by the name the record gives them.
+    const owner = personal ? tool.people[0]?.name : undefined;
     toolRecords[tool.id] = {
       name: tool.name,
       // Who makes it, when the record says. It helps name the product for its logo and is shown under Vendor.
@@ -377,13 +392,15 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       category: tool.category,
       signal: label,
       status: label,
-      // The team leads the line, since the same tool at another team is another record.
-      summary: [scoped ? tool.team : '', tool.use].filter(Boolean).join(' · '),
-      location: tool.team,
+      // The team leads the line, since the same tool at another team is another record. For one person's
+      // own use that person leads it.
+      summary: [personal ? owner : scoped ? tool.team : '', tool.use].filter(Boolean).join(' · '),
+      // What tells two records of one tool apart on their tiles: the team, or the person whose use it is.
+      location: personal ? (owner ?? 'Not stated') : tool.team,
       team: tool.team,
       mode: '',
       details: [
-        ['Team', scoped ? tool.team : null],
+        personal ? ['Scope', 'One person’s own use'] : ['Team', scoped ? tool.team : null],
         ['Adoption', label],
         ['Used for', tool.use],
         ...(tool.vendor ? [['Vendor', tool.vendor]] : []),
@@ -393,6 +410,22 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       evidence: tool.sources.map(cite),
     };
   }
+  // What published people posted in their own words, for their own pages and the list under Signals: each
+  // post a finding or a tool cites, and each the research kept for its author's page because it says what
+  // they work on. A post is here only as its author's own statement, by a person who is published, on a
+  // network a post has an author on, with the day it was written. One the research kept is held to the
+  // same rule as a finding: it is left out while the handle it is on is only a candidate, and the saved
+  // record is untouched. Each post is listed once, whatever cites it, the latest first.
+  const postDates = new Map<string, { key: string; date: string }>();
+  const ownPost = (source: SignalSource) => {
+    if (source.relation !== 'employee_statement' || !POST_PUBLISHERS.includes(source.publisher) || !source.date || postDates.has(source.canonical)) return;
+    if (!personKeyOf(source.author)) return;
+    postDates.set(source.canonical, { key: cite(source), date: source.date });
+  };
+  for (const record of [...(held?.findings ?? []), ...(held?.tools ?? [])]) record.sources.forEach(ownPost);
+  for (const post of held?.posts ?? []) if (published.has(post.person.key) && !unconfirmedPost(post.source, account.x?.handles ?? [], account.people)) ownPost(post.source);
+  const postKeys = [...postDates.values()].sort((a, b) => b.date.localeCompare(a.date)).map((post) => post.key);
+
   // What the latest run recorded here, for its record on Activity.
   const signalOutputs: [string, string][] = [
     ...(held?.findings ?? []).filter((finding) => finding.runId === run.id && signalRecords[finding.id]).map((finding): [string, string] => ['intent', finding.id]),
@@ -404,8 +437,16 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   // its person has to be published, it is withheld when a finding it rests on is, and its reason to write
   // now is shown only while its own basis stands. The recommended one and any beside it go through here,
   // so a second suggestion is held to everything the first is.
+  //
+  // One written from a finding the research has since retired is not drawn either, whatever else it
+  // cites: its note and its reason were written from a claim the account no longer publishes. That is the
+  // agent's rule too (retiredSupport in lib/finding-end.ts). The saved record is untouched, so it is drawn
+  // again if the finding is published again, and replaced when the agent records one. A suggestion that
+  // cites no finding was written without one and is drawn as it always was. With no suggestion drawn for a
+  // person, the page offers no draft to them.
   const shownOutreach = (saved: Outreach | undefined | null) => {
     if (!saved || !published.has(saved.person) || outreachWithheld(saved, withheld)) return null;
+    if (retiredSupport(saved, account.signals?.findings, account.signals?.retired).length) return null;
     const basis = saved.whyNowBasis;
     const closed = Boolean(basis && held?.findings.some((finding) => finding.id === basis.finding && isResolved(finding)));
     const whyNow = !closed && reasonStands(basis, nowMs) ? saved.whyNow : undefined;
@@ -764,9 +805,10 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       reportingNote: 'Not known',
       emptyPeople: active ? 'Finding people.' : 'No people found.',
       // Signals and Agentic tools keep their tab and their block on the overview, and say this there in
-      // place of rows, on a record no run researched them for. Posts are not a section of their own for a
-      // researched account: what people said in public is a source of a signal.
-      unsupported: { ...(held ? {} : { intent: notCollected, tools: notCollected }), posts: notCollected },
+      // place of rows, on a record no run researched them for. Posts have no tab and no block of their
+      // own: what a published person wrote is listed under Signals and on their own page where the
+      // account holds any, and an account that holds none says nothing is collected.
+      unsupported: { ...(held ? {} : { intent: notCollected, tools: notCollected }), ...(postKeys.length ? {} : { posts: notCollected }) },
       // Researched and empty: reading now, stopped before it recorded anything, or nothing found.
       emptySignals: !held ? undefined : readingSignals ? 'Reading public sources.' : held.status === 'error' && held.detail ? plainOutcome(held.detail, 'Signals research', 'in the latest run') : 'No signals found in public sources.',
       emptyTools: !held ? undefined : readingSignals ? 'Reading public sources.' : 'No agentic tool found in public sources.',
@@ -799,7 +841,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     vendorComparisons: {},
     // The categories head the Agentic tools tab once tools are researched, also the ones nothing was found in.
     agenticCategories: held ? TOOL_CATEGORIES.map((name) => ({ name })) : [],
-    posts: [],
+    posts: postKeys,
     runs,
     // Everyone else on the org chart is found by search too, and opens where the chart shows them.
     search: { scopes: [['org', 'Org chart']], entries: liveSearchIndex(account).filter((entry) => entry.scope === 'org') },

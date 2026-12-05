@@ -403,6 +403,42 @@ test('a second suggestion has a draft of its own, read and asked for under its o
   assert.equal((await get('northwind.example', 'annie')).status, 409);
 });
 
+test('a suggestion written from a finding the research retired offers no draft, and the one beside it keeps its own', async () => {
+  const domain = 'retired.example';
+  // Annie's suggestion rests on the queue finding and on the Java 8 one, which Mae's rests on alone. Each
+  // has a draft that has come through, saved for that suggestion.
+  const second = { person: 'annie', message: 'Annie runs the group whose review queue tripled. Ask what a trial would have to show.', findings: ['queue', 'java-8'], at: '2026-12-07T10:04:56.000Z', runId: 'run-2' };
+  const annieKey = JSON.stringify(['annie', second.message, ['queue', 'java-8'], '', '']);
+  const account = record(domain);
+  account.additionalOutreach = [second];
+  const persist = () => writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+  put(store, domain, { drafts: [saved('mae', 1, { recommendationKey: maeKey }), saved('annie', 3, { findings: ['queue'], recommendationKey: annieKey })], requests: [] });
+  persist();
+  const drafts = async () => [(await read(get(domain, 'mae')))[1].draft?.id, (await read(get(domain, 'annie')))[1].draft?.id];
+  assert.deepEqual(await drafts(), ['mae-v1', 'annie-v3']);
+
+  // The research retires the queue finding, as the agent saves it: moved from the published findings to
+  // `retired`, with the suggestion and the drafts left as they were. Annie's suggestion cites a finding
+  // that is still published too, and is no longer drawn all the same, so her draft is neither read nor
+  // asked for. The agent refuses it by the same rule, so nothing is sent for it from Slack either.
+  const [gone] = account.signals.findings.splice(account.signals.findings.findIndex((finding: any) => finding.id === 'queue'), 1);
+  account.signals.retired = [{ ...gone, retired: { at: '2026-12-08T09:00:00.000Z', runId: 'run-3', reason: 'Ordinary work that changes nothing a rep would do.' } }];
+  persist();
+  assert.deepEqual(await read(get(domain, 'annie')), [409, { error: 'The recommendation has changed. Reload the page.' }]);
+  const asked = agent({ status: 202, body: { ok: true, request: 'request-1' } });
+  assert.equal((await post(domain, asked.ask, { person: 'annie' })).status, 409);
+  assert.equal(asked.calls.length, 0);
+  // Mae's suggestion never cited it. Her draft is read as before, also with nobody named.
+  assert.deepEqual([(await read(get(domain, 'mae')))[1].draft.id, (await read(get(domain)))[1].draft.id], ['mae-v1', 'mae-v1']);
+
+  // Nothing was deleted to hide it. With the finding published again, the same saved suggestion and the
+  // same saved draft are back.
+  account.signals.findings.push(gone);
+  account.signals.retired = [];
+  persist();
+  assert.deepEqual(await drafts(), ['mae-v1', 'annie-v3']);
+});
+
 test('changed advice makes the popup ask Eve once and a matching failure survives reopening', async () => {
   const domain = 'refresh.example';
   const account = record(domain);

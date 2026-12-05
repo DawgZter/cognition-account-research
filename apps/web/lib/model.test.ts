@@ -191,6 +191,33 @@ test('a tool is drawn with its product’s logo, and with its letter when the pr
   assert.deepEqual(Object.keys(toolsUsed).map((k) => sample.toolPlace(k)).filter(Boolean), []);
 });
 
+test('Hone Engines is drawn with Hone’s logo, by the name its source gives it or by its vendor', () => {
+  // The record an account holds: the product's name with the account's own label after it, and the vendor.
+  assert.equal(toolDomain('Hone Engines (AutoMOGS)', 'Hone'), 'hone.com');
+  assert.equal(toolDomain('Hone Engines (AutoMOGS)'), 'hone.com');
+  // A name that says nothing of Hone has the logo of the vendor its record states.
+  assert.deepEqual([toolDomain('AutoMOGS', 'Hone'), toolDomain('AutoMOGS', 'Hone, Inc.'), toolDomain('AutoMOGS')], ['hone.com', 'hone.com', undefined]);
+  // "Hone" is an ordinary word. It counts only as the first word, and never inside another word.
+  assert.deepEqual(
+    ['Agents that hone prompts', 'Honeycomb agent', 'Phone agent', 'Internal engines'].map((name) => toolDomain(name)),
+    [undefined, undefined, undefined, undefined],
+  );
+  assert.deepEqual([toolDomain('Editor agent', 'Honeywell'), toolDomain('Editor agent', 'Stone & Hone')], [undefined, undefined]);
+  // A product named in the tool's name still comes before the vendor.
+  assert.equal(toolDomain('Devin', 'Hone'), 'devin.ai');
+
+  const client = process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
+  try {
+    process.env.NEXT_PUBLIC_LOGO_CLIENT_ID = 'client';
+    const mark = markFor('Hone Engines (AutoMOGS)', 'Hone');
+    assert.deepEqual([mark.letter, new URL(mark.logo!).searchParams.get('domain')], ['H', 'hone.com']);
+    assert.deepEqual(markFor('Honeycomb agent'), { letter: 'H' });
+  } finally {
+    if (client === undefined) delete process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
+    else process.env.NEXT_PUBLIC_LOGO_CLIENT_ID = client;
+  }
+});
+
 test('people and post filters count from the fixture and combine with search', () => {
   assert.equal(matchPeople('', '').length, 8);
   assert.deepEqual(matchPeople('', 'buying'), buyingGroup);

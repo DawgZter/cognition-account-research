@@ -1385,12 +1385,13 @@ export async function reviewAccount(domain: string) {
     ...(open ? { buyingGroupOnX: groupOnX(account) } : {}),
     // Who the account agent last recommended writing to, and whether that was in this run. A saved reason
     // to write now is handed on only while it still rests on current evidence, and is said to be withheld
-    // when it does not.
+    // when it does not. One written from a finding the research has since retired is withheld whole, with
+    // the findings named, for the primary recommendation and for one kept beside it alike.
     outreach: account.outreach ? { ...standingOutreach(account)!, recordedInThisRun: account.outreach.runId === run.id } : undefined,
     additionalOutreach: (account.additionalOutreach ?? [])
       .filter((entry) => account.people[entry.person]?.publishedAt)
       .map((entry) => standingOutreach(account, Date.now(), entry.person))
-      .filter((entry) => entry?.message),
+      .filter((entry) => entry?.message || entry?.retiredFindings),
     outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
     outstanding: open ? outstanding : [],
     ...(open ? {} : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),

@@ -48,7 +48,7 @@ import { dirname, join } from 'node:path';
 import { normalizeDomain, releaseId } from './domain.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, proseStatus, type CopyKind, type ProseDeps } from './prose.ts';
-import { findingTiming, latestDate, leadFinding, orderedFindings, recommendationKey, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
+import { findingTiming, latestDate, leadFinding, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -215,13 +215,29 @@ function update<T>(name: string, make: () => T, change: (doc: T) => void): Promi
 // The drafts saved for an account, as they may be read. A draft that cites a withheld finding was written
 // from a post attributed to somebody on a provider’s word alone (withheldSignals in lib/signals.ts), so
 // it is withheld whole, with any rewrite of it, whatever else it cites. It is not read back to a rep, not
-// handed to the next draft as the last one, and not sent to Prose. That is the only thing a draft is
-// judged by here: one whose findings have aged, been resolved or left the record is read as it was.
+// handed to the next draft as the last one, and not sent to Prose.
+//
+// A draft that cites a finding the research has since retired is withheld the same way (retiredIds in
+// lib/signals.ts). Its copy was written from a claim the account no longer publishes, and the account
+// page already shows no draft that cites a finding it does not hold, so a rep is not handed in Slack what
+// the page would not show them. Those two are all a draft is judged by here: one whose findings have aged
+// or been resolved is read as it was.
 // Nothing is deleted or rewritten for this. The document keeps every draft as saved, a version number is
-// never reused, and a withheld draft is read again as soon as the handle is confirmed.
+// never reused, and a withheld draft is read again as soon as the handle is confirmed or the finding is
+// published again.
 const readable = (drafts: Draft[], account: Account | null) => {
-  const withheld = account ? withheldSignals(account).findings : [];
-  return withheld.length ? drafts.filter((draft) => !draft.findings.some((id) => withheld.includes(id))) : drafts;
+  const off = account ? [...withheldSignals(account).findings, ...retiredIds(account)] : [];
+  return off.length ? drafts.filter((draft) => !draft.findings.some((id) => off.includes(id))) : drafts;
+};
+// Whether a version written for one saved recommendation may still be read as that recommendation's: the
+// account still holds that very recommendation for the person, and it is one a rep may be shown. A version
+// saved for no recommendation in particular is not held to one. The account page reads a draft by the
+// same key and shows none for a recommendation it does not draw.
+const STALE_ADVICE = 'It was written for a recommendation that has since changed or been withdrawn.';
+const forStandingAdvice = (draft: Draft, account: Account | null) => {
+  if (!draft.recommendationKey) return true;
+  const current = account ? savedOutreach(account, draft.person) : undefined;
+  return Boolean(account && current && recommendationKey(current) === draft.recommendationKey && standingOutreach(account, undefined, draft.person)?.version);
 };
 // Every reader of saved drafts reads through this. `account` is handed in by a caller that already holds it.
 const draftsOf = async (domain: string, account?: Account | null) => readable((await load<DraftsDoc>(domain)).doc?.drafts ?? [], account === undefined ? await readAccount(domain) : account);
@@ -511,7 +527,10 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   // The latest version that may be read. A later one that cites a withheld finding is not handed on, so
   // none of its copy reaches the next draft.
   const selectedKey = version ? recommendationKey(savedOutreach(account, person.key)!) : undefined;
-  const last = latestFor(selectedKey ? drafts.filter((draft) => draft.recommendationKey === selectedKey) : drafts, person.key);
+  // A version written for a recommendation that has since changed or is withheld is not handed on as the
+  // last one either: its copy is not what a rep is shown, here or on the page.
+  const latest = latestFor(selectedKey ? drafts.filter((draft) => draft.recommendationKey === selectedKey) : drafts, person.key);
+  const last = latest && forStandingAdvice(latest, account) ? latest : undefined;
   const lastStands = last ? processingOf(last) : undefined;
   // A request that names somebody else is about their draft, and is in the brief for them.
   const asked = open.filter((request) => concerns(request, person.key) && (selectedKey ? request.recommendationKey === selectedKey : !request.recommendationKey));
@@ -544,8 +563,11 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
       strongest: finding === lead || undefined,
       sources: finding.sources.map((source) => ({ url: source.url, date: source.date, publisher: source.publisher, author: source.author?.name, passage: source.passage })),
     })),
-    tools: (signals?.tools ?? []).map(({ id, name, category, team, adoption, use, people, sources }) => ({
-      id, name, category, team, adoption, use,
+    tools: (signals?.tools ?? []).map(({ id, name, category, scope, team, adoption, use, people, sources }) => ({
+      id, name, category,
+      // Present on one person's own use of a tool, which says nothing about their team or the company.
+      ...(scope ? { scope } : {}),
+      team, adoption, use,
       people: people?.map((entry) => entry.key ?? entry.name) ?? [],
       sources: sources.map(({ url, relation, date, passage }) => ({ url, relation, date, passage })),
     })),
@@ -841,6 +863,8 @@ async function draftForPolish(domain: string, account: Account | null, person: s
   if (draft?.recommendationKey) {
     const current = account && savedOutreach(account, person);
     if (!current || recommendationKey(current) !== draft.recommendationKey) throw new Error('The recommendation changed. Read its brief before revising the copy.');
+    // The same recommendation, withheld since: a finding it was written from was retired or is withheld.
+    if (!forStandingAdvice(draft, account)) throw new Error('The recommendation this copy was written for is withheld, so the copy is not revised. Read its brief, which says why.');
   }
   return draft;
 }
@@ -1071,11 +1095,13 @@ export async function outreachContact(domain: string, wanted?: string) {
 export async function latestDraft(domain: string, personKey?: string) {
   const account = await readAccount(domain);
   if (!researched(account)) return { ready: false as const, note: NOT_RESEARCHED(domain) };
-  const drafts = await draftsOf(domain);
+  const drafts = await draftsOf(domain, account);
   const draft = latestFor(drafts, personKey ?? drafts.at(-1)?.person ?? '');
   if (!draft) return { ready: false as const, note: personKey ? `No draft is saved for “${personKey}” at ${domain}. Ask for one first.` : `No draft is saved for ${domain}. Ask for one first.` };
   const person = account.people[draft.person];
   if (!person?.publishedAt) return { ready: false as const, note: `${draft.to.name} is no longer a published person at ${domain}, so the draft to them is not sent.` };
+  // What the page would not show is not sent from Slack either. No earlier version stands in for it.
+  if (!forStandingAdvice(draft, account)) return { ready: false as const, note: `The latest draft to ${draft.to.name} is not sent. ${STALE_ADVICE} Have outreach write one from the recommendation as it stands now, and give the rep the draft it returns.` };
   const stands = processingOf(draft);
   if (!stands.ready) return { ready: false as const, note: `The latest draft to ${draft.to.name} has not been through Prose and its review, so it has no copy to send. ${stands.note} Have outreach bring it through first, which asks Prose again, and give the rep the draft it returns.` };
   return { ready: true as const, draft, copy: copyOfDraft(draft), to: contactOf(person, domain) };

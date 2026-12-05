@@ -73,6 +73,7 @@ const PRODUCTS: Entry[] = [
   ['lovable.dev', 'lovable'],
   ['bolt.new', 'bolt', 'lead'],
   ['openrouter.ai', 'openrouter'],
+  ['hone.com', 'hone engines'],
 ];
 // The company behind a tool, for a name that is no product above ("Amazon Q Developer", "GitLab Duo"), and
 // for the vendor a tool's record states.
@@ -93,6 +94,7 @@ const COMPANIES: Entry[] = [
   ['datadoghq.com', 'datadog'],
   ['vercel.com', 'vercel'],
   ['sonarsource.com', 'sonar', 'lead'],
+  ['hone.com', 'hone', 'lead'],
 ];
 const listed = (entries: Entry[]) => entries.flatMap(([domain, names, lead]) => names.split('|').map((name) => ({ domain, word: ' ' + name + ' ', lead: Boolean(lead) })));
 const products = listed(PRODUCTS),
