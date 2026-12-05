@@ -12,7 +12,7 @@
 import { useActionState, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { linkBrowser, unlinkBrowser, type LinkState } from '../app/actions.ts';
-import { actLabel, leadAct, REP_MARK, reviewHeading, reviewOutcome, reviewSender, SESSION_SHAPE, type Act, type OfferView } from '../lib/review-copy.ts';
+import { actLabel, leadAct, REP_MARK, reviewHeading, reviewOutcome, reviewSender, reviewStopped, SESSION_SHAPE, type Act, type OfferView } from '../lib/review-copy.ts';
 import { Line } from './icons.tsx';
 
 // Whether this browser holds a rep's session, as far as a script may know: the mark beside the session,
@@ -235,6 +235,7 @@ function ReviewDialog({ view, busy, onClose, onChannel, onPress, onAgain }: { vi
           </p>
         )}
         {offer.sandbox && <p>Sandbox: this goes to the {offer.channel === 'email' ? 'address' : 'profile'} above, not to {offer.to.name}.</p>}
+        {reviewStopped(offer) && <p>{reviewStopped(offer)}</p>}
         {why && (
           <p className="draft-reason" role="alert">
             {why}

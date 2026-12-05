@@ -120,6 +120,28 @@ export function channelAsked(words: string | undefined): 'email' | 'linkedin' | 
   const linkedin = /\blinked\s?in\b/i.test(words ?? '');
   return email === linkedin ? undefined : email ? 'email' : 'linkedin';
 }
+// Which of the two the rep asked for on LinkedIn, where their words say: a message, or a connection note.
+// The review of the LinkedIn text is then of that one, whether or not the two are connected, and is never
+// made the other. It decides nothing about what is written.
+//
+// Words that name the thing with LinkedIn settle it: “a LinkedIn message”, “DM their CTO on LinkedIn”, “a
+// LinkedIn note”, “a connection note”. Where there are none, a message or a note named anywhere in an ask
+// that names LinkedIn does. “Note that …” is a remark and no note. An ask that names both, or neither,
+// says nothing here, and nothing is guessed.
+const MESSAGE_WORD = '(?:messages?|dms?|follow-?ups?)';
+const NOTE_WORD = '(?:notes?(?!\\s+that\\b)|invit(?:e|ation)s?)';
+// “… on LinkedIn”, with at most three words between: “a note to Ada on LinkedIn”.
+const ON_LINKEDIN = '\\s+(?:\\S+\\s+){0,3}?(?:on|via|over|through|in|for)\\s+linked\\s?in\\b';
+const LINKEDIN_MESSAGE = new RegExp(`\\blinked\\s?in\\s+(?:direct\\s+)?${MESSAGE_WORD}\\b|\\b${MESSAGE_WORD}${ON_LINKEDIN}`, 'i');
+const LINKEDIN_NOTE = new RegExp(`\\bconnection\\s+(?:notes?|requests?|invit(?:e|ation)s?)\\b|\\blinked\\s?in\\s+(?:connection\\s+)?${NOTE_WORD}\\b|\\b${NOTE_WORD}${ON_LINKEDIN}`, 'i');
+export function kindAsked(words: string | undefined): 'note' | 'message' | undefined {
+  const text = words ?? '';
+  const one = (message: boolean, note: boolean) => (message === note ? undefined : message ? ('message' as const) : ('note' as const));
+  const [message, note] = [LINKEDIN_MESSAGE.test(text), LINKEDIN_NOTE.test(text)];
+  if (message || note) return one(message, note);
+  if (!/\blinked\s?in\b/i.test(text)) return undefined;
+  return one(new RegExp(`\\b${MESSAGE_WORD}\\b`, 'i').test(text), new RegExp(`\\b${NOTE_WORD}\\b`, 'i').test(text));
+}
 
 // ---------------------------------------------------------------- An ask that waits for its company
 // “Research Acme and draft outreach” names no domain, so no card can carry the ask yet. The agent asks

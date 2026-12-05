@@ -1031,7 +1031,7 @@ test('a question in a thread searches fast and saves nothing, and research searc
   assert.doesNotMatch(slack, /web_search/);
   assert.match(slack, /the research and enrichment tools will refuse, and a search saves nothing to the account/);
   // Drafts are the agent's reply in the thread, and nothing leaves it.
-  assert.match(slack, /give the drafts in your reply in this thread\. Nothing is sent to anyone outside it: the rep reviews and sends/);
+  assert.match(slack, /kind note for a connection note or kind message for a message[\s\S]*the review is shown either way, where only they see it/);
   const guide = read('agent', 'instructions.md');
   assert.match(guide, /call `public_search` once\. It is the only way you can look anything up on the web/);
   assert.match(guide, /Say that you searched, checked or looked something up only when `public_search` answered `searched: true` in this turn/);
