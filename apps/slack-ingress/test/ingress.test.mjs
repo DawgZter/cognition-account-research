@@ -219,6 +219,64 @@ test('only people’s mentions, messages and clicks in the allowed conversations
   }
 });
 
+test('CHANNELS forwards from every channel on each way in, and from no direct message that is not named', async () => {
+  const every = ingressConfig({ ...env, SLACK_ALLOWED_CHANNELS: 'channels D0EXAMPLE1' });
+  assert.deepEqual([every.everyChannel, [...every.channels]], [true, ['D0EXAMPLE1']]);
+  // It is opted into. A list of ids is still those conversations and no other.
+  assert.equal(config.everyChannel, false);
+  assert.equal(inScope(false, mention({ channel: 'C0TESTING2' }), config).forward, false);
+  // Beside the word, the list still takes ids only.
+  for (const channels of ['CHANNELS *', 'CHANNELS, #polygraph-testing', 'CHANNELS all']) assert.throws(() => ingressConfig({ ...env, SLACK_ALLOWED_CHANNELS: channels }), /conversation ids/, channels);
+
+  const editor = (c, view = {}, payload = {}) => submission({ private_metadata: JSON.stringify({ o: 'a'.repeat(24), e: 'b'.repeat(16), c, t: 'c'.repeat(16) }), ...view }, payload);
+  // Each way a conversation is named: a mention, a message, a click by its channel or by its container
+  // alone, and the conversation an editor was opened from.
+  const ways = (id) => [
+    ['a mention', false, mention({ channel: id })],
+    ['a message', false, mention({ type: 'message', channel: id, channel_type: typeof id === 'string' && id.startsWith('G') ? 'group' : undefined })],
+    ['a click', true, click({ channel: { id } })],
+    ['a click by its container', true, click({ channel: undefined, container: { channel_id: id, message_ts: '1765250001.000200' } })],
+    ['an editor', true, editor(id)],
+  ];
+  // A public channel, a private one, and the direct message that is named.
+  for (const id of ['C0TESTING2', 'G0PRIVATE1', 'c0testing2', 'D0EXAMPLE1']) for (const [what, isForm, payload] of ways(id)) assert.equal(inScope(isForm, payload, every).forward, true, `${what} in ${id}`);
+  // A direct message that is not named, an id that is no channel's, a channel's name, and no id at all.
+  for (const id of ['D0SOMEONE1', 'U0REP0001', 'T0EXAMPLE', 'C0', '#testing2', 'polygraph-testing', '*', '', undefined, null, 7])
+    for (const [what, isForm, payload] of ways(id)) assert.deepEqual(inScope(isForm, payload, every), { forward: false, reason: 'another conversation' }, `${what} in ${id}`);
+
+  // Everything else is held as it was: the pins, who wrote it, which event and which view.
+  const held = [
+    [false, mention({ channel: 'C0TESTING2' }, { team_id: 'T0OTHER' }), 'another workspace'],
+    [false, mention({ channel: 'C0TESTING2' }, { api_app_id: 'A0OTHERAPP' }), 'another app'],
+    [true, click({ channel: { id: 'C0TESTING2' }, team: { id: 'T0OTHER' } }), 'another workspace'],
+    [true, click({ channel: { id: 'C0TESTING2' }, api_app_id: 'A0OTHERAPP' }), 'another app'],
+    [true, editor('C0TESTING2', {}, { team: { id: 'T0OTHER' } }), 'another workspace'],
+    [true, editor('C0TESTING2', {}, { api_app_id: 'A0OTHERAPP' }), 'another app'],
+    [false, mention({ type: 'message', channel: 'C0TESTING2', bot_id: 'B0BOT' }), 'written by an app'],
+    [false, mention({ type: 'reaction_added', channel: 'C0TESTING2' }), 'an event the agent does not answer'],
+    [true, editor('C0TESTING2', { callback_id: 'eve_input_freeform_submit' }), 'not the app’s editor'],
+    [true, click({ type: 'view_closed', channel: { id: 'C0TESTING2' } }), 'not a button click'],
+  ];
+  for (const [isForm, payload, reason] of held) assert.deepEqual(inScope(isForm, payload, every), { forward: false, reason }, reason);
+
+  // Through the route: a signed mention in a channel no list names reaches the agent as Slack sent it.
+  const everywhere = { ...env, SLACK_ALLOWED_CHANNELS: 'CHANNELS' };
+  const body = json(mention({ channel: 'C0TESTING2' }));
+  const upstream = agent(200);
+  const { lines, log } = recorder();
+  const response = await handle(fromSlack(body), everywhere, { ...quiet(), log, http: upstream.http });
+  assert.deepEqual([response.status, upstream.calls.length, lines], [200, 1, ['forwarded app_mention C0TESTING2 1765250000.000100 → 200']]);
+  assert.ok(Buffer.from(upstream.calls[0].init.body).equals(Buffer.from(body)), 'the body is the one Slack sent, byte for byte');
+  // The same request without Slack's signature is refused, and a direct message is answered and dropped.
+  const unsigned = agent(200);
+  const refused = await handle(fromSlack(body, { secret: 'some-other-secret' }), everywhere, { ...quiet(), http: unsigned.http });
+  assert.deepEqual([refused.status, unsigned.calls.length], [401, 0]);
+  const direct = agent(200);
+  const said = recorder();
+  const dropped = await handle(fromSlack(json(mention({ type: 'message', channel: 'D0SOMEONE1', channel_type: 'im' }))), everywhere, { ...quiet(), log: said.log, http: direct.http });
+  assert.deepEqual([dropped.status, direct.calls.length, said.lines], [200, 0, ['dropped: another conversation']]);
+});
+
 test('a submission of the email editor is forwarded as Slack sent it, and Slack gets the agent’s answer to it', async () => {
   // Both of the editor's views, held to the conversation the editor was opened from.
   assert.deepEqual([...EDITOR_VIEWS], ['outreach_editor', 'outreach_editor_save']);
@@ -424,4 +482,16 @@ test('no secret reaches a log line or an answer', async () => {
   assert.match(said, /Refused a request with a signature that does not verify\./);
   assert.match(said, /NOT DELIVERED app_mention C0B7C6ZP19A 1765250000\.000100: fetch failed for \[address\] with \[token\], after 3 attempts\./);
   assert.match(said, /not configured, so it takes nothing:\nSLACK_UPSTREAM_URL must carry no sign-in, query or fragment.*\nSLACK_ALLOWED_CHANNELS is not set/);
+});
+
+test('production channel mode preserves explicit DMs and distinguishes group messages from group DMs', () => {
+  const config = ingressConfig({ ...env, SLACK_ALLOWED_CHANNELS: 'D0REP0001', SLACK_CHANNEL_MODE: 'CHANNELS' });
+  const hears = (id, type) => inScope(false, mention({ type: 'message', channel: id, channel_type: type }), config).forward;
+  assert.equal(hears('C0CQRB0UQJJ', 'channel'), true);
+  assert.equal(hears('G0PRIVATE', 'group'), true);
+  assert.equal(hears('G0MPIM123', 'mpim'), false);
+  assert.equal(hears('G0MPIM123', undefined), false);
+  assert.equal(hears('D0REP0001', 'im'), true);
+  assert.equal(hears('D0OTHER01', 'im'), false);
+  assert.equal(inScope(true, click({ channel: { id: 'G0MPIM123', name: 'mpdm-group' } }), config).forward, false);
 });

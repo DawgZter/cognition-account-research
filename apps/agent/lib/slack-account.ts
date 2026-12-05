@@ -32,19 +32,31 @@ export type SlackCall = (operation: string, body: Record<string, unknown>) => Pr
 // by commas or spaces. An id is what Slack sends with every message and click (C… or G… for a channel,
 // D… for a direct message), never a channel's name. `*` is every conversation.
 //
+// The word CHANNELS is every channel: any conversation whose id is a channel's (C… or G…). Slack sends
+// the app a channel's messages only where the app is a member, so that is the channels it has been added
+// to. It covers no direct message: a D… conversation is answered only when its own id is listed beside
+// it. The Slack ingress reads the same word the same way (apps/slack-ingress/lib/ingress.js), and a
+// channel is answered in only when both settings take it.
+//
 // Left unset, a local server answers everywhere and a deployed one nowhere: a click here starts paid
 // research, so a live server takes one only where it has been told to. A mention, a direct message and a
 // click are all held to this one list (agent/channels/slack.ts), so a direct message is answered only
 // when its own conversation is on it.
+export const EVERY_CHANNEL = 'CHANNELS';
+const CHANNEL_ID = /^[CG][A-Z0-9]{6,}$/;
 export function allowedChannels(env: NodeJS.ProcessEnv = process.env): 'any' | Set<string> {
   const named = (env.SLACK_ALLOWED_CHANNELS ?? '').split(/[\s,]+/).filter(Boolean);
+  if (env.SLACK_CHANNEL_MODE?.trim().toUpperCase() === EVERY_CHANNEL) named.push(EVERY_CHANNEL);
   if (named.includes('*')) return 'any';
   if (!named.length) return env.VERCEL ? new Set<string>() : 'any';
   return new Set(named.map((id) => id.toUpperCase()));
 }
 export function channelAllowed(channelId: string | null | undefined, env: NodeJS.ProcessEnv = process.env) {
   const allowed = allowedChannels(env);
-  return allowed === 'any' || (typeof channelId === 'string' && allowed.has(channelId.toUpperCase()));
+  if (allowed === 'any') return true;
+  if (typeof channelId !== 'string') return false;
+  const id = channelId.toUpperCase();
+  return allowed.has(id) || (allowed.has(EVERY_CHANNEL) && CHANNEL_ID.test(id));
 }
 
 // ---------------------------------------------------------------- Domains in a message

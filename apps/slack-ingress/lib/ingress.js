@@ -14,8 +14,9 @@
 //                 or it is refused with 401 before anything in it is read.
 //   is in scope   a person's mention or message, a button click, or a submission of the app's own email
 //                 editor, in the conversations SLACK_ALLOWED_CHANNELS names, from this app and workspace
-//                 when those are pinned. Anything else is answered 200 and dropped, so Slack does not
-//                 send it again.
+//                 when those are pinned. The word CHANNELS there names every channel the app is in, and
+//                 no direct message. Anything else is answered 200 and dropped, so Slack does not send
+//                 it again.
 //   goes on       to one address, the Eve Slack route on the agent's production domain, as the bytes Slack
 //                 sent, with Slack's timestamp and retry headers, signed with the secret the agent
 //                 verifies with. The protection bypass goes in a header, to that address only.
@@ -44,6 +45,14 @@ export const VIEW_ACK_WITHIN_MS = 2400;
 // The agent's own modal views, by the callback id each is opened with (EDIT_VIEW in the agent's
 // lib/slack-outreach.ts). A submission of any other view is not this app's editor and is dropped.
 export const EDITOR_VIEWS = new Set(['outreach_editor', 'outreach_editor_save']);
+// The word in SLACK_ALLOWED_CHANNELS that stands for every channel: any conversation whose id is a
+// channel's (C… or G…). Slack sends this app a channel's messages only where the app is a member, so that
+// is the channels it has been added to. A direct message (D…) is never covered by it and is named by its
+// own id, as before. The agent reads the same word the same way (allowedChannels in its
+// lib/slack-account.ts), and each service holds its own setting.
+export const EVERY_CHANNEL = 'CHANNELS';
+const CONVERSATION_ID = /^[CGD][A-Z0-9]{6,}$/;
+const CHANNEL_ID = /^[CG][A-Z0-9]{6,}$/;
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const SKEW_SECONDS = 300;
 const MAX_BODY_BYTES = 1_000_000;
@@ -89,15 +98,19 @@ export function ingressConfig(env = process.env) {
   } catch (error) {
     problems.push(error.message);
   }
-  const channels = (env.SLACK_ALLOWED_CHANNELS ?? '').split(/[\s,]+/).filter(Boolean).map((id) => id.toUpperCase());
-  if (!channels.length) problems.push('SLACK_ALLOWED_CHANNELS is not set: only what happens in the conversations it names is forwarded.');
-  else if (channels.some((id) => !/^[CGD][A-Z0-9]{6,}$/.test(id))) problems.push('SLACK_ALLOWED_CHANNELS must list conversation ids (C…, G… or D…). It takes no “*” and no channel name.');
+  const named = (env.SLACK_ALLOWED_CHANNELS ?? '').split(/[\s,]+/).filter(Boolean).map((id) => id.toUpperCase());
+  if (env.SLACK_CHANNEL_MODE?.trim().toUpperCase() === EVERY_CHANNEL) named.push(EVERY_CHANNEL);
+  const channels = named.filter((id) => id !== EVERY_CHANNEL);
+  if (!named.length) problems.push('SLACK_ALLOWED_CHANNELS is not set: only what happens in the conversations it names is forwarded.');
+  else if (channels.some((id) => !CONVERSATION_ID.test(id))) problems.push(`SLACK_ALLOWED_CHANNELS must list conversation ids (C…, G… or D…), or ${EVERY_CHANNEL} for every channel. It takes no “*” and no channel name.`);
   if (problems.length) throw new Error(problems.join('\n'));
   return {
     signingSecret,
     upstreamSecret,
     target,
     channels: new Set(channels),
+    // Opted in with the word CHANNELS: every channel, and no direct message that is not named.
+    everyChannel: named.includes(EVERY_CHANNEL),
     // Optional pins. Set, they are held on everything that arrives.
     teamId: env.SLACK_TEAM_ID?.trim() || undefined,
     appId: env.SLACK_APP_ID?.trim() || undefined,
@@ -142,14 +155,23 @@ export function inScope(form, payload, config) {
   if (!form && payload.type === 'url_verification') return typeof payload.challenge === 'string' ? { forward: true, kind: 'url_verification', challenge: payload.challenge } : no('no payload');
   if (config.appId && payload.api_app_id !== config.appId) return no('another app');
   if (config.teamId && (payload.team_id ?? payload.team?.id) !== config.teamId) return no('another workspace');
-  const allowed = (channel) => typeof channel === 'string' && config.channels.has(channel.toUpperCase());
+  // One check for every way in: an event's conversation, a click's, and the one an editor was opened from.
+  // A conversation named by its id, or any channel once the setting says CHANNELS. A direct message is
+  // taken only by its own id.
+  const allowed = (channel, channelType) => {
+    if (typeof channel !== 'string') return false;
+    const id = channel.toUpperCase();
+    return config.channels.has(id) || (config.everyChannel === true && channelType !== 'mpim' && channelType !== 'im' && CHANNEL_ID.test(id));
+  };
   if (!form) {
     const event = payload.event;
     if (payload.type !== 'event_callback' || !event || typeof event !== 'object') return no('not an event');
     if (event.type !== 'app_mention' && event.type !== 'message') return no('an event the agent does not answer');
     // The agent's own card and its updates come back as messages. They are never sent round again.
     if (event.bot_id || event.subtype === 'bot_message' || event.message?.bot_id || event.previous_message?.bot_id) return no('written by an app');
-    if (!allowed(event.channel)) return no('another conversation');
+    // A G id can be a private channel or a group DM. Only widen message delivery when Slack identifies the channel.
+    if (event.type === 'message' && /^G/i.test(event.channel) && !config.channels.has(String(event.channel).toUpperCase()) && event.channel_type !== 'group' && event.channel_type !== 'channel') return no('another conversation');
+    if (!allowed(event.channel, event.channel_type)) return no('another conversation');
     return { forward: true, kind: event.type, channel: event.channel, ts: String(event.ts ?? event.message?.ts ?? '') };
   }
   // A submission of the email editor. A modal's payload names no conversation, so the one the editor was
@@ -171,7 +193,7 @@ export function inScope(form, payload, config) {
   }
   if (payload.type !== 'block_actions') return no('not a button click');
   const channel = payload.channel?.id ?? payload.container?.channel_id;
-  if (!allowed(channel)) return no('another conversation');
+  if (!allowed(channel, payload.channel?.is_mpim || payload.channel?.name?.startsWith?.('mpdm-') ? 'mpim' : payload.channel?.type)) return no('another conversation');
   const action = String(payload.actions?.[0]?.action_id ?? '').replace(/[^\w:.-]/g, '').slice(0, 60);
   return { forward: true, kind: 'click ' + action, channel, ts: String(payload.container?.message_ts ?? payload.message?.ts ?? '') };
 }
