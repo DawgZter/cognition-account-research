@@ -104,6 +104,18 @@ export function withoutContacts(text: string): string {
   return holdsContact(left) ? withoutContacts(left) : left;
 }
 
+// How long one semantic search may take, set here once for the server and the browser, which have to agree.
+// The server has `serverMs` from the moment a request arrives: reading the account and waiting on the model
+// both come out of it. The browser waits `browserMs`, which is longer by what it takes a request to reach a
+// server that may first have to start, and the answer to come back. So the browser never gives up on an
+// answer the server still has time to give, and never waits on a server that has already given up.
+// A search route's `maxDuration`, in seconds, is set above `serverMs`: the platform ends a request there.
+// The matches on the text typed never wait on any of this. They are found in the browser as each key is pressed.
+// The server's time is set from what the model was measured to take, with room over it: on 9 Dec 2026 it
+// answered two searches of an account of 123 options in 16.5 and 17.6 seconds, both rightly. A larger
+// account has not been measured, and one that takes longer than this is told it ran out of time.
+export const semanticDeadline = { serverMs: 25_000, browserMs: 28_000 };
+
 // The search to ask the model, or '' when it is not worth a call: too short to mean anything, too long to be
 // a search, a private contact, or the exact title of a record, which the typed match already leads with.
 // The browser decides with it before asking and the server decides again before calling, so neither a

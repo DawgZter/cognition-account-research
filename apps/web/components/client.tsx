@@ -4,7 +4,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from 'react';
-import { entryId, searchOrder, semanticOrder, semanticQuery, shownDetail, snippet } from '../lib/search.ts';
+import { entryId, searchOrder, semanticDeadline, semanticOrder, semanticQuery, shownDetail, snippet } from '../lib/search.ts';
 import { sheetWidth } from '../lib/sheet.ts';
 import { Icon, Line, RailGlyph } from './icons.tsx';
 
@@ -1183,8 +1183,10 @@ function Marked({ text, needle }: { text: string; needle: string }) {
 // control turns it off, and the choice is kept in this browser. It is on until someone turns it off.
 const magicKey = 'search-magic';
 // The pause in typing before the server is asked, how long the dialog waits for it, and how long it leaves
-// the server alone after a failure that names no wait of its own.
-const semanticMs = { pause: 220, wait: 8000, rest: 15_000 };
+// the server alone after a failure that names no wait of its own. The wait is set in lib/search.ts with the
+// time the server has, and is the longer of the two. Nothing typed waits on it: the matches on the text
+// show at once, and typing on or closing the dialog ends the wait.
+const semanticMs = { pause: 220, wait: semanticDeadline.browserMs, rest: 15_000 };
 const answerKey = (path: string, asked: string) => path + '\n' + asked.toLowerCase();
 // `semantic` is the address that answers a semantic search for this account. Without one the dialog is the
 // search on the text typed, with no control for anything else.

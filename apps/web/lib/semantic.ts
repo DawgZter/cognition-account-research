@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { fromLive } from './live-model.ts';
 import { readLive } from './live.ts';
 import { createModel, sample, type Model } from './model.ts';
-import { entryId, semanticQuery, withoutContacts, type Keyed } from './search.ts';
+import { entryId, semanticDeadline, semanticQuery, withoutContacts, type Keyed } from './search.ts';
 
 export const SUBQ_URL = 'https://api.subq.ai/v1/systemone';
 export const SUBQ_MODEL = 'subq-snap-1.3';
@@ -51,7 +51,10 @@ export async function accountIndex({ account, domain }: { account?: string; doma
 // `options` is the endpoint's own ceiling for a choice. The rest bound what one search can cost.
 // `passages` is the most options one record's text beyond its first may take, and `passageShare` the part
 // of a full question kept for such options when the records alone would fill it.
-export const limits = { options: 2500, optionChars: 240, passages: 20, passageShare: 0.2, inputChars: 200_000, results: 12, bodyBytes: 1024, timeoutMs: 4000 };
+// `timeoutMs` is all the time one request has, from when it arrives: lib/search.ts sets it together with
+// how long the browser waits. `leastMs` is the least of it that must be left for the model to be asked at
+// all, and `restSeconds` how long the dialog is told to leave the server alone after a search ran out of time.
+export const limits = { options: 2500, optionChars: 240, passages: 20, passageShare: 0.2, inputChars: 200_000, results: 12, bodyBytes: 1024, timeoutMs: semanticDeadline.serverMs, leastMs: 1500, restSeconds: 60 };
 // Which options count as results. Probabilities are shared between the options, so the bar follows how many
 // there are: a record has to beat an even split several times over, and stand within reach of the best one.
 // Nothing is a result when half the belief or more sits on "no record".
@@ -295,11 +298,17 @@ async function searchIn(request: Request): Promise<string | null> {
   }
 }
 
-export type SearchDeps = { key?: string; fetcher?: typeof fetch; guard?: Guard };
+// `deadlineMs` and `now` stand in for the request's time and the clock, for a check that cannot wait seconds.
+export type SearchDeps = { key?: string; fetcher?: typeof fetch; guard?: Guard; deadlineMs?: number; now?: () => number };
+// A search that ran out of time. The dialog is told how long to leave the server alone: the next search of
+// the same records would take as long, and each one that runs out is a call paid for and thrown away.
+const outOfTime = () => reply({ error: 'timeout' }, 504, { 'retry-after': String(limits.restSeconds) });
 // Answers POST <account>/search with `{ ids }`: the names of the account's own results that answer the
 // search, the closest first. `load` reads the account the address names, or null when it names none.
 // Every failure is a status and a word. The dialog falls back to the matches on the text typed.
 export async function answerSearch(request: Request, load: () => Promise<Indexed | null>, deps: SearchDeps = {}): Promise<Response> {
+  const now = deps.now ?? Date.now;
+  const arrived = now();
   if (fromAnotherSite(request)) return reply({ error: 'forbidden' }, 403);
   const key = deps.key ?? process.env.SUBQ_API_KEY;
   if (!key) return reply({ error: 'unavailable' }, 503, { 'retry-after': '300' });
@@ -317,6 +326,14 @@ export async function answerSearch(request: Request, load: () => Promise<Indexed
   const cacheKey = createHash('sha256').update(JSON.stringify([index.base, query.toLowerCase(), options])).digest('hex');
   const held = guard.recall(cacheKey);
   if (held) return reply({ ids: held });
+  // The model has what is left of the request's time once the account has been read. With too little left
+  // it is not asked: the call would be cut off before it could answer, and would count all the same.
+  const deadline = deps.deadlineMs ?? limits.timeoutMs;
+  const left = Math.floor(deadline - (now() - arrived));
+  if (left < Math.min(limits.leastMs, deadline / 2)) {
+    console.error('Semantic search: the account took too long to read');
+    return outOfTime();
+  }
   const client = request.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'local';
   const wait = guard.admit(client, index.base);
   if (wait) return reply({ error: 'busy' }, 429, { 'retry-after': String(Math.ceil(wait / 1000)) });
@@ -330,7 +347,7 @@ export async function answerSearch(request: Request, load: () => Promise<Indexed
       body: JSON.stringify(decisionBody(index, query, options)),
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.any([request.signal, AbortSignal.timeout(limits.timeoutMs)]),
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(left)]),
     });
     if (!response.ok) {
       // The status is all that is logged: never the key, the search or the records.
@@ -348,7 +365,7 @@ export async function answerSearch(request: Request, load: () => Promise<Indexed
     if (request.signal.aborted) return reply({ error: 'cancelled' }, 499);
     const timedOut = (error as Error)?.name === 'TimeoutError';
     console.error('Semantic search: ' + (timedOut ? 'SubQ did not answer in time' : 'SubQ could not be reached'));
-    return reply({ error: timedOut ? 'timeout' : 'upstream' }, timedOut ? 504 : 502);
+    return timedOut ? outOfTime() : reply({ error: 'upstream' }, 502);
   } finally {
     leave();
   }
