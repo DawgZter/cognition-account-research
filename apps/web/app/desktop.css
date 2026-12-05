@@ -1569,6 +1569,10 @@ blockquote.sheet-quote {
     padding: 0 10px 0 44px;
     background: linear-gradient(90deg, transparent 0%, var(--row-ground) 32%);
   }
+  /* Keep the hover tools beside the always-visible Draft button in a signal row. */
+  .signal-row > .c-act + .row-tools {
+    right: 80px;
+  }
   .post.compact > .row-tools {
     bottom: auto;
     height: 42px;
