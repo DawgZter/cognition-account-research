@@ -1834,3 +1834,78 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
   });
   return { recorded: true, person: out.saved!.person, findings: out.saved!.findings, ...(out.saved!.whyNowBasis ? { whyNowRestsOn: out.saved!.whyNowBasis } : {}) };
 }
+
+// ---------------------------------------------------------------- Other recommendations
+// The recommendations kept beside the first one, in `additionalOutreach`: other people a rep could write
+// to, each with a note of their own, the strongest first. The page shows the first and then these, one at
+// a time. The first is recommendOutreach's, and nothing here writes it, reorders it or stands in for it:
+// these are recorded only beside one made in the same run, and never for its person.
+//
+// Each is held to what the first is, and to two things more, because nothing is lost by having none. It
+// cites at least one published finding a rep can raise today, and it is for somebody no other one is for.
+// Whether two of them are different conversations is the account agent's judgement, and the code looks
+// for no word in a note. A call replaces the whole list, so the order given is the order kept, and a call
+// with none keeps none. One refused refuses the call, and the list is left as it was. Each is saved in the
+// shape the first is, so it is read, withheld, relinked and drafted from by the same rules.
+export const OUTREACH_OPTIONS_MOST = 4;
+export type OutreachOptionInput = Pick<OutreachInput, 'person' | 'message' | 'whyNow' | 'findings'>;
+const FIRST_OWED =
+  'The first recommendation has not been recorded in this run. Record it with recommend_outreach, then call this again: the others are kept beside it and never in its place. With nobody to recommend first there are no others, and an empty list says so.';
+const NOT_GROUNDED =
+  'It cites no published finding a rep can raise today. Each of these rests on at least one finding whose `timing` is `current` or `due`, cited by the id review_account lists. An aged, undated or resolved finding is background, and a title alone is what the buying group already shows.';
+function optionFor(a: Account, first: Outreach, taken: Outreach[], input: OutreachOptionInput, nowMs: number): Outreach {
+  const person = a.people[input.person];
+  if (!person?.publishedAt) throw new Error('They are not a published person. Name someone review_account lists in the buying group, by their key.');
+  if (person.key === first.person) throw new Error('They are who the first recommendation is for. Each of the others is for somebody else.');
+  if (taken.some((entry) => entry.person === person.key)) throw new Error('They are named twice. One person has one recommendation.');
+  const message = clean(input.message).slice(0, 360);
+  const whyNow = clean(typeof input.whyNow === 'string' ? input.whyNow : input.whyNow?.reason);
+  if (!message) throw new Error('It has no note. Say in one or two plain sentences who this is and what to raise with them.');
+  if (/^(hi|hello|hey|dear)\b|^subject:/i.test(message)) throw new Error('This is a note to the rep about who to contact and why, not a message to send. Say it in one or two plain sentences.');
+  if (sentences(message) > 2) throw new Error('Use one or two sentences.');
+  if (whyNow && sentences(whyNow) > 1) throw new Error('Give the reason to write now in one sentence.');
+  if ([first, ...taken].some((entry) => clean(entry.message) === message)) throw new Error('Its note is another recommendation’s, word for word. The same question put to a second person is not another recommendation.');
+  // A withheld finding is not one a recommendation can rest on, so it is not among these.
+  const held = standingSignals(a)?.findings ?? [];
+  const cited = [...new Set(input.findings ?? [])];
+  const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
+  if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
+  const findings = cited.slice(0, 4);
+  if (!findings.some((id) => standsToday(findingTiming(held.find((finding) => finding.id === id)!, nowMs)))) throw new Error(NOT_GROUNDED);
+  const basis = whyNow ? basisFor(held, findings, input.whyNow!, nowMs) : undefined;
+  return { person: person.key, message, whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings, at: now(), runId: a.run.id };
+}
+export async function recommendOutreachOptions(domain: string, input: { options?: OutreachOptionInput[] }, nowMs = Date.now()) {
+  const asked = Array.isArray(input.options) ? input.options : [];
+  if (asked.length > OUTREACH_OPTIONS_MOST) throw new Error(`At most ${OUTREACH_OPTIONS_MOST} are kept beside the first recommendation. Give the strongest ${OUTREACH_OPTIONS_MOST}, or fewer.`);
+  const out: { first?: string; saved: Outreach[] } = { saved: [] };
+  await updateAccount(domain, (a) => {
+    if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
+    // None is an answer of its own, also with no first recommendation: whatever an earlier run kept goes.
+    if (!asked.length) {
+      delete a.additionalOutreach;
+      return;
+    }
+    const first = a.outreach;
+    if (!first || first.runId !== a.run.id) throw new Error(FIRST_OWED);
+    const saved: Outreach[] = [];
+    for (const option of asked) {
+      try {
+        saved.push(optionFor(a, first, saved, option, nowMs));
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        throw new Error(`Nothing was recorded, because the one for “${clean(option?.person).slice(0, 64)}” was refused. ${why} Correct it or leave it out, and call this again with every one you keep.`);
+      }
+    }
+    out.first = first.person;
+    a.additionalOutreach = out.saved = saved;
+  });
+  return {
+    recorded: true,
+    ...(out.first ? { first: out.first } : {}),
+    options: out.saved.map((entry) => ({ person: entry.person, findings: entry.findings, ...(entry.whyNowBasis ? { whyNowRestsOn: entry.whyNowBasis } : {}) })),
+    note: out.saved.length
+      ? `The page shows ${out.saved.length + 1} recommendations: the first one, then these in this order.`
+      : 'No other recommendation is kept. The page shows the first one alone.',
+  };
+}
