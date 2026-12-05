@@ -27,7 +27,7 @@ export async function generateMetadata({ params }: Props) {
 // as a source of the record that rests on it. A post the account does not hold is an unknown record.
 //
 // A signal that rests on a post on X is found here like any other and says so in its row, and the list is
-// narrowed, by the filter under it, to the signals from one kind of source, such as posts on X, to one
+// narrowed, by the filter above its rows, to the signals from one kind of source, such as posts on X, to one
 // type of signal, or to both: /signals?source=x&type=hiring. The narrowing is in the address, so a reload or a shared link
 // lands on the same list, and an open signal keeps it: it closes back to that list and steps through it.
 // A value the account holds no signal for narrows nothing. A signal opened by its own address is shown
@@ -51,7 +51,8 @@ export default async function Signals({ params, searchParams }: Props) {
   const under = id ? { href: to('signals', id, keep), label: signals[id].title } : undefined;
   return (
     <>
-      <Panel title="Signals" kind="intent" n={keys.length || undefined}>
+      {/* The filter sits under the heading and above the rows it narrows, so it is in reach before the list is read. */}
+      <Panel title="Signals" kind="intent" n={keys.length || undefined} tools={held > 0 && <SignalFilters filter={feed} />}>
         {keys.length ? (
           <>
             <SignalHead owner />
@@ -68,8 +69,6 @@ export default async function Signals({ params, searchParams }: Props) {
           <NoSignals />
         )}
       </Panel>
-      {/* The filter sits under the list it narrows: the list is what the tab opens on. */}
-      {held > 0 && <SignalFilters filter={feed} />}
       {source ? <SourceSheet k={source} closeHref={to('signals', null, keep)} back={under} /> : id ? <SignalSheet k={id} view={view} keep={keep} keys={keys} /> : null}
     </>
   );
