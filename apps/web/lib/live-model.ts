@@ -29,6 +29,7 @@ import {
   roleName,
   rowTitleGroups,
   runLabel,
+  savedOptions,
   seniorityRank,
   sentenceCase,
   standingOf,
@@ -516,7 +517,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   // draft route matches (lib/outreach.ts). So a later entry for the same person never stands in for one
   // that is withheld, and a block never offers a draft the agent would write from different advice.
   const taken = new Set<string>(account.outreach?.person ? [account.outreach.person] : []);
-  const additionalOutreach = (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : [])
+  const additionalOutreach = savedOptions(account)
     .filter((saved) => {
       if (!saved?.person || taken.has(saved.person)) return false;
       taken.add(saved.person);

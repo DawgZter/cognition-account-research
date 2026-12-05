@@ -1436,13 +1436,16 @@ export async function latestDraft(domain: string, personKey?: string) {
 // shows `copy` shows nothing of it. Its `email` and `linkedin` are the record of what was written and are
 // not for a rep. A rewrite nobody has reviewed is not in the answer at all (unreviewedOut).
 export async function outreachReadback(domain: string, nowMs = Date.now()) {
-  const [drafts, notes, requests] = [await draftsOf(domain), await notesOf(), await requestsOf(domain, nowMs)];
+  const account = await readAccount(domain);
+  const [drafts, notes, requests] = [await draftsOf(domain, account), await notesOf(), await requestsOf(domain, nowMs)];
   return {
     domain,
     requests: requests.reverse(),
     drafts: [...drafts].reverse().map((draft) => {
       const { state, ready, note } = processingOf(draft);
-      return { ...unreviewedOut(draft), processing: { state, note }, ...(ready ? { copy: copyOfDraft(draft) } : {}) };
+      const history = { ...unreviewedOut(draft), processing: { state, note } };
+      if (!forStandingAdvice(draft, account)) return { ...history, replaced: signalScope(draft.recommendationKey) ? STALE_SIGNAL : STALE_ADVICE };
+      return { ...history, ...(ready ? { copy: copyOfDraft(draft) } : {}) };
     }),
     feedback: notes.filter((note) => applies(note, domain)).reverse(),
   };

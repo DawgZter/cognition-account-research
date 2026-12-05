@@ -669,7 +669,7 @@ const lead = {
 for (const [url, text] of [[HOT, lead.hot], [SLOW, lead.slow], [PLAN, `# Cutover plan\n\n${lead.due} ${lead.left}`]]) web.set(url, text);
 
 test('which finding leads is read on the day: a named one that has run out of days gives way to one that still stands, and a saved reason is held to its finding', async () => {
-  await open(E, 'Corvid Systems', person('Priya Nair', 'Head of Platform'));
+  await open(E, 'Corvid Systems', person('Priya Nair', 'Head of Platform'), person('Jo Lane', 'Platform Engineer'));
   const from = (url, passage, date, supports) => cite(url, passage, supports, { date });
   const later = (days) => Date.now() + days * 864e5;
   // Two findings from pages dated the same day, five days back. A new leader's first week was judged
@@ -704,8 +704,12 @@ test('which finding leads is read on the day: a named one that has run out of da
   // Held in code: the research then confirms the migration for 21 days. The saved reason is cut to the
   // same 21 days from the same source, so the page and the brief stop showing it on the day the finding
   // stops standing, with no new recommendation recorded. What was written is as it was.
+  await updateAccount(E, (entry) => {
+    entry.additionalOutreach = [{ ...structuredClone(entry.outreach), person: 'jo-lane', message: 'Ask Jo about maintaining the remaining services.' }];
+  });
   await finding(E, slowWork(21));
   let record = await readAccount(E);
+  assert.deepEqual(record.additionalOutreach[0].whyNowBasis, { ...first, days: 21, until: daysAfter(RECENT, 21) });
   assert.deepEqual([record.outreach.whyNow, record.outreach.whyNowBasis, (await ends())[slow.id]], [left, { ...first, days: 21, until: daysAfter(RECENT, 21) }, daysAfter(RECENT, 21)]);
   assert.deepEqual([signals.standingOutreach(record).whyNow, signals.standingOutreach(record, later(20)).whyNow], [left, undefined]);
   // Confirmed for 90 days again, the finding has them back. The reason is never lengthened by that.

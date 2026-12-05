@@ -19,6 +19,7 @@ process.env.ACCOUNT_STORE_DIR = join(mkdtempSync(join(tmpdir(), 'signals-x-autho
 
 const { emptyAccount, newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const signals = await import('../lib/signals.ts');
+const { outreachBrief } = await import('../lib/outreach.ts');
 
 // ---------------------------------------------------------------- An invented account
 const domain = 'author.example.com';
@@ -269,16 +270,20 @@ test('what the account saved before is corrected when a fresh check refuses it, 
       findings: [finding('borrowed-only', [asHers(borrowed, words(FAN))]), finding('borrowed-and-blog', [blog, asHers(borrowed, words(FAN))], { kind: 'Deadline', date: '2026-06-30' }), finding('her-own', [asHers(address('gracehopper', HERS), words(HERS))])],
       tools: [saved('cursor--platform', 'Cursor', [asHers(own, words(FAN))]), saved('devin--platform', 'Devin', [asHers(address('gracehopper', HERS), words(HERS))])],
     };
+    account.recommendation = { person: ADA.key, rationale: 'Ada leads the technology team.', basis: 'agent', at: READ };
     account.outreach = { person: GRACE.key, message: 'Grace runs engineering day to day. Ask her how the team reviews what Cursor writes.', whyNow: 'She wrote about it this month.', findings: ['borrowed-only'], at: READ, runId: 'an-earlier-run' };
   });
-  const before = (await readAccount(site)).signals;
+  const original = await readAccount(site);
+  const selected = signals.standingOutreach(original, undefined, GRACE.key).version;
+  assert.ok(selected);
+  const before = original.signals;
   const byId = (list, id) => list.find((entry) => entry.id === id);
 
   // A refresh confirms the first finding by publishing it again. X now says the post is on another
   // account than its address names, so nothing is published, and the copy saved under that address
   // does not stay on the page as Grace's words.
-  const again = signals.publishFinding(site, { id: 'borrowed-only', title: 'Saved earlier: borrowed-only', summary: 'Grace Hopper says the platform team reviews what Cursor writes.', kind: 'Tooling', strength: 'strong', people: [{ name: 'Grace Hopper' }], sources: [cite(borrowed, words(FAN))] }, deps);
-  await assert.rejects(again, /Nothing was published: no source could be confirmed\. .*not @gracehopper’s, so it is not @gracehopper’s words\..* Anything the account had saved from the address you gave is taken down\./);
+  const recheck = (domain) => signals.publishFinding(domain, { id: 'borrowed-only', title: 'Saved earlier: borrowed-only', summary: 'Grace Hopper says the platform team reviews what Cursor writes.', kind: 'Tooling', strength: 'strong', people: [{ name: 'Grace Hopper' }], sources: [cite(borrowed, words(FAN))] }, deps);
+  await assert.rejects(recheck(site), /Nothing was published: no source could be confirmed\. .*not @gracehopper’s, so it is not @gracehopper’s words\..* Anything the account had saved from the address you gave is taken down\./);
   let account = await readAccount(site);
   // The finding that rested on it alone is gone. The one that also cites the company's own page keeps
   // that page, its people, its dates and its history, and loses only the refused source.
@@ -287,8 +292,31 @@ test('what the account saved before is corrected when a fresh check refuses it, 
   // Nothing else is touched: Grace's own post, both tools, and the receipts and organisations of the run.
   assert.deepEqual(byId(account.signals.findings, 'her-own'), byId(before.findings, 'her-own'));
   assert.deepEqual([account.signals.tools, account.signals.orgs], [before.tools, before.orgs]);
-  // The recommendation no longer cites the finding that was taken down, nor the reason that rested on it.
-  assert.deepEqual([account.outreach.person, account.outreach.findings, account.outreach.whyNow], [GRACE.key, [], undefined]);
+  // Grace's outreach note rested entirely on a fan's words. The buying group's independent first contact still stands.
+  assert.equal(account.outreach, undefined);
+  assert.equal(signals.standingOutreach(account, undefined, GRACE.key), undefined);
+  assert.deepEqual(signals.firstContact(account), { person: ADA.key, from: 'buying_group' });
+  assert.equal((await outreachBrief(site, GRACE.key, undefined, selected)).ready, false);
+  assert.equal((await outreachBrief(site, GRACE.key)).recommended, undefined);
+
+  // Repeat the correction with other forms of support for the primary.
+  const herPost = { url: address('gracehopper', HERS), canonical: signals.canonicalUrl(new URL(address('gracehopper', HERS))), date: '2026-03-03', passage: words(HERS), author: GRACE };
+  for (const [name, findings, posts, expected] of [
+    ['other-finding', ['borrowed-only', 'her-own'], [], ['her-own']],
+    ['own-post', ['borrowed-only'], [herPost], []],
+    ['originally-unscoped', [], [], []],
+  ]) {
+    const other = name + '.example.com';
+    await seed(other);
+    await updateAccount(other, (record) => {
+      record.signals = structuredClone(before);
+      record.outreach = { person: GRACE.key, message: 'Ask Grace about the remaining Java services.', findings, posts, at: READ, runId: record.run.id };
+    });
+    await assert.rejects(recheck(other), /not @gracehopper’s words/);
+    const kept = await readAccount(other);
+    assert.deepEqual([kept.outreach.findings, kept.outreach.posts], [expected, posts], name);
+    assert.ok(signals.standingOutreach(kept).version, name);
+  }
 
   // The same post under its own address was saved as Grace's statement that her team uses Cursor. A
   // fresh check refuses that too: the publish fails, and the saved tool is lowered to what a third
