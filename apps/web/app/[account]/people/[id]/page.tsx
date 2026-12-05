@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Body, StepKeys } from '../../../../components/client.tsx';
 import { More, Panel, Portrait, Role, SheetStepper, Who, type Keep } from '../../../../components/parts.tsx';
-import { ContactRows, DraftLinks, DraftSheet, FactPanels, ProfileRows, SignalHead, SignalRow, SourceSheet, StatedManager, contactMeta, extraRows, hasProfiles } from '../../../../components/records.tsx';
+import { ContactRows, DraftLinks, DraftSheet, FactPanels, PersonDraft, ProfileRows, SignalHead, SignalRow, SourceSheet, StatedManager, contactMeta, extraRows, hasProfiles } from '../../../../components/records.tsx';
 import { Foot, PersonTrail, TopBar, readSearch, type Search } from '../../../../components/shell.tsx';
 import { has, one } from '../../../../lib/model.ts';
 import { accountFor } from '../../../../lib/scope.ts';
@@ -95,6 +95,9 @@ export default async function Person({ params, searchParams }: Props) {
           <div className="head-actions">
             <SheetStepper keys={neighbours} k={k} href={(key) => to('people', key, list)} />
             <DraftLinks k={k} stay keep={list} from={from} />
+            {/* On an account researched from a domain: the draft saved for this person in general, to read
+                and to copy. The sample account draws nothing here and keeps its two draft links. */}
+            <PersonDraft k={k} />
           </div>
         </div>
       </header>

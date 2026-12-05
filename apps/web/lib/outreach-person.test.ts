@@ -13,6 +13,7 @@ for (const name of ['GTM_HOSTED_SNAPSHOT', 'ACCOUNT_STORE', 'VERCEL', 'NEXT_PUBL
 const { readPersonDraft } = await import('./outreach-person.ts');
 const { readDraft } = await import('./outreach.ts');
 const { signalDraftKey } = await import('./signal-draft.ts');
+const { draftReadHref } = await import('./outreach-deck.ts');
 
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
@@ -248,7 +249,23 @@ test('the read starts nothing and never says a draft is owed', async () => {
   assert.deepEqual((await read(general(domain, 'annie')))[1].last, { status: 'declined', reason: 'No draft was saved. Nothing current names Annie.' });
 });
 
-test('“Saved draft” is on a person’s record, reads by its own route, and asks the agent for nothing', () => {
+test('the address the popup reads by opens the draft of a person whose key is their profile’s, from the inspector or from their own page', async () => {
+  const domain = 'profile.example';
+  // A key as the research makes one from a LinkedIn profile: a name and the profile's number.
+  const key = 'grace-hopper-188885103';
+  const account = record(domain);
+  account.people[key] = person(key, 'Grace Hopper', 'Staff Engineer');
+  put(domain, { drafts: [version(key, 1, { written: { by: 'Prose', at: ago(60 * MINUTE), asks: 1 } }), version('mae', 2)], requests: [] });
+  writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+  // Both buttons hand the popup the same route under the account, and the popup adds the person
+  // (draftReadHref in lib/outreach-deck.ts). The page is at /accounts/<domain>/people/<key>.
+  const href = draftReadHref('/accounts/' + domain + '/outreach/person', key);
+  assert.equal(href, '/accounts/profile.example/outreach/person?person=grace-hopper-188885103');
+  const [status, body] = await read(readPersonDraft(new Request('https://gtm.example' + href), domain, { nowMs: NOW }));
+  assert.deepEqual([status, body.person, body.scope, body.draft?.id, body.draft?.body, body.draft?.to.email, body.writing, body.fresh], [200, key, 'person', key + '-v1', 'Hello,\n\nVersion 1 of the body.', key + '@northwind.example', false, false]);
+});
+
+test('“Saved draft” is on a person’s record and on their own page, reads by its own route, and asks the agent for nothing', () => {
   const web = resolve(import.meta.dirname, '..');
   const text = (...path: string[]) => readFileSync(join(web, ...path), 'utf8');
   // The route answers a read and nothing else, and the code behind it has no way to the agent.
@@ -264,6 +281,20 @@ test('“Saved draft” is on a person’s record, reads by its own route, and a
   const button = records.slice(records.indexOf('function PersonDraft('), records.indexOf('// Goes round the block'));
   assert.ok(button.includes('if (!account.live) return null;'));
   assert.ok(button.includes('<OutreachDraft person={k} ') && button.includes("href={base + '/outreach/person'} savedOnly />"));
+
+  // The person's own page draws its own header and none of the record's, so the same button is there
+  // too: once, among the header's actions, after the sample account's two draft links, which it leaves
+  // as they were. It is the one component, so the sample account has no button on either.
+  assert.ok(records.includes('export function PersonDraft({ k }: { k: string }) {'));
+  assert.equal(records.split('function PersonDraft(').length - 1, 1);
+  const page = text('app', '[account]', 'people', '[id]', 'page.tsx');
+  assert.match(page, /import \{[^}]*\bPersonDraft\b[^}]*\} from '\.\.\/\.\.\/\.\.\/\.\.\/components\/records\.tsx';/);
+  assert.equal(page.split('<PersonDraft').length - 1, 1);
+  const head = page.slice(page.indexOf('<div className="head-actions">'), page.indexOf('</header>'));
+  const [links, saved] = [head.indexOf('<DraftLinks k={k} stay keep={list} from={from} />'), head.indexOf('<PersonDraft k={k} />')];
+  assert.ok(links > 0 && saved > links, 'the button is in the header’s actions, after the draft links');
+  // A researched account's address draws that same page.
+  assert.ok(text('app', 'accounts', '[domain]', 'people', '[id]', 'page.tsx').includes("export { default, generateMetadata } from '../../../../[account]/people/[id]/page.tsx';"));
 
   // The popup it opens asks for nothing: no first request, no “Redraft” and no “Write draft”. It opens no
   // send review either. A review is asked for by person and is made of the latest version saved for
