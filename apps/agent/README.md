@@ -10,7 +10,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | --- | --- | --- |
 | Account agent | `agent/tools/` | Resolves the company, delegates to the specialists, reads the saved record back, and records one recommended contact. It can also ask for contact details, the reporting tree and org chart photos itself. |
 | `buying_group` | `agent/subagents/buying_group/` | Finds and publishes who to approach, with evidence, and chooses its own enrichment. |
-| `signals`, with `scout` | `agent/subagents/signals/` | Reads public sources and publishes only findings it can quote from a source it read. Scouts search in parallel and publish nothing. |
+| `signals`, with `scout` | `agent/subagents/signals/` | Reads public sources and publishes only findings it can quote from a source it read, and only those that change who a rep should contact, what to bring up or when. On a refresh it puts the findings the account holds to the same test and retires the rest, which are kept with the reason. Scouts search in parallel and publish nothing. |
 | `outreach` | `agent/subagents/outreach/` | Drafts one email and one LinkedIn note, only when a rep asks. Every version is rewritten by Prose as it is saved, and the specialist checks the rewrite against the draft and its evidence before a rep is shown anything. It has no tool that sends. A rep sends a saved draft themselves, from a private review in Slack, and only one that has come through that check. |
 | `knowledge` | `agent/subagents/knowledge/` | Checks Cognition's own pages for product, positioning and customer story changes, and publishes dated updates with the passage quoted. |
 

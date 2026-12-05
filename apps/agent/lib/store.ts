@@ -284,6 +284,12 @@ export type SourceReceipt = {
   runId: string;
 };
 export type SignalPerson = { name: string; key?: string };
+// What a finding changes for the rep, as the research judged it when it published the finding. A finding
+// is published because it changes who a rep should contact, what they should bring up, or when, and this
+// says which, whose pain or decision the matter is, and what the rep would do about it. It is the
+// research's reading and no source: the page draws none of it, and the account agent reads it when it
+// chooses who to recommend and what to raise. Absent on a record saved before it was asked.
+export type RepBearing = { changes: ('who' | 'what' | 'when')[]; whose: string; action: string };
 export type Finding = {
   id: string;
   title: string;
@@ -315,6 +321,7 @@ export type Finding = {
   // A reader takes it as saved, but for one saved as a due day: the end of `date` is kept only while a
   // passage of the finding still states that day (standsUntil in lib/finding-end.ts).
   currentUntil?: string;
+  forRep?: RepBearing;
   people: SignalPerson[];
   team?: string;
   sources: SignalSource[];
@@ -323,6 +330,15 @@ export type Finding = {
   confirmedAt: string;
   runId: string;
 };
+// A finding the research took off the page: it judged that the finding does not change who a rep
+// contacts, what they bring up or when, or that it is the same event as another finding (`into`, the one
+// it was merged into). Nothing of it is deleted. It is kept whole, with the reason in the research's own
+// words, so a later run knows what was already judged and can bring it back by publishing it again.
+export type RetiredFinding = Finding & { retired: { at: string; runId: string; reason: string; into?: string } };
+// A retirement the open run has decided on and not yet made. It is made when the run records how its
+// signals research ended (finishSignals in lib/signals.ts) and at no other time, so a run that stops
+// before then leaves every finding the account held where it was.
+export type StagedRetirement = { id: string; reason: string; into?: string; at: string };
 // One tool at one team. The same tool at two teams is two records, because adoption is a fact about a
 // team: a pilot in one group says nothing about the group beside it.
 export type AgenticTool = {
@@ -360,7 +376,14 @@ export type Signals = {
   startedAt: string;
   finishedAt?: string;
   detail?: string;
+  // What is published: the page, the account agent and the drafting brief read these and no others.
   findings: Finding[];
+  // What a run took off the page, the latest last. No reader of the page or of a draft is handed these.
+  // Absent until a run retires one, which includes every record saved before findings could be retired.
+  retired?: RetiredFinding[];
+  // What the open run has decided to retire when it finishes. It belongs to that run alone: another
+  // run's is never applied, and the next run starts without it.
+  staged?: { runId: string; retire: StagedRetirement[] };
   tools: AgenticTool[];
   orgs: GithubOrg[];
   // Provider results of the open run that a source can be confirmed against. Absent until one is saved.

@@ -117,7 +117,12 @@ const call = (name, run) => async (domain, input) => {
   const { domain: site, ...rest } = signalTools[name].inputSchema.parse({ domain, ...input });
   return run(site, rest);
 };
-const finding = call('publish_finding', (site, input) => signals.publishFinding(site, input, deps));
+// Every finding is published with what it changes for a rep (`forRep`), which the tool requires. These
+// cases are about sources, dates and reasons, so each takes one stand-in answer unless it gives its own.
+// What that judgement is held to is in test/signals-publication.test.mjs.
+const FOR_REP = { changes: ['what'], whose: 'The team the sources name', action: 'Ask the person named how the work that is left is staffed.' };
+const publishFindingAs = call('publish_finding', (site, input) => signals.publishFinding(site, input, deps));
+const finding = (domain, input) => publishFindingAs(domain, { forRep: FOR_REP, ...input });
 const tool = call('publish_tool', (site, input) => signals.publishTool(site, input, deps));
 const finish = call('finish_signals', (site, input) => signals.finishSignals(site, input));
 const recommend = call('recommend_outreach', (site, input) => signals.recommendOutreach(site, input));
@@ -570,7 +575,7 @@ test('how long a finding is worth raising is judged for that finding: sources of
   assert.deepEqual(backlog.timing, { stands: 'aged', until: daysAfter(QUEUED, 30), usefulDays: 30, unjudged: true });
   assert.deepEqual(await held(), { [move.id]: ['open', 90], [outage.id]: ['open', 21], [backlog.id]: [undefined, undefined] });
   // Held in code: the number is whole days from 1 to 92, in the tool's schema and in the library behind it.
-  assert.deepEqual([1, 92, 0, 93, 7.5, '30'].map((usefulDays) => signalTools.publish_finding.inputSchema.safeParse({ domain: D, ...queue, usefulDays }).success), [true, true, false, false, false, false]);
+  assert.deepEqual([1, 92, 0, 93, 7.5, '30'].map((usefulDays) => signalTools.publish_finding.inputSchema.safeParse({ domain: D, forRep: FOR_REP, ...queue, usefulDays }).success), [true, true, false, false, false, false]);
   await assert.rejects(signals.publishFinding(D, { ...queue, usefulDays: 120 }, deps), /whole number of days from 1 to 92/);
   assert.deepEqual((await held())[backlog.id], [undefined, undefined]);
 
