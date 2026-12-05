@@ -69,6 +69,7 @@ Set these on this project for Production. Names only are ever logged. A changed 
 | `SLACK_UPSTREAM_URL` | `https://cognition-gtm-review.vercel.app/eve/v1/slack`: the agent's Slack route on the review project's production domain, and never one deployment's address. Any other scheme or path, a query or a sign-in is refused. |
 | `SLACK_UPSTREAM_SIGNING_SECRET` | The secret the agent verifies with, which is the review project's own Production `SLACK_SIGNING_SECRET`. The two must be the same value. |
 | `SLACK_UPSTREAM_BYPASS_SECRET` | The review project's Protection Bypass for Automation secret. Sent as `x-vercel-protection-bypass`. It has its own name here because Vercel sets `VERCEL_AUTOMATION_BYPASS_SECRET` in a project to that project's own secret. |
+| `SLACK_CHANNEL_MODE` | Set to `CHANNELS` on both hosted services to listen in public and private channels the app has joined. Existing explicit conversation IDs still apply. |
 | `SLACK_ALLOWED_CHANNELS` | Conversation ids to forward from, separated by commas or spaces. No `*` and no channel names. |
 | `SLACK_TEAM_ID`, `SLACK_APP_ID` | Optional pins. Set, anything from another workspace or app is dropped. |
 

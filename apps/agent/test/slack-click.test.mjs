@@ -195,6 +195,18 @@ test('the app answers only in the conversations it is set to, for a mention, a d
   assert.deepEqual([channelAllowed('C0ANY', {}), channelAllowed('C0ANY', { SLACK_ALLOWED_CHANNELS: '  ' })], [true, true]);
   assert.deepEqual([channelAllowed('C0ANY', { VERCEL: '1' }), channelAllowed('D0REP', { VERCEL: '1', SLACK_ALLOWED_CHANNELS: '' })], [false, false]);
   assert.deepEqual([allowedChannels({ VERCEL: '1', SLACK_ALLOWED_CHANNELS: '*' }), channelAllowed('D0REP', { VERCEL: '1', SLACK_ALLOWED_CHANNELS: 'C0PILOT *' })], ['any', true]);
+  // The word CHANNELS is every channel, public or private, whatever its id. It is no direct message: that
+  // is answered only when its own id is listed beside the word. Nothing that is not a channel's id passes.
+  const every = { VERCEL: '1', SLACK_ALLOWED_CHANNELS: 'channels, D0REP000001' };
+  assert.deepEqual(['C0TESTING2', 'G0PRIVATE1', 'c0testing2', 'D0REP000001'].map((id) => channelAllowed(id, every)), [true, true, true, true]);
+  assert.deepEqual(['D0SOMEONE01', 'U0REP000001', 'T0EXAMPLE01', 'C0', '#testing2', '*', '', undefined, null].map((id) => channelAllowed(id, every)), [false, false, false, false, false, false, false, false, false]);
+  assert.deepEqual(['C0TESTING2', 'G0PRIVATE1', 'D0REP000001'].map((id) => channelAllowed(id, { VERCEL: '1', SLACK_ALLOWED_CHANNELS: 'CHANNELS' })), [true, true, false]);
+  // It is opted into. A list without the word is still the conversations it names and no other.
+  assert.deepEqual(['C0PILOT', 'C0TESTING2', 'G0PRIVATE1'].map((id) => channelAllowed(id, pilot)), [true, false, false]);
+  // One function reads the setting, so the word means the same on every way in: the hooks below, the
+  // editor's submissions and the agent's own tools all ask channelAllowed.
+  for (const file of ['../agent/channels/slack.ts', '../lib/slack-outreach.ts', '../lib/slack-ambient.ts', '../lib/linkedin-mcp.ts', '../lib/outreach-edit.ts'])
+    assert.doesNotMatch(readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8'), /env\.SLACK_ALLOWED_CHANNELS/, file);
 
   // The Slack channel asks before anything else on each way in. A mention and a direct message are one
   // hook, a message that mentions nobody is a second, and a click is the third. None reads the thread,
@@ -233,4 +245,9 @@ test('the app answers only in the conversations it is set to, for a mention, a d
   assert.match(tool, /openCardFromTurn\(botCall\(\), ctx\.session\.auth\.current, domain, \(key, follower\) => startFollower\(key, follower\), then, \{ drafts: outreach === true \}\),/);
   assert.ok(channel.includes('confirmResearch(client(ctx), { ...place, action: clickId }, domain,'));
   assert.equal(channel.match(/\bconfirmResearch\(/g).length, 1);
+});
+
+test('channel mode can be enabled independently of the existing direct-message list', () => {
+  const env = { VERCEL: '1', SLACK_CHANNEL_MODE: 'CHANNELS', SLACK_ALLOWED_CHANNELS: 'D0REP0001' };
+  assert.deepEqual(['C0CQRB0UQJJ', 'G0PRIVATE', 'D0REP0001', 'D0OTHER01'].map(id => channelAllowed(id, env)), [true, true, true, false]);
 });
