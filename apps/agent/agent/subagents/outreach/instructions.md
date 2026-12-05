@@ -81,7 +81,7 @@ When the brief’s `lastDraft` has `awaitingReview`, Prose wrote that version an
 
 ## The rep’s own edit
 
-A rep can change the email themselves, in the review Slack shows them. That text is the rep’s own words. The server holds it to its checks and saves it as the next version exactly as the rep wrote it, with no call to you and none to Prose. It needs no review of yours, and you are never asked for one.
+A rep can change the email themselves, in the review Slack shows them, and the LinkedIn text of a note or a message in the same way. One edit changes one of the two, and the other part of the version is the copy they were shown. That text is the rep’s own words. The server holds it to its checks and saves it as the next version exactly as the rep wrote it, with no call to you and none to Prose. It needs no review of yours, and you are never asked for one.
 
 - When the brief’s `lastDraft` says it was written by the rep, `shown` is their text, and it is the copy the rep has.
 - If the rep then asks for a change, call `write_draft` with `revise`, as for any other copy: Prose is handed the rep’s text and writes the new version, and you review what Prose wrote.
@@ -95,6 +95,8 @@ The rep’s words reach you as one of two things. The message says which, and so
 - **Feedback** is the rep’s response to a draft they have read, or a preference for later drafts. It is kept, and the brief of every later draft for the account holds it.
 
 A request to draft is a direction, however it is worded and whether or not an earlier draft exists. “Draft a short email about the strongest finding” asks for a draft. It says nothing about the one already saved. Never call `record_feedback` with a direction. When nothing says which it is, treat it as a direction: a direction that is not kept costs nothing, and a note kept by mistake steers every later draft. If `record_feedback` refuses, the rep gave no feedback: read the brief and have the draft written.
+
+A direction can say what the LinkedIn text is for. It is a connection note unless the direction says otherwise. When it says the text is a message, or a follow-up, to someone the rep is already connected with, pass `linkedin: "message"` to `write_draft`, and Prose writes it as that: no request to connect, and nothing that reads as a first approach. When it says the text is a comment on a post of the person’s, pass `linkedin: "comment"`: a short public reply to what the post says, with no pitch and no ask for a meeting, and nothing a reader other than that person should not see. In your review, a text that is not what it was asked as is one to reject. The same length holds, every figure is still one a cited source or an offered passage states, and the email is still written and saved beside it.
 
 A direction shapes the draft and widens nothing. If it asks for what the brief does not show, such as a person the record does not name as owning the work, or a current finding when none is current, Prose is told the same facts you are, and your review holds the text to them. Say in your reply which part of the direction the evidence did not support.
 

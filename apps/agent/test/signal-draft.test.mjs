@@ -389,6 +389,8 @@ test('a draft written from a signal is that signal’s only while the signal rea
   const selection = { finding: HARNESS, findingVersion: before.version };
   await outreach.claimDraftRequest(domain, GRACE, today, before.key);
   const written = await through(domain, selection, [HARNESS]);
+  // Read back, it is the signal's draft with the copy its review approved.
+  assert.equal((await outreach.outreachReadback(domain)).drafts[0].copy.body, written.copy.body);
 
   // A refresh confirms the finding as it was: the same key, and the version stands.
   await store.updateAccount(domain, (account) => {
@@ -421,6 +423,11 @@ test('a draft written from a signal is that signal’s only while the signal rea
   await assert.rejects(outreach.reviewDraft(domain, GRACE, { email: { decision: 'reject', reason: 'The post now says the harness was retired.' }, linkedin: { decision: 'reject', reason: 'The post now says the harness was retired.' } }, today, waiting.id), /The signal this copy was written from changed or was withdrawn/);
   const stale = await outreach.latestDraft(domain, GRACE);
   assert.deepEqual([stale.ready, /^The latest draft to Grace Hopper is not sent\. It was written from a signal that has since changed or been withdrawn\./.test(stale.note)], [false, true]);
+  // Read back, both versions are history, the latest first: each says the signal moved, and neither has
+  // copy. The one that was waiting carries nothing of what Prose wrote for it.
+  const [unsettled, historical] = (await outreach.outreachReadback(domain)).drafts;
+  assert.deepEqual([unsettled.id, unsettled.copy, unsettled.email.body, unsettled.linkedin, historical.id, historical.copy], [waiting.id, undefined, '', '', written.id, undefined]);
+  for (const entry of [unsettled, historical]) assert.match(entry.replaced, /signal/);
   // The signal as it reads now starts from nothing: no earlier copy is handed to its brief, or to Prose.
   const next = await outreach.outreachBrief(domain, GRACE, today, undefined, { finding: HARNESS, version: after.version });
   assert.deepEqual([next.ready, next.lastDraft, next.findings[0].sources[0].passage], [true, undefined, 'We built an internal harness for the agent pilot, and have since retired it.']);
@@ -489,6 +496,10 @@ test('a recommendation that links a verified post and a draft from the signal th
   assert.notEqual(signals.recommendationKey(signals.savedOutreach(await store.readAccount(domain), GRACE)), adviceKey);
   assert.equal((await outreach.outreachBrief(domain, GRACE, today, advice.version)).ready, false);
   assert.deepEqual(await last(), [undefined, forSignal.id]);
+  const [stillCurrent, replaced] = (await outreach.outreachReadback(domain)).drafts;
+  assert.equal(stillCurrent.id, forSignal.id);
+  assert.equal(stillCurrent.copy.body, forSignal.copy.body);
+  assert.deepEqual([replaced.id, replaced.copy], [forAdvice.id, undefined]);
   await link([linked]);
   assert.deepEqual(await last(), [forAdvice.id, forSignal.id]);
 

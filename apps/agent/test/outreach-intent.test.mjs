@@ -36,7 +36,7 @@ const outreach = await import('../lib/outreach.ts');
 const { DRAFTS_AFTER_RESEARCH, draftsDirection, knowledgeFrom } = await import('../lib/outreach-tools.ts');
 const { requestFor, startResearch } = await import('../lib/research-start.ts');
 const { ACTION, accountOrigin, proposal } = await import('../lib/slack-report.ts');
-const { PENDING_ASK_MS, channelAsked, confirmResearch, directionOf, dismissOffer, draftWords, draftsAsked, keepAsk, openAccount, pendingAsk, readThread, syncAccount, threadKey } = await import('../lib/slack-account.ts');
+const { PENDING_ASK_MS, channelAsked, confirmResearch, directionOf, dismissOffer, draftWords, draftsAsked, keepAsk, kindAsked, openAccount, pendingAsk, readThread, syncAccount, threadKey } = await import('../lib/slack-account.ts');
 const { DRAFT_ACTION, cardEndsTurn, carryFor, heardAuth, openCardFromTurn } = await import('../lib/slack-ambient.ts');
 const { OUTREACH_ACTION, connectAsk, connectFromTurn, outreachClick, showConnection, showReviewFor, webLinkUrl } = await import('../lib/slack-outreach.ts');
 const { actOnOffer, changeOffer, draftOfRun, prepareFirst, prepareOffer, readOffer, whyNoReview } = await import('../lib/outreach-delivery.ts');
@@ -698,6 +698,21 @@ test('one ask is answered one way: research and drafts together never also wait 
   assert.deepEqual([confirmed.drafts.asked, run1.delivered[0].message, channelAsked(confirmed.drafts.asked)], [WORDS, requestFor(domain, 'first') + DRAFTS_AFTER_RESEARCH + draftsDirection(WORDS), 'email']);
   assert.match(run1.delivered[0].message, /The rep asked in these words: “research Acme and draft an email to their CTO” Where they name a person the research published, have the drafts written to that person/);
   assert.deepEqual([channelAsked('draft a LinkedIn note to Ada'), channelAsked('draft an email and a LinkedIn note'), channelAsked('draft outreach'), channelAsked(undefined)], ['linkedin', undefined, undefined, undefined]);
+  // Which of the two they asked for on LinkedIn, where their words say. A message named with LinkedIn is
+  // a message whatever else the ask holds, also beside an email. Both, or neither, is not guessed.
+  for (const [said, kind] of [
+    ['research Acme and draft a LinkedIn message to their CTO', 'message'],
+    ['research Acme and draft an email and a LinkedIn message', 'message'],
+    ['research Acme and DM their CTO on LinkedIn, note that they run Java 8', 'message'],
+    ['research Acme and write a follow-up for LinkedIn', 'message'],
+    ['research Acme and draft a LinkedIn note to Ada', 'note'],
+    ['research Acme and draft a connection note', 'note'],
+    ['research Acme and draft something short for LinkedIn', undefined],
+    ['research Acme and draft a LinkedIn note and a LinkedIn message', undefined],
+    ['research Acme and draft an email with a short message', undefined],
+    [WORDS, undefined],
+    [undefined, undefined],
+  ]) assert.equal(kindAsked(said), kind, String(said));
   // The pick's turn, run once more after the press, while that run is at work: still the card. The
   // research now under way does not turn the same ask into a second one that waits.
   const late = await tool(at, REP, domain, 'draft', { drafts: true }, pick);
@@ -785,14 +800,55 @@ test('one ask is answered one way: research and drafts together never also wait 
   assert.deepEqual([draftWords(text), directionOf(text)], ['drafts', 'research note-only.example and draft a LinkedIn note to Ada']);
   const card = await openAccount(slack.call, { ...mentioned, mentionTs: mentioned.threadTs, userId: REP.userId, said: draftWords(text), words: directionOf(text) }, noted);
   const asked = await confirmResearch(slack.call, { ...mentioned, messageTs: card.thread.messageTs, userId: REP.userId, action: trigger() }, noted, session().deliver, { outreach: true });
-  await recordIntent(noted, { id: asked.drafts.runId, origin: 'slack', rep: REP, place: { channelId: mentioned.channelId, threadTs: mentioned.threadTs }, channel: channelAsked(asked.drafts.asked) });
-  assert.equal((await intentOf(noted, asked.drafts.runId)).channel, 'linkedin');
+  await recordIntent(noted, { id: asked.drafts.runId, origin: 'slack', rep: REP, place: { channelId: mentioned.channelId, threadTs: mentioned.threadTs }, channel: channelAsked(asked.drafts.asked), kind: kindAsked(asked.drafts.asked) });
+  assert.deepEqual([(await intentOf(noted, asked.drafts.runId)).channel, (await intentOf(noted, asked.drafts.runId)).kind], ['linkedin', 'note']);
   await researchedAndDrafted(noted, asked.drafts.runId);
   const seat = linkedin();
   const note = slackRecorder();
   assert.equal(await showReviewFor(note.call, noted, asked.drafts.runId, { settings: settings({ sandbox: {} }), mailbox: quiet.mailbox, seat: seat.seatOf }), 'shown');
   const noteOffer = await readOffer(buttons(note.calls[0])[0].value);
-  assert.deepEqual([noteOffer.channel, noteOffer.kind, noteOffer.draft, noteOffer.text, noteOffer.from.name, ids(note.calls[0]), quiet.asked.length, seat.calls.length], ['linkedin', 'note', 'ada-lovelace-v1', NOTE, 'Rep Example', ['outreach_invite', 'outreach_discard'], 0, 0]);
+  assert.deepEqual([noteOffer.channel, noteOffer.kind, noteOffer.draft, noteOffer.text, noteOffer.from.name, ids(note.calls[0]), quiet.asked.length, seat.calls.length], ['linkedin', 'note', 'ada-lovelace-v1', NOTE, 'Rep Example', ['outreach_invite', 'outreach_edit', 'outreach_discard'], 0, 0]);
+
+  // The rep asked for a LinkedIn message and nothing else, to someone they are not connected with. The
+  // review after research is of a message, of the version the run saved. A message cannot go to them yet,
+  // and it is not shown as a note or offered as an invitation in its place: the review says why, and can
+  // be edited and discarded.
+  const messaged = 'message-only.example';
+  const messagePlace = place();
+  const wanted = `<@U0LABBOT> research <http://${messaged}|${messaged}> and draft a LinkedIn message to Ada`;
+  const messageCard = await openAccount(slack.call, { ...messagePlace, mentionTs: messagePlace.threadTs, userId: REP.userId, said: draftWords(wanted), words: directionOf(wanted) }, messaged);
+  const messageAsk = await confirmResearch(slack.call, { ...messagePlace, messageTs: messageCard.thread.messageTs, userId: REP.userId, action: trigger() }, messaged, session().deliver, { outreach: true });
+  await recordIntent(messaged, { id: messageAsk.drafts.runId, origin: 'slack', rep: REP, place: { channelId: messagePlace.channelId, threadTs: messagePlace.threadTs }, channel: channelAsked(messageAsk.drafts.asked), kind: kindAsked(messageAsk.drafts.asked) });
+  assert.deepEqual([(await intentOf(messaged, messageAsk.drafts.runId)).channel, (await intentOf(messaged, messageAsk.drafts.runId)).kind], ['linkedin', 'message']);
+  await researchedAndDrafted(messaged, messageAsk.drafts.runId);
+  const apartSeat = linkedin();
+  const linkedinDeps = (seatOf) => ({ settings: settings({ sandbox: {} }), mailbox: quiet.mailbox, seat: seatOf });
+  const messageShown = slackRecorder();
+  assert.equal(await showReviewFor(messageShown.call, messaged, messageAsk.drafts.runId, linkedinDeps(apartSeat.seatOf)), 'shown');
+  const messageOffer = await readOffer(buttons(messageShown.calls[0])[0].value);
+  assert.deepEqual([messageOffer.channel, messageOffer.kind, messageOffer.relation, messageOffer.draft, messageOffer.text, messageShown.calls[0].text, ids(messageShown.calls[0]), apartSeat.calls.length], ['linkedin', 'message', 'not_connected', 'ada-lovelace-v1', NOTE, 'Review: LinkedIn message to Ada Lovelace', ['outreach_edit', 'outreach_discard'], 0]);
+  assert.match(words(messageShown.calls[0]), /You are not connected with them yet, so a message cannot go\./);
+  assert.equal((await actOnOffer(messageOffer.id, { act: 'invite', userId: REP.userId, teamId: REP.teamId, channelId: messagePlace.channelId, click: 'message-as-invite' }, linkedinDeps(apartSeat.seatOf))).kind, 'closed');
+  assert.equal(apartSeat.calls.length, 0);
+  // Asked for beside an email, to someone with no work address on file: what falls through to LinkedIn is
+  // still the message they asked for.
+  const besideDomain = 'message-beside.example';
+  await savedEarlier(besideDomain);
+  await store.updateAccount(besideDomain, (account) => void (account.people['ada-lovelace'].email = { status: 'missing' }));
+  const beside = await prepareFirst({ domain: besideDomain, kind: kindAsked('research Acme and draft an email and a LinkedIn message') }, REP, place(), linkedinDeps(apartSeat.seatOf));
+  assert.deepEqual([beside.ok, beside.offer.channel, beside.offer.kind, beside.offer.relation], [true, 'linkedin', 'message', 'not_connected']);
+  // Where the rep's words said neither, as on the account page, which names a channel and no more, it is
+  // the one that can go as the two stand, settled when the review is made: the note to someone they are
+  // not connected with, and a message to a connection. The page offers the one press that sends it.
+  const pageNote = await prepareWebReview(besideDomain, REP, { person: 'ada-lovelace', channel: 'linkedin' }, linkedinDeps(apartSeat.seatOf));
+  assert.deepEqual([pageNote.ok, pageNote.offer.kind, pageNote.offer.relation, pageNote.offer.acts], [true, 'note', 'not_connected', ['invite', 'discard']]);
+  const connectedSeat = linkedin({ relation: 'connected' });
+  const pageMessage = await prepareWebReview(besideDomain, REP, { person: 'ada-lovelace', channel: 'linkedin' }, linkedinDeps(connectedSeat.seatOf));
+  assert.deepEqual([pageMessage.ok, pageMessage.offer.kind, pageMessage.offer.relation, pageMessage.offer.acts], [true, 'message', 'connected', ['message', 'discard']]);
+  // A note that was asked for, to a connection, stays a note: the page is offered nothing that sends it,
+  // and a press that would send it as a message is refused.
+  const keptNote = await prepareOffer({ domain: besideDomain, channel: 'linkedin', kind: 'note', person: 'ada-lovelace' }, REP, WEB_PLACE, linkedinDeps(connectedSeat.seatOf));
+  assert.deepEqual([keptNote.offer.kind, keptNote.offer.relation, (await actOnWebReview(REP, { offer: keptNote.offer.id, act: 'message', click: randomUUID() }, linkedinDeps(connectedSeat.seatOf))).kind, connectedSeat.calls.length], ['note', 'connected', 'closed', 0]);
 
   // A draft asked for with nothing said of research is the agent's to carry, as it was. For a fresh
   // domain it waits under a plain card as “Write the draft”, and the card offers no button for both.
@@ -874,7 +930,7 @@ test('the web names a rep by a session alone, the research channel still only cl
   assert.match(slack, /if \(confirmed\.ok\) \{\n      await follow\(ctx, confirmed\.thread\.key, confirmed\.follow, domain, action\.user\.id\);\n      if \(withDrafts\) await reviewLater\(ctx, place, domain, confirmed, action\.user\.id\);\n      return;\n    \}/);
   assert.equal(slack.match(/\breviewLater\(/g).length, 2);
   // The rep an ask is kept for is the one Slack signed the click as, in the click's own conversation.
-  assert.match(slack, /await recordIntent\(domain, \{ id: confirmed\.drafts\.runId, origin: 'slack', rep: \{ teamId: place\.teamId, userId \}, place: \{ channelId: place\.channelId, threadTs: place\.threadTs \}, channel: channelAsked\(confirmed\.drafts\.asked\) \}\);\n    await startReviewer\(domain, confirmed\.drafts\.runId\);/);
+  assert.match(slack, /await recordIntent\(domain, \{ id: confirmed\.drafts\.runId, origin: 'slack', rep: \{ teamId: place\.teamId, userId \}, place: \{ channelId: place\.channelId, threadTs: place\.threadTs \}, channel: channelAsked\(confirmed\.drafts\.asked\), kind: kindAsked\(confirmed\.drafts\.asked\) \}\);\n    await startReviewer\(domain, confirmed\.drafts\.runId\);/);
   // No message starts research or shows a review: the hooks for a mention, a direct message and a message
   // that mentions nobody read whether drafts were asked for, keep it for the rep while their company is
   // being found, and hand it to the card.

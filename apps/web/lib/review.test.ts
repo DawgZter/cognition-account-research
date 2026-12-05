@@ -11,7 +11,7 @@ import test from 'node:test';
 process.env.ACCOUNT_STORE_DIR = mkdtempSync(join(tmpdir(), 'review-test-'));
 for (const name of ['GTM_HOSTED_SNAPSHOT', 'ACCOUNT_STORE', 'VERCEL', 'NEXT_PUBLIC_LOGO_CLIENT_ID']) delete process.env[name];
 const review = await import('./review.ts');
-const { LINK_FIRST, REP_COOKIE, REP_MARK, actLabel, leadAct, reviewHeading, reviewOutcome, reviewSender } = await import('./review-copy.ts');
+const { LINK_FIRST, REP_COOKIE, REP_MARK, actLabel, leadAct, reviewHeading, reviewOutcome, reviewSender, reviewStopped } = await import('./review-copy.ts');
 
 // A session as the agent hands one out: 43 characters that read in an address.
 const SESSION = 'S'.repeat(43);
@@ -121,11 +121,19 @@ test('the review says who it goes to and from, names each press, and says how on
   assert.deepEqual([reviewHeading(OFFER), reviewSender(OFFER), reviewOutcome(OFFER)], ['Email to Mae Jemison', 'rep@cognition.example', null]);
   assert.deepEqual([reviewHeading({ ...OFFER, reply: { subject: 'Java 8' } }), reviewSender({ ...OFFER, signed: true })], ['Reply to Mae Jemison', 'rep@cognition.example, with your Gmail signature']);
   const note = { ...OFFER, channel: 'linkedin', kind: 'note', from: 'Rep Example', subject: undefined, relation: 'not_connected', acts: ['invite', 'discard'] };
-  assert.deepEqual([reviewHeading(note), reviewSender(note), reviewHeading({ ...note, relation: 'connected' }), reviewHeading({ ...note, kind: 'connect' }), reviewSender({ ...note, kind: 'connect' })], ['LinkedIn note to Mae Jemison', 'Rep Example on LinkedIn', 'LinkedIn message to Mae Jemison', 'Connection request to Mae Jemison', 'Rep Example on LinkedIn, with no note']);
+  // A note is a note and a message is a message, whoever is connected with whom: the heading is of the
+  // kind the review is of, and never worked out from how the two stand.
+  const message = { ...note, kind: 'message', relation: 'connected', acts: ['message', 'discard'] };
+  assert.deepEqual([reviewHeading(note), reviewSender(note), reviewHeading(message), reviewHeading({ ...note, relation: 'connected' }), reviewHeading({ ...message, relation: 'not_connected' }), reviewHeading({ ...note, kind: 'connect' }), reviewSender({ ...note, kind: 'connect' })], ['LinkedIn note to Mae Jemison', 'Rep Example on LinkedIn', 'LinkedIn message to Mae Jemison', 'LinkedIn note to Mae Jemison', 'LinkedIn message to Mae Jemison', 'Connection request to Mae Jemison', 'Rep Example on LinkedIn, with no note']);
+  // Where the one it is cannot go, the agent offers no press that sends it, and the page says why.
+  assert.deepEqual(
+    [reviewStopped(note), reviewStopped(message), reviewStopped(OFFER), reviewStopped({ ...note, relation: 'connected', acts: ['discard'] }), reviewStopped({ ...note, relation: 'pending', acts: ['discard'] }), reviewStopped({ ...message, relation: 'not_connected', acts: ['discard'] }), reviewStopped({ ...message, relation: 'pending', acts: ['discard'] }), reviewStopped({ ...note, kind: 'connect', relation: 'connected', acts: ['discard'] })],
+    [null, null, null, 'You are already connected with them, so an invitation cannot go.', 'Your invitation to them is waiting for their answer, so another cannot go.', 'You are not connected with them yet, so a message cannot go.', 'Your invitation to them is waiting for their answer, so a message cannot go yet.', null],
+  );
   // The press that sends leads. Where sending is off, saving the draft does.
   assert.deepEqual([leadAct(OFFER), leadAct({ ...OFFER, acts: ['save', 'discard'] }), leadAct(note), leadAct({ ...OFFER, acts: [] })], ['send', 'save', 'invite', undefined]);
   assert.deepEqual(['send', 'save', 'fresh', 'discard'].map((act) => actLabel(act as any, OFFER)), ['Send email', 'Save as Gmail draft', 'New email instead', 'Discard']);
-  assert.deepEqual([actLabel('send', { ...OFFER, reply: { subject: 'Java 8' } }), actLabel('invite', note), actLabel('message', note), actLabel('message', { ...note, relation: 'connected' })], ['Send reply', 'Send invite', 'Send as message', 'Send message']);
+  assert.deepEqual([actLabel('send', { ...OFFER, reply: { subject: 'Java 8' } }), actLabel('invite', note), actLabel('message', message), leadAct(message)], ['Send reply', 'Send invite', 'Send message', 'message']);
   // Sent, saved and not confirmed are three different things, and a review that is closed sends nothing.
   assert.equal(reviewOutcome({ ...OFFER, state: 'sent', act: 'send' }), 'Email sent to Mae Jemison, from rep@cognition.example.');
   assert.equal(reviewOutcome({ ...note, state: 'sent', act: 'invite' }), 'Invite sent to Mae Jemison, from Rep Example on LinkedIn.');

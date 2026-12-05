@@ -30,7 +30,7 @@
 //     arrives while a draft is being written joins it and starts nothing.
 //   - A read-only copy has no agent. It shows a draft saved with it and starts none.
 import { fromLive } from './live-model.ts';
-import { agentProblem, askAgent, hosted, readLive, readOutreachText, type LiveAccount, type Outreach } from './live.ts';
+import { agentProblem, askAgent, hosted, readLive, readOutreachText, savedOptions, type LiveAccount, type Outreach } from './live.ts';
 import { createModel, has } from './model.ts';
 import { signalDraftKey } from './signal-draft.ts';
 
@@ -60,10 +60,11 @@ export type SavedDraft = {
     email?: string;
     linkedin?: string;
   };
-  // On a version that is a rep's own edit of the email they were shown in Slack, and on no other: when
-  // it was saved, and the version they edited from. `email` above is then the rep's text, word for word,
-  // and it has neither `written` nor `polish`. See `standing`.
-  edited?: { at?: string; from?: string };
+  // On a version that is a rep's own edit of the copy they were shown in Slack, and on no other: when it
+  // was saved, the version they edited from, and which part they edited. That part above is then the
+  // rep's text, word for word: `email` unless `part` says the LinkedIn text. The other part is the copy
+  // they were shown. It has neither `written` nor `polish`. See `standing`.
+  edited?: { at?: string; from?: string; part?: Part };
   // Only on a version saved the earlier way, when a model wrote the draft and Prose reworded it: what
   // Prose did with it and how the agent's review settled that. `email` and `linkedin` are a reviewed
   // rewrite of that part, and where one was accepted it is the copy. `parts` is how Prose answered for
@@ -291,9 +292,9 @@ async function recommended(named: string, person: string | null, nowMs?: number,
   if (!o) return { refused: reply({ error: CHANGED }, 409) };
   // Match the raw recommendation because the model can omit an expired why-now or filter findings.
   // Eve selects the primary for its person, otherwise the first additional recommendation for theirs.
-  const saved = account.outreach?.person === o.person ? account.outreach : account.additionalOutreach?.find((r) => r?.person === o.person);
+  const saved = account.outreach?.person === o.person ? account.outreach : savedOptions(account).find((r) => r.person === o.person);
   if (!saved || saved.message !== o.text) return { refused: reply({ error: CHANGED }, 409) };
-  const selected = { key: recommendationKey(saved), findings: saved.findings };
+  const selected = { key: recommendationKey(saved), findings: saved.findings ?? [] };
   return { domain, m, person: o.person, signal: undefined as string | undefined, selected, bundled: Boolean(account.bundled), readOnly: hosted() || Boolean(account.bundled) };
 }
 // The signal a page asked for a draft from, and the person that draft is to, or the answer that says why

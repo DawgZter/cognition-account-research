@@ -1021,9 +1021,11 @@ test('drafting is its own specialist, asked for by name, and no part of research
   const revising = library.slice(library.indexOf('export async function saveRevision('), library.indexOf('// ---------------------------------------------------------------- Feedback'));
   assert.ok(revising.indexOf('!processingOf(base).ready') > 0 && revising.indexOf('!processingOf(base).ready') < revising.indexOf('copyOfDraft(base)'), 'the check comes before the copy is read');
   assert.doesNotMatch(revising, /proseWrite\(|writePart\(|proseBrief\(|writeDraft\(|deps\.prose/);
-  assert.match(revising, /email: \{ subject, body \},\n      linkedin: shown\.linkedin,/);
-  assert.match(revising, /edited: \{ at: now\(\), from: base\.id \},/);
-  assert.match(revising, /const body = copyOf\(edit\.body\);/);
+  // One part is the rep's text and the other is the copy they were shown, whichever part they edited.
+  assert.match(revising, /const typed = copyOf\(edit\.body\);\n  const asEmail = part === 'email';/);
+  assert.match(revising, /const subject = asEmail && edit\.subject !== undefined \? line\(edit\.subject\) : shown\.subject;\n  const body = asEmail \? typed : shown\.body;\n  const linkedin = asEmail \? shown\.linkedin : typed;/);
+  assert.match(revising, /email: \{ subject, body \},\n      linkedin,/);
+  assert.match(revising, /edited: \{ at: now\(\), from: base\.id, part \},/);
   assert.deepEqual(naming(/\bsaveRevision\(/), ['lib/outreach-edit.ts', 'lib/outreach.ts']);
   // Two places save a version and no third: Prose's write, and the rep's own edit. Each is one write.
   assert.deepEqual([[...writing.slice(0, writing.indexOf('export async function saveRevision(')).matchAll(/doc\.drafts = /g)].length, [...revising.matchAll(/doc\.drafts = /g)].length, [...library.matchAll(/doc\.drafts = /g)].length], [1, 1, 2]);

@@ -26,12 +26,16 @@
 //     timeout, a server error, an answer that confirms nothing, or a press that died part-way, stays
 //     "not confirmed" for good: the rep is told to look, and nothing here sends it again.
 //
-//   On LinkedIn an offer is one of three things.  The saved note, which goes as an invitation to someone
-//     the rep is not connected with and as a message to someone they are. An invitation with no note,
-//     which needs no saved copy at all: it is a person on the record and nothing else, and it carries no
-//     text anywhere, in the review, in the record or in the request. And the saved copy as a comment under
-//     a post of that person's, or a reply under one comment there. The words are always the saved copy of
-//     the outreach writer (lib/outreach.ts). Nothing here writes any, and none come from the agent.
+//   On LinkedIn an offer is one of four things, and stays the one it was asked for.  The saved copy as a
+//     connection note, which goes as an invitation with that note and as nothing else. The saved copy as
+//     a message, which goes to someone the rep is connected with and as nothing else. Neither becomes the
+//     other: where the rep's account stands to the person so that the one asked for cannot go, the offer
+//     is still made, for the rep to read, edit or discard, and its review offers no way to send. An
+//     invitation with no note, which needs no saved copy at all: it is a person on the record and nothing
+//     else, and it carries no text anywhere, in the review, in the record or in the request. And the
+//     saved copy as a comment under a post of that person's, or a reply under one comment there. The
+//     words are always the saved copy of the outreach writer (lib/outreach.ts). Nothing here writes any,
+//     and none come from the agent.
 //
 // Slack is not known here. lib/slack-outreach.ts draws an offer for its rep and turns a click into a press.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -42,8 +46,10 @@ import { now, readDocument, updateDocument } from './store.ts';
 import { linkedinPost, linkedinSlug, profileUrl, sameName, type Post, type Relation } from './unipile.ts';
 
 export type Channel = 'email' | 'linkedin';
-// What a LinkedIn offer is of: the saved note, an invitation with no note, or the saved copy as a comment.
-export type LinkedinKind = 'note' | 'connect' | 'comment';
+// What a LinkedIn offer is of: the saved copy as a connection note, the saved copy as a message, an
+// invitation with no note, or the saved copy as a comment. It is what the rep asked for and never
+// worked out from how they stand to the person.
+export type LinkedinKind = 'note' | 'message' | 'connect' | 'comment';
 // What a press can write: an email sent or saved as a draft, and on LinkedIn an invite, a message or a comment.
 export type Act = 'send' | 'save' | 'invite' | 'message' | 'comment';
 export type Offer = {
@@ -68,8 +74,9 @@ export type Offer = {
   // Exactly what goes: the subject of an email, and the text. An invitation with no note has no text.
   subject?: string;
   text: string;
-  // LinkedIn: how the rep's account stood to the person when the review was made, which decides what the
-  // review offers. It is read again at the press.
+  // LinkedIn: how the rep's account stood to the person when the review was made, which decides whether
+  // the review offers a way to send what it is of. It never changes what it is of, and is read again at
+  // the press.
   relation?: Relation;
   // A comment: the post it goes under, by LinkedIn's own number for it, the comment it replies under when
   // it is a reply, and what the review shows of the post.
@@ -91,14 +98,14 @@ export type Offer = {
   // Slack's ids for the clicks it has taken, oldest first.
   clicks?: string[];
   result?: { at: string; id?: string; detail?: string };
-  // The rep's own edit of the email, made from this review (lib/outreach-edit.ts). While one is being
-  // checked, or was saved and never came through, the text above is not what would go, and no press
-  // writes it.
+  // The rep's own edit of the email, or of a LinkedIn note or message, made from this review
+  // (lib/outreach-edit.ts). While one is being checked, or was saved and never came through, the text
+  // above is not what would go, and no press writes it.
   edit?: OfferEdit;
   createdAt: string;
   updatedAt: string;
 };
-// One edit of an email offer by its rep, from the editor opening to the checked text.
+// One edit of an offer's words by its rep, from the editor opening to the checked text.
 export type OfferEdit = {
   // One opening of the editor. The editor carries it, and only the latest one opened is taken.
   id: string;
@@ -214,7 +221,13 @@ const SEAT_WHY = {
 // offer is then of that version or is not made. It can pick a version and can never supply one, so the
 // words are the record's as ever. A review shown after research a rep asked drafts with names the version
 // that run saved the same way (draftOfRun below), so it is never an older draft or another request's.
-export type Ask = { domain: string; channel: Channel; person?: string; fresh?: boolean; kind?: LinkedinKind; post?: string; draft?: string };
+//
+// `kind` is what the rep asked for, and a note or a message that was asked for is never made the other.
+// `either` is for a caller that has no word of the rep's on which of the two: the account page's LinkedIn
+// review, and the review shown after research where the rep named neither. It is settled once, when the
+// offer is made, from how the rep's account stands to the person: a message to a connection, and the note
+// to anyone else. The offer then says which it is, and stays that. With no kind at all it is the note.
+export type Ask = { domain: string; channel: Channel; person?: string; fresh?: boolean; kind?: LinkedinKind | 'either'; post?: string; draft?: string };
 // A version's id is its person's key and its number, as writeDraft and saveRevision write it (lib/outreach.ts).
 const VERSION_ID = /^(\S{2,80})-v(\d+)$/;
 // A link as it reads in a Slack message, which wraps it and escapes its ampersands.
@@ -224,7 +237,10 @@ const linkOf = (value: unknown) => String(value ?? '').trim().replace(/^<|>$/g, 
 // post is, so the review offers only what can go. It writes to no provider.
 export async function prepareOffer(ask: Ask, actor: Actor, place: Offer['place'], deps: DeliveryDeps = {}): Promise<Prepared> {
   const { domain, channel } = ask;
-  const kind: LinkedinKind | undefined = channel === 'linkedin' ? (ask.kind ?? 'note') : undefined;
+  // An ask that named neither a note nor a message is read as the note until LinkedIn has said how the
+  // two stand, and is settled then (below). One that named either is that from here on.
+  const either = channel === 'linkedin' && ask.kind === 'either';
+  const kind: LinkedinKind | undefined = channel === 'linkedin' ? (ask.kind && ask.kind !== 'either' ? ask.kind : 'note') : undefined;
   const no = (reason: Extract<Prepared, { ok: false }>['reason'], text: string, address?: string): Prepared => ({ ok: false, channel, reason, note: text, ...(address ? { address } : {}) });
   const settings = settingsOf(deps);
   if (channel === 'linkedin' && !settings.sendLinkedin) return no('off', 'Sending on LinkedIn is not switched on for this server.');
@@ -312,13 +328,20 @@ export async function prepareOffer(ask: Ask, actor: Actor, place: Offer['place']
         console.error('A LinkedIn member could not be read: ' + said(error));
       }
       if (relation === 'self') return no('no_address', `The LinkedIn profile on file for ${to.name} is the rep’s own.`);
-      if (relation === 'pending') return no('pending', `An invitation from the rep to ${to.name} is already pending on LinkedIn, so there is nothing to send until it is answered.`);
+      // An invitation with no note is the request and nothing else, so one that cannot go is not offered.
+      // A note or a message has words the rep asked to see, and may still want to change or discard, so
+      // its offer is made however the two stand. It stays the one that was asked for, and its review
+      // offers a way to send only where that one can go (lib/slack-outreach.ts).
+      if (kind === 'connect' && relation === 'pending') return no('pending', `An invitation from the rep to ${to.name} is already pending on LinkedIn, so there is nothing to send until it is answered.`);
       if (kind === 'connect' && relation === 'connected') return no('already', `The rep is already connected with ${to.name} on LinkedIn, so there is no invitation to send.`);
-      offer = { ...shown, relation };
+      // Where nobody said which of the two it is, it is the one that can go as they stand. Only then:
+      // a note that was asked for stays a note to a connection, and a message that was asked for stays a
+      // message to anyone else.
+      offer = { ...shown, kind: either && relation === 'connected' ? 'message' : kind, relation };
     }
   }
   await updateDocument<Offer>(OFFERS + offer.id, (current) => (current ? false : offer));
-  note({ step: 'offered', channel, kind, reply: Boolean(offer.thread), sandbox: Boolean(offer.sandbox) });
+  note({ step: 'offered', channel, kind: offer.kind, reply: Boolean(offer.thread), sandbox: Boolean(offer.sandbox) });
   return { ok: true, offer };
 }
 
@@ -344,11 +367,29 @@ export async function draftOfRun(domain: string, runId: string): Promise<RunDraf
 // address on file for the person, or no Gmail on this server. A rep who has yet to sign in is told to,
 // and is not handed LinkedIn instead. It is two calls to prepareOffer and nothing else, so it writes to
 // no provider either.
-export async function prepareFirst(ask: Omit<Ask, 'channel' | 'kind' | 'post'>, actor: Actor, place: Offer['place'], deps: DeliveryDeps = {}): Promise<Prepared> {
-  const email = await prepareOffer({ ...ask, channel: 'email' }, actor, place, deps);
+//
+// `kind` is the one the rep asked for on LinkedIn, where their words said: a note or a message. What
+// falls through is then that one and never the other. Where they said neither, it is the one that can go
+// as the two stand (`either` on Ask).
+export async function prepareFirst(ask: Omit<Ask, 'channel' | 'kind' | 'post'> & { kind?: 'note' | 'message' }, actor: Actor, place: Offer['place'], deps: DeliveryDeps = {}): Promise<Prepared> {
+  const { kind, ...version } = ask;
+  const email = await prepareOffer({ ...version, channel: 'email' }, actor, place, deps);
   if (email.ok || (email.reason !== 'no_address' && email.reason !== 'not_configured') || !settingsOf(deps).sendLinkedin) return email;
-  const linkedin = await prepareOffer({ ...ask, channel: 'linkedin' }, actor, place, deps);
+  const linkedin = await prepareOffer({ ...version, channel: 'linkedin', kind: kind ?? 'either' }, actor, place, deps);
   return linkedin.ok ? linkedin : email;
+}
+// Why an offer of a note or a message cannot go as what it is: how the rep's account stood to the person
+// when the offer was made, where that stands in the way, and null where it does not. A note goes as an
+// invitation, which nobody already connected or already invited can be sent. A message goes to a
+// connection. Where LinkedIn did not say how they stand, nothing stands in the way here, and LinkedIn
+// answers at the press. Every review reads this, in Slack and on the account page, so neither offers a
+// press that actOnOffer would refuse.
+export function stopOf(offer: Pick<Offer, 'channel' | 'kind' | 'relation'>): 'connected' | 'pending' | 'not_connected' | null {
+  if (offer.channel !== 'linkedin') return null;
+  const kind = offer.kind ?? 'note';
+  if (kind === 'message') return offer.relation === 'not_connected' || offer.relation === 'pending' ? offer.relation : null;
+  if (kind === 'note') return offer.relation === 'connected' || offer.relation === 'pending' ? offer.relation : null;
+  return null;
 }
 // Why no review was made, said to the rep it was for. `note` on the refusal is written for the agent, and
 // names tools the rep has never heard of.
@@ -435,8 +476,9 @@ export type Outcome =
   | { kind: 'closed'; why: string }
   // The offer was already acted on. `offer` is how it stands.
   | { kind: 'state'; offer: Offer }
-  // The rep's own edit of this email is being checked, or was saved and has no copy yet, so the text the
-  // review showed is not what would go. Nothing was written. `offer.edit` says how the edit stands.
+  // The rep's own edit of these words, an email or a LinkedIn text, is being checked, or was saved and the
+  // review was not moved on to it, so the text the review showed is not what would go. Nothing was
+  // written. `offer.edit` says how the edit stands.
   | { kind: 'editing'; offer: Offer }
   // Someone other than the offer's rep pressed.
   | { kind: 'not_yours' }
@@ -476,7 +518,7 @@ export async function actOnOffer(id: string, press: Press, deps: DeliveryDeps = 
     });
     return closed?.result?.detail === 'discarded' ? { kind: 'closed', why: DISCARDED } : { kind: 'state', offer: asRead(closed ?? offer, nowMs) };
   }
-  // The rep is editing this email. Until their text has come through, the review's earlier text is not
+  // The rep is editing these words. Until their text has come through, the review's earlier text is not
   // the latest version, and a press on it would only be told that the draft has changed.
   const editing = editAsRead(offer.edit, nowMs);
   if (editing && (editing.state === 'checking' || (editing.state === 'problem' && editing.stuck))) return { kind: 'editing', offer: { ...offer, edit: editing } };
@@ -514,10 +556,11 @@ export async function actOnOffer(id: string, press: Press, deps: DeliveryDeps = 
     return next?.state === 'offered' ? { kind: 'changed', offer: next } : { kind: 'state', offer: asRead(next ?? offer, nowMs) };
   }
 
-  // A press does what its review is of, and nothing else: an invitation with no note cannot become a
-  // message, and a comment cannot become an invitation.
+  // A press does what its review is of, and nothing else: a note goes as an invitation and never as a
+  // message, a message never as an invitation, an invitation with no note cannot become a message, and a
+  // comment cannot become an invitation.
   const act = press.act;
-  const allowed: Act[] = offer.channel === 'email' ? ['send', 'save'] : kind === 'connect' ? ['invite'] : kind === 'comment' ? ['comment'] : ['invite', 'message'];
+  const allowed: Act[] = offer.channel === 'email' ? ['send', 'save'] : kind === 'comment' ? ['comment'] : kind === 'message' ? ['message'] : ['invite'];
   if (!allowed.includes(act)) return { kind: 'closed', why: GONE };
   if (!press.click) return { kind: 'again', offer, why: NO_CLICK };
 

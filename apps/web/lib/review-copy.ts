@@ -21,7 +21,9 @@ export type Act = 'send' | 'save' | 'invite' | 'message' | 'comment' | 'fresh' |
 export type OfferView = {
   id: string;
   channel: 'email' | 'linkedin';
-  kind?: 'note' | 'connect' | 'comment';
+  // On LinkedIn, what the review is of. A note goes as an invitation and a message as a message, and the
+  // agent never makes one the other, so the page words each as what it is.
+  kind?: 'note' | 'message' | 'connect' | 'comment';
   // The saved version the review is of. A press is held to it: where the rep has since edited the email
   // in Slack, the agent refuses the press and the page asks for the review again.
   draft?: string;
@@ -43,7 +45,15 @@ const email = (offer: OfferView) => offer.channel === 'email';
 export function reviewHeading(offer: OfferView): string {
   if (email(offer)) return `${offer.reply ? 'Reply' : 'Email'} to ${offer.to.name}`;
   if (offer.kind === 'connect') return `Connection request to ${offer.to.name}`;
-  return `LinkedIn ${offer.relation === 'connected' ? 'message' : 'note'} to ${offer.to.name}`;
+  return `LinkedIn ${offer.kind === 'message' ? 'message' : 'note'} to ${offer.to.name}`;
+}
+// Why a LinkedIn note or message cannot go as what it is, where the agent offers no press that sends it:
+// how the rep's account stands to the person. Null wherever it can go, and for everything else.
+export function reviewStopped(offer: OfferView): string | null {
+  if (email(offer) || offer.state !== 'offered' || offer.acts.some((act) => act === 'invite' || act === 'message')) return null;
+  if (offer.kind === 'message') return offer.relation === 'pending' ? 'Your invitation to them is waiting for their answer, so a message cannot go yet.' : offer.relation === 'not_connected' ? 'You are not connected with them yet, so a message cannot go.' : null;
+  if ((offer.kind ?? 'note') !== 'note') return null;
+  return offer.relation === 'pending' ? 'Your invitation to them is waiting for their answer, so another cannot go.' : offer.relation === 'connected' ? 'You are already connected with them, so an invitation cannot go.' : null;
 }
 // Who it goes from: the rep's own mailbox, or the name on their own LinkedIn account.
 export const reviewSender = (offer: OfferView) => (email(offer) ? offer.from + (offer.signed ? ', with your Gmail signature' : '') : `${offer.from} on LinkedIn${offer.kind === 'connect' ? ', with no note' : ''}`);
@@ -53,7 +63,7 @@ export function actLabel(act: Act, offer: OfferView): string {
   if (act === 'save') return 'Save as Gmail draft';
   if (act === 'fresh') return 'New email instead';
   if (act === 'invite') return 'Send invite';
-  if (act === 'message') return offer.relation === 'connected' ? 'Send message' : 'Send as message';
+  if (act === 'message') return 'Send message';
   if (act === 'comment') return 'Post comment';
   return 'Discard';
 }

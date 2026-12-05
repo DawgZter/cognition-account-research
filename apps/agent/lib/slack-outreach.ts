@@ -1,10 +1,11 @@
 // Outreach in Slack: the private review of what a rep asked to send, and the rep's own press that sends it.
 //
-// A rep asks in an account's thread for the email or the LinkedIn note to go out, to connect with someone
-// on LinkedIn with no note, or for the saved copy to go as a comment under that person's post. The agent
-// can do one thing about that: ask for the rep to be shown a review (reviewFromTurn,
-// agent/tools/review_outreach.ts). The review is made from the saved records (lib/outreach-delivery.ts),
-// so the agent passes no text and no address, and it is shown to the rep who asked and to nobody else:
+// A rep asks in an account's thread for the email, the LinkedIn note or the LinkedIn message to go out, to
+// connect with someone on LinkedIn with no note, or for the saved copy to go as a comment under that
+// person's post. The agent can do one thing about that: ask for the rep to be shown a review
+// (reviewFromTurn, agent/tools/review_outreach.ts). The review is made from the saved records
+// (lib/outreach-delivery.ts), so the agent passes no text and no address, and it is shown to the rep who
+// asked and to nobody else:
 //
 //   in a channel         as a message only that rep can see
 //   in a direct message  as a message in the rep's own conversation with the app
@@ -33,16 +34,26 @@
 // saves to the rep's Gmail drafts and does nothing else. Sending stays where it was: the review's Send,
 // with Slack's question before it.
 //
+// A LinkedIn note and a LinkedIn message are edited in the same editor, by the same road. Each is what
+// the rep asked for and stays that: a note goes as an invitation, a message goes to a connection, and
+// neither is turned into the other because of how the rep stands to the person. Where the one asked for
+// cannot go, its review is shown all the same, to read, edit and discard, and says why it offers no way
+// to send. LinkedIn has no drafts to save to, so that editor's own button, under the checked text, is
+// Discard: it closes the review of that very text, as Discard on the review does, and can do nothing
+// else. Drafting, editing and discarding write nothing to LinkedIn, and the review's own press is the one
+// thing that sends.
+//
 // A rep who asks the agent for an email is handed it as its review, in the same turn: the agent passes
 // the version outreach returned, and the review is of that version or is not made (reviewFromTurn). So
 // the email is in front of them with its controls from the start, and is never a text in the thread that
-// has to be asked for again before it can be edited or saved.
+// has to be asked for again before it can be edited or saved. A LinkedIn note or message they asked for
+// is handed over the same way.
 import { createHash } from 'node:crypto';
 import type { Http } from './gmail.ts';
 import { outreachContact, type EmailEdit } from './outreach.ts';
 import { gmailSignIn, linkedinSeat, mailboxOf, type AccountDeps, type Actor } from './outreach-accounts.ts';
-import { actOnOffer, draftOfRun, editAsRead, prepareFirst, prepareOffer, readOffer, settingsOf, whyNoReview, type Act, type Ask, type Channel, type DeliveryDeps, type Offer, type Outcome } from './outreach-delivery.ts';
-import { checkEdit, noteOpened, openEdit, submitEdit, type EditDeps } from './outreach-edit.ts';
+import { actOnOffer, draftOfRun, editAsRead, prepareFirst, prepareOffer, readOffer, settingsOf, stopOf, whyNoReview, type Act, type Ask, type Channel, type DeliveryDeps, type Offer, type Outcome } from './outreach-delivery.ts';
+import { checkEdit, hasSubject, noteOpened, openEdit, submitEdit, type EditDeps } from './outreach-edit.ts';
 import { intentOf, moveIntent, type Intent } from './outreach-intent.ts';
 import { createLink } from './rep-session.ts';
 import { channelAllowed, threadAccount, type SlackCall, type SlackResult } from './slack-account.ts';
@@ -62,7 +73,7 @@ export const OUTREACH_ACTION = {
   comment: 'outreach_comment',
   fresh: 'outreach_fresh',
   discard: 'outreach_discard',
-  // Opens the editor on an email's review. It writes nothing.
+  // Opens the editor on the review of an email, a LinkedIn note or a LinkedIn message. It writes nothing.
   edit: 'outreach_edit',
   // A link: to sign in, or to Gmail. Slack reports the click and there is nothing to do with it.
   link: 'outreach_link',
@@ -115,6 +126,20 @@ export const noteCard = (text: string): SlackMessage => ({ text: clip(text, 300)
 // Said only of a review whose edit an earlier release checked, when an edit could come back reworded. A
 // rep's edit is now saved word for word, so no review made since carries the mark this is said for.
 const REWORDED = 'Your edit was reworded when it was checked. Read it once more.';
+// What a review's words are, as its rep reads it: a reply or an email, and on LinkedIn the note or the
+// message that was asked for. An offer saved before a message was a kind of its own is of the note.
+const isMessage = (offer: Offer) => offer.channel === 'linkedin' && offer.kind === 'message';
+const wordOf = (offer: Offer) => (offer.channel === 'linkedin' ? (isMessage(offer) ? 'message' : 'note') : offer.thread ? 'reply' : 'email');
+const whatOf = (offer: Offer) => (offer.channel === 'linkedin' ? 'LinkedIn ' : '') + wordOf(offer);
+// Why a note or a message cannot go as what it is, said to its rep, from how their account stood to the
+// person when the review was made (stopOf in lib/outreach-delivery.ts). Where LinkedIn did not say how
+// they stand, nothing is said here and LinkedIn answers at the press.
+function stoppedBy(offer: Offer): string | undefined {
+  const stop = stopOf(offer);
+  if (!stop) return undefined;
+  if (isMessage(offer)) return stop === 'pending' ? 'Your invitation to them is waiting for their answer, so a message cannot go yet.' : 'You are not connected with them yet, so a message cannot go.';
+  return stop === 'pending' ? 'Your invitation to them is waiting for their answer, so another cannot go.' : 'You are already connected with them, so an invitation cannot go.';
+}
 
 // ---------------------------------------------------------------- The review
 // What one rep may approve, drawn from the offer and nothing else. `why` is why the last press wrote
@@ -186,19 +211,23 @@ export function offerCard(offer: Offer, settings: { sendEmail: boolean }, why?: 
         controls(button(OUTREACH_ACTION.invite, offer.id, 'Send invite', { style: 'primary' })),
       ],
     };
-  // The saved note. It goes as an invitation to someone the rep is not connected with and as a message
-  // to someone they are, so the review offers the one that can go. Where LinkedIn did not say, both.
-  const connected = offer.relation === 'connected';
-  const apart = offer.relation === 'not_connected';
-  const invite = button(OUTREACH_ACTION.invite, offer.id, 'Send invite', { style: 'primary', ...confirming('Send this invite?', `An invitation to connect, with this note, from ${sender} to ${offer.to.name}.`, 'Send invite') });
-  const message = button(OUTREACH_ACTION.message, offer.id, connected ? 'Send message' : 'Send as message', { ...(connected ? { style: 'primary' } : {}), ...confirming('Send this message?', `A message from ${sender} to ${offer.to.name}.${connected ? '' : ' It goes only if you are already connected.'}`, 'Send message') });
+  // The saved copy as a connection note or as a message: the one the rep asked for, and it stays that.
+  // A note goes as an invitation with those words, and a message goes to a connection. Where the rep's
+  // account stands to the person so that it cannot go, the review is still theirs to read, edit and
+  // discard. It says why, and offers no way to send and no other way for the words to go.
+  const asMessage = isMessage(offer);
+  const stopped = stoppedBy(offer);
+  const stands = stopped ? '' : asMessage && offer.relation === 'connected' ? ', who is connected with them' : !asMessage && offer.relation === 'not_connected' ? ', who is not connected with them yet' : '';
+  const go = asMessage
+    ? button(OUTREACH_ACTION.message, offer.id, 'Send message', { style: 'primary', ...confirming('Send this message?', `A message from ${sender} to ${offer.to.name}.`, 'Send message') })
+    : button(OUTREACH_ACTION.invite, offer.id, 'Send invite', { style: 'primary', ...confirming('Send this invite?', `An invitation to connect, with this note, from ${sender} to ${offer.to.name}.`, 'Send invite') });
   return {
-    text: `Review: LinkedIn ${connected ? 'message' : 'note'} to ${clip(offer.to.name, 80)}`,
+    text: `Review: ${whatOf(offer)} to ${clip(offer.to.name, 80)}`,
     blocks: [
-      section([`*LinkedIn ${connected ? 'message' : 'note'} to ${who}*  ·  ${profile}`, `From ${esc(offer.from.name)}${connected ? ', who is connected with them' : apart ? ', who is not connected with them yet' : ''}`, ...sandbox].join('\n')),
+      section([`*LinkedIn ${wordOf(offer)} to ${who}*  ·  ${profile}`, `From ${esc(offer.from.name)}${stands}`, ...(stopped ? [stopped] : []), ...sandbox, ...(offer.edit?.state === 'reviewed' && offer.edit.reworded ? [REWORDED] : [])].join('\n')),
       ...warning,
       verbatim(offer.text),
-      controls(...(connected ? [message] : apart ? [invite] : [invite, message])),
+      controls(...(stopped ? [] : [go]), button(OUTREACH_ACTION.edit, offer.id, 'Edit draft')),
     ],
   };
 }
@@ -252,20 +281,20 @@ export const webLinkCard = (url: string): SlackMessage => ({
 });
 export const webLinkUrl = (code: string, env?: NodeJS.ProcessEnv) => `${accountOrigin(env)}/link#code=${code}`;
 
-// ---------------------------------------------------------------- The review, while its email is edited
+// ---------------------------------------------------------------- The review, while its words are edited
 // While the rep's own text is being checked the review offers nothing to press: the text it showed is no
 // longer the latest version, and the checked one is not there yet. It says only that, and only once the
 // text was in fact taken for checking.
-const checkingCard = (offer: Offer): SlackMessage => noteCard(`Checking your changes to the ${offer.thread ? 'reply' : 'email'} to ${clip(offer.to.name, 80)}…`);
+const checkingCard = (offer: Offer): SlackMessage => noteCard(`Checking your changes to the ${whatOf(offer)} to ${clip(offer.to.name, 80)}…`);
 // An edit that was saved and whose review could not be moved on to it. The text the review showed
 // cannot go any more, so it is not shown as if it could. The rep's own text is kept, and the editor
 // opens on it.
 function stuckCard(offer: Offer, why?: string): SlackMessage {
-  const what = offer.thread ? 'Reply' : 'Email';
+  const what = whatOf(offer).replace(/^[a-z]/, (letter) => letter.toUpperCase());
   return {
     text: `${what} to ${clip(offer.to.name, 80)}: your edit has not been checked`,
     blocks: [
-      section(`*${what} to ${shown(offer.to.name, 80)}*  ·  ${esc(offer.to.address)}\nFrom ${esc(offer.from.name)}`),
+      section(`*${what} to ${shown(offer.to.name, 80)}*  ·  ${offer.channel === 'linkedin' ? linked(offer.to.address, 'profile') : esc(offer.to.address)}\nFrom ${esc(offer.from.name)}`),
       section(':warning: ' + shown(why ?? 'Your edit has not been checked, so it has no text to save or send yet.', 500)),
       { type: 'actions', block_id: 'outreach_actions', elements: [button(OUTREACH_ACTION.edit, offer.id, 'Edit draft'), button(OUTREACH_ACTION.discard, offer.id, 'Discard')] },
     ],
@@ -282,23 +311,31 @@ export function reviewCard(offer: Offer, settings: { sendEmail: boolean }, why?:
 // ---------------------------------------------------------------- The editor
 // A Slack modal, opened for the rep who pressed Edit draft and seen by nobody else. Who it goes to and
 // from stays fixed and in view. A new email's subject and text are the two fields. A reply keeps its
-// conversation's subject, so its text is the one field.
+// conversation's subject, so its text is the one field. A LinkedIn note or message is its text and
+// nothing else, so that is its one field too, named for which of the two it is.
 //
 // What the editor carries back is the review's id and this opening's, the conversation the review was
 // shown in, and a mark of the text it displayed. The first two say which record to read, and everything
 // that decides anything is read from that record. The conversation is there for the Slack ingress, which
 // forwards only what belongs to a conversation it is set to. The mark lets a save be refused where the
 // review has moved on from the text this editor showed.
-type EditMeta = { o: string; e: string; c: string; t: string };
+//
+// The checked text's view has one button, and what that button does is written into what the view
+// carries, by this file, when the view is made: nothing for an email, whose button saves to Gmail drafts,
+// and `a: 'discard'` for a LinkedIn note or message, whose button discards. Slack returns it as it was
+// written, inside what it signed, so a submission says for itself which of the two it is. It is then
+// held to the record as well: a save is taken only for an email's review and a discard only for a
+// LinkedIn note's or message's, so neither can be read as the other, and neither is anything else.
+type EditMeta = { o: string; e: string; c: string; t: string; a?: 'discard' };
 const markOf = (offer: Offer) => createHash('sha256').update(JSON.stringify([offer.draft ?? '', offer.subject ?? '', offer.text])).digest('hex').slice(0, 16);
-const metaOf = (offer: Offer, edit: string) => {
-  const meta: EditMeta = { o: offer.id, e: edit, c: offer.place.channelId, t: markOf(offer) };
+const metaOf = (offer: Offer, edit: string, action?: 'discard') => {
+  const meta: EditMeta = { o: offer.id, e: edit, c: offer.place.channelId, t: markOf(offer), ...(action ? { a: action } : {}) };
   return JSON.stringify(meta);
 };
 function metaIn(raw: string): EditMeta | null {
   try {
     const meta = JSON.parse(raw) as Partial<EditMeta> | null;
-    return meta && typeof meta.o === 'string' && typeof meta.e === 'string' && typeof meta.c === 'string' ? { o: meta.o, e: meta.e, c: meta.c, t: typeof meta.t === 'string' ? meta.t : '' } : null;
+    return meta && typeof meta.o === 'string' && typeof meta.e === 'string' && typeof meta.c === 'string' ? { o: meta.o, e: meta.e, c: meta.c, t: typeof meta.t === 'string' ? meta.t : '', ...(meta.a === 'discard' ? { a: 'discard' as const } : {}) } : null;
   } catch {
     return null;
   }
@@ -315,13 +352,24 @@ const modal = (callbackId: string, title: string, blocks: Block[], more: { submi
 });
 const route = (offer: Offer): Block =>
   section(
-    [
-      `*To*  ${shown(offer.to.name, 80)}  ·  ${esc(offer.to.address)}`,
-      `*From*  ${esc(offer.from.name)}${offer.signed ? ', with your Gmail signature' : ''}`,
-      ...(offer.thread ? [`*In*  “${shown(offer.thread.subject, 120)}”`] : []),
-      ...(offer.sandbox ? [`Sandbox: this goes to ${esc(offer.to.address)}, not to ${shown(offer.to.name, 80)}.`] : []),
-    ].join('\n'),
+    (offer.channel === 'linkedin'
+      ? [
+          `*To*  ${shown(offer.to.name, 80)}${offer.to.title ? '  ·  ' + shown(offer.to.title, 100) : ''}  ·  ${linked(offer.to.address, 'profile')}`,
+          `*From*  ${esc(offer.from.name)} on LinkedIn`,
+          ...(offer.sandbox ? [`Sandbox: this goes to the profile above, not to ${shown(offer.to.name, 80)}.`] : []),
+        ]
+      : [
+          `*To*  ${shown(offer.to.name, 80)}  ·  ${esc(offer.to.address)}`,
+          `*From*  ${esc(offer.from.name)}${offer.signed ? ', with your Gmail signature' : ''}`,
+          ...(offer.thread ? [`*In*  “${shown(offer.thread.subject, 120)}”`] : []),
+          ...(offer.sandbox ? [`Sandbox: this goes to ${esc(offer.to.address)}, not to ${shown(offer.to.name, 80)}.`] : []),
+        ]
+    ).join('\n'),
   );
+// A view's title and its field's label, from what the review is of: “Edit email”, “Edit reply”, “Edit
+// note”, “Edit message”, and the same four to review.
+const titled = (offer: Offer, verb: 'Edit' | 'Review') => `${verb} ${wordOf(offer)}`;
+const labelled = (offer: Offer) => wordOf(offer).replace(/^[a-z]/, (letter) => letter.toUpperCase());
 const field = (block: string, label: string, value: string, more: Record<string, unknown>): Block => ({
   type: 'input',
   block_id: block,
@@ -333,22 +381,30 @@ const field = (block: string, label: string, value: string, more: Record<string,
 export function editorView(offer: Offer, edit: string, text: EmailEdit, why?: string): View {
   return modal(
     EDIT_VIEW.edit,
-    offer.thread ? 'Edit reply' : 'Edit email',
-    [route(offer), ...(why ? [section(':warning: ' + shown(why, 500))] : []), ...(text.subject === undefined ? [] : [field(FIELD.subject, 'Subject', text.subject, { max_length: 150 })]), field(FIELD.body, offer.thread ? 'Reply' : 'Email', text.body, { multiline: true, max_length: 3000 })],
+    titled(offer, 'Edit'),
+    [route(offer), ...(why ? [section(':warning: ' + shown(why, 500))] : []), ...(text.subject === undefined ? [] : [field(FIELD.subject, 'Subject', text.subject, { max_length: 150 })]), field(FIELD.body, labelled(offer), text.body, { multiline: true, max_length: 3000 })],
     { submit: 'Review changes', close: 'Cancel', meta: metaOf(offer, edit) },
   );
 }
 // Shown from the moment a text is taken until its check ends. It has nothing to submit.
 export const checkingView = (offer: Offer, edit: string): View =>
-  modal(EDIT_VIEW.edit, offer.thread ? 'Edit reply' : 'Edit email', [route(offer), section('Checking your changes. This can take a minute. You can close this: your review in the thread shows the result.')], { meta: metaOf(offer, edit) });
+  modal(EDIT_VIEW.edit, titled(offer, 'Edit'), [route(offer), section('Checking your changes. This can take a minute. You can close this: your review in the thread shows the result.')], { meta: metaOf(offer, edit) });
 // The checked text, as it would be saved, with the one thing this view does: save it to the rep's Gmail
 // drafts. It sends nothing. `unchanged` is a submission that changed nothing, which was not checked again.
+//
+// The checked text of a LinkedIn note or message is shown the same way. LinkedIn has no drafts to save
+// to, so the one thing that view does is discard: its button closes the review of the text it shows, as
+// Discard on the review in the thread does, and sends and writes nothing (discardSubmitted). Sending
+// stays on the review in the thread, which shows the same final text. Where the text cannot go as what
+// it is, the view says why, as the review does.
 export function reviewedView(offer: Offer, edit: string, unchanged = false): View {
   const note = unchanged ? 'Nothing was changed. This is the text as it was reviewed.' : offer.edit?.reworded ? REWORDED : 'Checked. It stands as you wrote it.';
-  return modal(EDIT_VIEW.save, offer.thread ? 'Review reply' : 'Review email', [route(offer), section(note), section('*Subject*  ' + shown(offer.subject, 300)), verbatim(offer.text)], { submit: 'Save to Gmail drafts', meta: metaOf(offer, edit) });
+  if (offer.channel === 'linkedin')
+    return modal(EDIT_VIEW.save, titled(offer, 'Review'), [route(offer), section(`${note} ${stoppedBy(offer) ?? 'Send it from your review in the thread.'}`), verbatim(offer.text)], { submit: 'Discard', meta: metaOf(offer, edit, 'discard') });
+  return modal(EDIT_VIEW.save, titled(offer, 'Review'), [route(offer), section(note), section('*Subject*  ' + shown(offer.subject, 300)), verbatim(offer.text)], { submit: 'Save to Gmail drafts', meta: metaOf(offer, edit) });
 }
 // An editor with nothing left to do in it.
-export const noteView = (text: string): View => modal(EDIT_VIEW.edit, 'Edit email', [section(shown(text, 500))]);
+export const noteView = (text: string): View => modal(EDIT_VIEW.edit, 'Edit draft', [section(shown(text, 500))]);
 
 // ---------------------------------------------------------------- Showing something to one person
 export type Where = { channelId: string; threadTs?: string; userId: string };
@@ -470,7 +526,7 @@ async function openEditor(slack: SlackCall, click: Click, deps: OutreachDeps): P
   // Read as Slack's own answer, which names the view it opened.
   const result: SlackResult = await call(slack, 'views.open', { trigger_id: click.triggerId, view });
   if (!result.ok) {
-    console.error('The email editor did not open: ' + String(result.error ?? 'unknown').slice(0, 80));
+    console.error('The editor did not open: ' + String(result.error ?? 'unknown').slice(0, 80));
     const again: Where = { channelId: click.channelId, threadTs: opened.offer.place.threadTs ?? click.threadTs, userId: click.userId };
     await privately(slack, again, noteCard(result.error === 'expired_trigger_id' ? 'Slack closed that press before the editor could open. Press Edit draft again.' : 'The editor could not be opened just now. Press Edit draft again.'));
     return 'ignored';
@@ -501,7 +557,9 @@ export async function editSubmitted(slack: SlackCall, submission: ViewSubmission
   const meta = metaIn(submission.metadata);
   if (!meta || !submission.teamId) return { response: null };
   const allowed = deps.allowed ?? ((channelId: string) => channelAllowed(channelId, deps.env));
-  if (submission.callbackId === EDIT_VIEW.save) return saveSubmitted(slack, submission, meta, { ...deps, allowed });
+  // The checked text's one button. What it carries says which it is, and each is held to its own kind of
+  // review: a discard to a LinkedIn note or message, and a save to an email.
+  if (submission.callbackId === EDIT_VIEW.save) return meta.a === 'discard' ? discardSubmitted(slack, submission, meta, { ...deps, allowed }) : saveSubmitted(slack, submission, meta, { ...deps, allowed });
   if (submission.callbackId !== EDIT_VIEW.edit) return { response: null };
   const outcome = await submitEdit(meta.o, meta.e, { userId: submission.userId, teamId: submission.teamId }, { subject: submission.values[FIELD.subject], body: submission.values[FIELD.body] ?? '' }, { view: submission.viewId }, { now: deps.now, allowed });
   switch (outcome.kind) {
@@ -554,11 +612,42 @@ export async function drawEdit(slack: SlackCall, offer: Offer, deps: OutreachDep
         ? reviewedView(offer, edit.id)
         : edit.state === 'checking'
           ? checkingView(offer, edit.id)
-          : editorView(offer, edit.id, { ...(offer.thread ? {} : { subject: edit.subject ?? offer.subject ?? '' }), body: edit.body ?? offer.text }, edit.why);
+          : editorView(offer, edit.id, { ...(hasSubject(offer) ? { subject: edit.subject ?? offer.subject ?? '' } : {}), body: edit.body ?? offer.text }, edit.why);
     await call(slack, 'views.update', { view_id: edit.view, view });
   }
   // A review that a press closed was redrawn by that press.
   if (!closed) await redraw(slack, spotOf(offer), reviewCard(offer, settingsOf(deps), undefined, deps.now?.()), deps.http ?? fetch);
+}
+// The one button under the checked text of a LinkedIn note or message: Discard. The editor closes at
+// once, and the review in the thread says “Discarded. Nothing was sent.” in its own place, as for a press
+// on its own Discard, which is what this becomes: the same press, held to the review's rep, workspace
+// and conversation in the same way (actOnOffer). It closes the review and does nothing else. No provider
+// is asked anything, the saved version stays saved, and nothing here can save to Gmail, invite, message
+// or comment: the one press it can make is named below.
+//
+// It is taken only where everything says it is this: the view carried the discard (editSubmitted), the
+// review is of a LinkedIn note or message, and the review still shows the text and the version this view
+// showed. Where the review has moved on, to another version or another edit, nothing is discarded and the
+// review is drawn as it stands, with why. A submission that names any other review does nothing.
+async function discardSubmitted(slack: SlackCall, submission: ViewSubmission, meta: EditMeta, deps: EditorDeps & { allowed: (channelId: string) => boolean }): Promise<ViewAnswer> {
+  const offer = await readOffer(meta.o);
+  if (!offer || offer.channel !== 'linkedin' || ((offer.kind ?? 'note') !== 'note' && offer.kind !== 'message') || !deps.allowed(offer.place.channelId)) return { response: null };
+  const done = { response_action: 'clear' };
+  const press: Click = {
+    actionId: OUTREACH_ACTION.discard,
+    value: offer.id,
+    userId: submission.userId,
+    teamId: submission.teamId,
+    channelId: offer.place.channelId,
+    threadTs: offer.place.threadTs,
+    messageTs: offer.edit?.message,
+    triggerId: 'view:' + (submission.triggerId ?? `${submission.viewId}:${submission.hash ?? ''}`),
+    responseUrl: offer.edit?.hook,
+  };
+  const mine = offer.actor.userId === submission.userId && offer.actor.teamId === submission.teamId;
+  if (mine && offer.state === 'offered' && (markOf(offer) !== meta.t || (offer.edit && offer.edit.id !== meta.e)))
+    return { response: done, after: () => redraw(slack, spotOf(offer), reviewCard(offer, settingsOf(deps), 'The draft changed after that editor was opened, so nothing was discarded from it. This is the review as it stands.'), deps.http ?? fetch) };
+  return { response: done, after: () => outreachClick(slack, press, deps) };
 }
 // The checked text's one button: save it to the rep's own Gmail drafts. The editor closes at once, and
 // the review in the thread is where the outcome is said, as for a press on the review itself, which is
@@ -567,6 +656,10 @@ export async function drawEdit(slack: SlackCall, offer: Offer, deps: OutreachDep
 //
 // It saves only what this view showed. Where the review has moved on, to another version or another
 // edit, nothing is saved and the review is drawn as it stands, with why.
+//
+// Only an email's checked text has this button. The same view of a LinkedIn note or message has Discard
+// in its place (discardSubmitted above), and a save that names one does nothing: an editor never writes
+// to LinkedIn.
 async function saveSubmitted(slack: SlackCall, submission: ViewSubmission, meta: EditMeta, deps: EditorDeps & { allowed: (channelId: string) => boolean }): Promise<ViewAnswer> {
   const offer = await readOffer(meta.o);
   if (!offer || offer.channel !== 'email' || !deps.allowed(offer.place.channelId)) return { response: null };
@@ -611,9 +704,15 @@ const NOT_HERE = 'This server does not answer in that conversation. Nothing was 
 // the rep still gets the email, as text, in the thread. Without this a rep with no mailbox connected yet
 // would be told to sign in and be shown no draft at all.
 const AS_TEXT = ' Give the rep the email in your reply instead, exactly as outreach returned it.';
-// `draft` is the version outreach returned in this same turn, which makes the review the way that email
-// is handed to the rep. `more` is the agent's word that it still owes the rep something the review does
-// not show. Neither is text: one names a saved version, and the other is yes or no.
+// The same for a LinkedIn note or message it was just handed.
+const AS_LINKEDIN_TEXT = ' Give the rep the LinkedIn text in your reply instead, exactly as outreach returned it.';
+// What the agent is told where the review is shown and is not its whole answer (`more`). `held` is what
+// the review holds, so that the agent repeats none of it.
+const OWED = (held: string) =>
+  `The review is in front of the rep, where only they see it: ${held}. Nothing has been sent. Go on now with only what the rep is still owed. Another draft they asked for in this message, an email or a LinkedIn note or message, is handed over the same way: call review_outreach again for it, with the same draft id. What outreach said they must be told is one sentence in your reply. Give none of the text a review shows, say nothing about a review, and never say that anything was sent or saved.`;
+// `draft` is the version outreach returned in this same turn, which makes the review the way that email,
+// note or message is handed to the rep. `more` is the agent's word that it still owes the rep something
+// the review does not show. Neither is text: one names a saved version, and the other is yes or no.
 export type ReviewAsk = Ask & { more?: boolean };
 
 // Shows the rep who asked a review of the latest saved draft for the thread's account. It takes the
@@ -625,6 +724,9 @@ export type ReviewAsk = Ask & { more?: boolean };
 // (prepareOffer), so what the rep is shown is the email this turn wrote, for the person it was written
 // to, and never a draft another thread saved in the meantime. The review is bound to that version from
 // the moment it is made: every press on it is held to it.
+//
+// A LinkedIn note or message they asked for is handed over the same way, as the kind the agent was asked
+// for: `kind` is “note” or “message”, and nothing here changes one into the other.
 export async function reviewFromTurn(slack: SlackCall, auth: TurnAuth, ask: ReviewAsk, deps: OutreachDeps = {}): Promise<TurnResult> {
   const no = (note: string): TurnResult => ({ posted: false, silent: false, note });
   const turn = turnOf(auth);
@@ -635,15 +737,17 @@ export async function reviewFromTurn(slack: SlackCall, auth: TurnAuth, ask: Revi
   if (bound.domain !== ask.domain) return no(`This thread belongs to ${bound.domain}, and a review is shown only for the thread’s own account. Nothing was shown and nothing was sent.`);
   const where: Where = { channelId: turn.channelId, threadTs: turn.threadTs, userId: turn.actor.userId };
   const { more, ...asked } = ask;
-  // An email outreach returned in this turn, where the sender is what stands in the way.
-  const handed = asked.channel === 'email' && asked.draft ? AS_TEXT : '';
+  // What outreach returned in this turn, where the sender is what stands in the way: an email, or a
+  // LinkedIn note or message. A comment and an invitation with no note are never handed over this way.
+  const words = asked.channel === 'email' ? 'email' : (asked.kind ?? 'note') === 'note' || asked.kind === 'message' ? 'linkedin' : null;
+  const handed = !asked.draft || !words ? '' : words === 'email' ? AS_TEXT : AS_LINKEDIN_TEXT;
   const prepared = await prepareOffer(asked, turn.actor, { channelId: turn.channelId, threadTs: turn.threadTs }, deps);
   if (prepared.ok) {
     if (!(await privately(slack, where, offerCard(prepared.offer, settingsOf(deps))))) return no('Slack did not take the review, so the rep was shown nothing. Nothing was sent. Say so in one sentence and ask them to try again.' + handed);
     // The agent still owes the rep something the review does not show, so the turn goes on for that and
     // for nothing else. What it says is about the draft, which stays true whatever becomes of the review.
-    if (more && prepared.offer.channel === 'email')
-      return { posted: true, silent: false, note: 'The review is in front of the rep, where only they see it: the email’s subject and text, with the controls to edit it, save it to their Gmail drafts or send it. Nothing has been sent. Reply now with only what the review does not show and the rep is still owed: the LinkedIn note if they asked for one in this message, and what outreach said they must be told. Do not give the email’s subject or text again, say nothing about the review, and never say that anything was sent or saved.' };
+    if (more && words)
+      return { posted: true, silent: false, note: OWED(words === 'email' ? 'the email’s subject and text, with the controls to edit it, save it to their Gmail drafts or send it' : 'the LinkedIn text, with the controls to edit it or discard it') };
     // The review is the whole answer, in a channel as in a direct conversation: the turn ends here and
     // nothing is said of it in the thread. The review is redrawn in place as it ends, so it is the one
     // thing that says how this stands. The note is for a later turn, which is told no more than this.
@@ -680,10 +784,15 @@ export async function reviewFromTurn(slack: SlackCall, auth: TurnAuth, ask: Revi
 // a turn, and the rep is told so. `channel` is the one thing the rep asked to be drafted, where their
 // words named only one: the review is then of that, and otherwise of the email where one can go.
 //
+// `kind` is which of the two the rep asked for on LinkedIn, where their words said: a connection note or
+// a message. A LinkedIn review shown here is then of that one, however they stand to the person, and a
+// message they asked for is never shown as a note. Where their words said neither, it is the one that
+// can go as the two stand (`either` on Ask in lib/outreach-delivery.ts).
+//
 // Where there is no review to show, the rep is told why in one private line, and can ask in the thread
 // once that is settled.
 export type AfterResearch = { outcome: 'shown'; offer: string } | { outcome: 'signin' | 'none' | 'undelivered' };
-export async function reviewAfterResearch(slack: SlackCall, ask: { domain: string; runId: string; channel?: Channel }, actor: Actor, place: Offer['place'], deps: OutreachDeps = {}): Promise<AfterResearch> {
+export async function reviewAfterResearch(slack: SlackCall, ask: { domain: string; runId: string; channel?: Channel; kind?: 'note' | 'message' }, actor: Actor, place: Offer['place'], deps: OutreachDeps = {}): Promise<AfterResearch> {
   if (!channelAllowed(place.channelId)) return { outcome: 'undelivered' };
   const where: Where = { channelId: place.channelId, threadTs: place.threadTs, userId: actor.userId };
   const told = async (message: SlackMessage, outcome: 'signin' | 'none'): Promise<AfterResearch> => ({ outcome: (await privately(slack, where, message)) ? outcome : 'undelivered' });
@@ -692,7 +801,12 @@ export async function reviewAfterResearch(slack: SlackCall, ask: { domain: strin
   if (!saved.latest) return told(noteCard(`A newer draft for ${saved.name} has been saved since this research wrote one, by another request, so no review is shown of either. Ask me here for the review of the one you want.`), 'none');
   const version = { domain: ask.domain, person: saved.person, draft: saved.id };
   const shownIn = { channelId: place.channelId, ...(place.threadTs ? { threadTs: place.threadTs } : {}) };
-  const prepared = ask.channel ? await prepareOffer({ ...version, channel: ask.channel }, actor, shownIn, deps) : await prepareFirst(version, actor, shownIn, deps);
+  const prepared =
+    ask.channel === 'email'
+      ? await prepareOffer({ ...version, channel: 'email' }, actor, shownIn, deps)
+      : ask.channel === 'linkedin'
+        ? await prepareOffer({ ...version, channel: 'linkedin', kind: ask.kind ?? 'either' }, actor, shownIn, deps)
+        : await prepareFirst({ ...version, ...(ask.kind ? { kind: ask.kind } : {}) }, actor, shownIn, deps);
   if (prepared.ok) return (await privately(slack, where, offerCard(prepared.offer, settingsOf(deps)))) ? { outcome: 'shown', offer: prepared.offer.id } : { outcome: 'undelivered' };
   if (prepared.reason === 'no_draft' || prepared.reason === 'no_person') return told(noteCard(`Research for ${ask.domain} finished with no draft to review. Ask me here for one.`), 'none');
   if (prepared.channel === 'email' && prepared.reason === 'not_connected') {
@@ -713,7 +827,7 @@ export async function showReviewFor(slack: SlackCall, domain: string, runId: str
   if (run?.id === runId && (run.status === 'running' || run.status === 'queued')) return 'waiting';
   if (!run || run.id !== runId || run.status !== 'completed') return (await moveIntent(domain, runId, ['waiting'], 'ended')) ? 'ended' : 'skipped';
   if (!(await moveIntent(domain, runId, ['waiting'], 'showing'))) return 'skipped';
-  const shown = await reviewAfterResearch(slack, { domain, runId, ...(intent.channel ? { channel: intent.channel } : {}) }, intent.rep, intent.place, deps).catch((error): AfterResearch => {
+  const shown = await reviewAfterResearch(slack, { domain, runId, ...(intent.channel ? { channel: intent.channel } : {}), ...(intent.kind ? { kind: intent.kind } : {}) }, intent.rep, intent.place, deps).catch((error): AfterResearch => {
     console.error('The review after research could not be shown: ' + said(error));
     return { outcome: 'undelivered' };
   });

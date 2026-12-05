@@ -225,7 +225,8 @@ test('the editor opens on the saved email for the review’s own rep, with one r
   assert.deepEqual([reply.view.title.text, reply.view.blocks.map((block) => block.block_id ?? block.type), reply.view.blocks.at(-1).label.text], ['Edit reply', ['section', 'body'], 'Reply']);
   assert.match(reply.view.blocks[0].text.text, /\n\*In\*  “Platform plans”$/);
 
-  // Only an email has an editor: a LinkedIn review cannot be edited from, whoever presses.
+  // An invitation with no note has no words, so its review cannot be edited from, whoever presses. A
+  // LinkedIn note and a LinkedIn message have the editor too (test/slack-linkedin-editor.test.mjs).
   const linkedin = await prepareOffer({ domain: review.domain, channel: 'linkedin', kind: 'connect', person: 'ada-lovelace' }, REP, place, { settings: settings(), seat: async () => ({ ok: true, accountId: 'acc_rep00001', name: 'Rep Example', client: { member: async () => ({ relation: 'not_connected' }) } }) });
   assert.equal(linkedin.ok, true, linkedin.note);
   assert.equal(await outreachClick(other.call, press(linkedin.offer.id, place), deps), 'closed');
@@ -382,7 +383,9 @@ test('an edit is saved as the next version exactly as the rep wrote it, with Pro
 });
 
 test('a rep’s edit is never reworded: nothing rewrites it on its way to the review, and a change the rep then asks the agent for is Prose’s to write, from the rep’s text', async () => {
-  const review = await reviewed('editor-reworded.example');
+  // The account's domain is in the review's own words, as the address it goes to, so it is named for
+  // nothing the checks below look for: “reworded” has to be absent from everything the rep is shown.
+  const review = await reviewed('editor-as-typed.example');
   const { id, domain, deps, hooks, mail } = review;
   const slack = slackRecorder();
   const editor = await open(slack, review);
@@ -739,7 +742,7 @@ test('an email the agent was asked to draft is handed to the rep as the review o
   const owing = slackRecorder();
   const more = await reviewFromTurn(owing.call, turn(place), handed({ more: true }), deps);
   assert.deepEqual([more.posted, more.silent, owing.calls.length, ids(owing.calls[0])], [true, false, 1, CARD]);
-  assert.match(more.note, /Reply now with only what the review does not show and the rep is still owed: the LinkedIn note if they asked for one in this message, and what outreach said they must be told\. Do not give the email’s subject or text again, say nothing about the review, and never say that anything was sent or saved\.$/);
+  assert.match(more.note, /the email’s subject and text, with the controls to edit it, save it to their Gmail drafts or send it\. Nothing has been sent\. Go on now with only what the rep is still owed\. Another draft they asked for in this message, an email or a LinkedIn note or message, is handed over the same way: call review_outreach again for it, with the same draft id\. What outreach said they must be told is one sentence in your reply\. Give none of the text a review shows, say nothing about a review, and never say that anything was sent or saved\.$/);
   assert.doesNotMatch(JSON.stringify(more), /Java 8|Itaú|ada@|rep@/);
 
   // Another thread of the same account drafts for somebody else at the same moment, so the account's

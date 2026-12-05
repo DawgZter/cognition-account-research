@@ -405,10 +405,12 @@ function correctSaved(a: Account, stale: Stale): boolean {
     });
   const touched = (before: SignalSource[], after: SignalSource[]) => after.length !== before.length || after.some((source, index) => source !== before[index]);
   let changed = false;
+  const correctedSources = new Map<string, SignalSource[]>();
   signals.findings = signals.findings.flatMap((finding): Finding[] => {
     const sources = fix(finding.sources);
     if (!touched(finding.sources, sources)) return [finding];
     changed = true;
+    correctedSources.set(finding.id, sources);
     if (!sources.length) return [];
     const next: Finding = { ...finding, sources, people: namesNobody(sources) ? [] : finding.people };
     // The moment it stops standing was worked out from its sources, so it is worked out again from the
@@ -430,12 +432,21 @@ function correctSaved(a: Account, stale: Stale): boolean {
   // A recommendation does not go on citing a finding that was taken down, nor giving a reason to write
   // now whose own source was. The reason stays only while the source it was recorded on is still held,
   // and no other source is put in its place.
-  if (changed && a.outreach) {
-    a.outreach.findings = a.outreach.findings.filter((id) => signals.findings.some((finding) => finding.id === id));
-    const basis = a.outreach.whyNowBasis;
-    const held = basis && a.outreach.findings.includes(basis.finding) && signals.findings.some((finding) => finding.id === basis.finding && finding.sources.some((source) => source.url === basis.url));
-    if (!held) Object.assign(a.outreach, { whyNow: undefined, whyNowBasis: undefined });
-  }
+  const correctAdvice = (saved: Outreach) => {
+    const cited = saved.findings ?? [];
+    const surviving = cited.filter((id) => correctedSources.get(id)?.length !== 0);
+    if (surviving.length !== cited.length) saved.findings = surviving;
+    const basis = saved.whyNowBasis;
+    if (basis) {
+      const sources = correctedSources.get(basis.finding);
+      if (sources && !sources.some((source) => source.url === basis.url)) Object.assign(saved, { whyNow: undefined, whyNowBasis: undefined });
+    } else if (changed && saved.whyNow) {
+      delete saved.whyNow;
+    }
+    // An option may still stand on another finding or a verified post of its own.
+    return !cited.length || surviving.length > 0 || Boolean(saved.posts?.length);
+  };
+  if (a.outreach && !correctAdvice(a.outreach)) delete a.outreach;
   // A post an earlier run kept for a person's page (`signals.posts`) was kept only as their own words, so
   // one the check refused goes.
   const refused = (canonical: string) => stale.withdrawn.has(canonical) || stale.outside.has(canonical);
@@ -459,10 +470,14 @@ function correctSaved(a: Account, stale: Stale): boolean {
     delete a.outreach;
     changed = true;
   }
-  if (a.additionalOutreach?.some(disowned)) {
-    a.additionalOutreach = a.additionalOutreach.filter((saved) => !disowned(saved));
-    if (!a.additionalOutreach.length) delete a.additionalOutreach;
-    changed = true;
+  if (Array.isArray(a.additionalOutreach)) {
+    const options = savedOptions(a);
+    const kept = options.filter((saved) => !disowned(saved) && correctAdvice(saved));
+    if (kept.length !== options.length) {
+      if (kept.length) a.additionalOutreach = kept;
+      else delete a.additionalOutreach;
+      changed = true;
+    }
   }
   return changed;
 }
@@ -874,13 +889,13 @@ function withEnd(finding: Finding): Finding {
 // on, ends at once. The reason is never lengthened and never moved to another source, and what was
 // written stays on the record: only the moment it runs to changes, which is the one thing readers compare.
 // A resolved finding is left to them, since they withhold its reason whatever that moment is.
-function holdReason(a: Account, finding: Finding) {
-  const basis = a.outreach?.whyNowBasis;
-  if (!a.outreach || !basis || basis.finding !== finding.id || resolved(finding)) return;
+function holdReason(saved: Outreach, finding: Finding) {
+  const basis = saved.whyNowBasis;
+  if (!basis || basis.finding !== finding.id || resolved(finding)) return;
   const ends = (ms: number, days?: number) => {
     const was = Date.parse(basis.until);
     const until = new Date(Number.isNaN(was) ? ms : Math.min(was, ms)).toISOString();
-    if (until !== basis.until || (days !== undefined && days !== basis.days)) a.outreach!.whyNowBasis = { ...basis, ...(days !== undefined ? { days } : {}), until };
+    if (until !== basis.until || (days !== undefined && days !== basis.days)) saved.whyNowBasis = { ...basis, ...(days !== undefined ? { days } : {}), until };
   };
   const source = finding.sources.find((entry) => entry.url === basis.url);
   if (!source) return ends(Date.now());
@@ -993,7 +1008,7 @@ export async function retireFindings(domain: string, entries: RetireInput[]) {
 // were merged into (`gone`: each retired id, and the finding it was merged into when there is one). A
 // link to a finding retired outright is left exactly as it was saved, with the reason beside it: that
 // recommendation is withheld on read, and nothing of it is rewritten. See the third rule above.
-function relink(a: Account, saved: Outreach, gone: Map<string, string | undefined>, held: Finding[]) {
+function relink(saved: Outreach, gone: Map<string, string | undefined>, held: Finding[]) {
   const cited = Array.isArray(saved.findings) ? saved.findings : [];
   const basis = saved.whyNowBasis;
   const merged = (id: string) => gone.get(id) !== undefined;
@@ -1007,7 +1022,7 @@ function relink(a: Account, saved: Outreach, gone: Map<string, string | undefine
   if (survivor && !resolved(survivor) && survivor.sources.some((source) => source.url === basis.url)) {
     saved.whyNowBasis = { ...basis, finding: survivor.id };
     // A reason cannot outlast the finding it now rests on.
-    if (saved === a.outreach) holdReason(a, survivor);
+    holdReason(saved, survivor);
     return;
   }
   const [was, at] = [Date.parse(basis.until), Date.now()];
@@ -1032,7 +1047,7 @@ function retireStaged(a: Account, signals: Signals): { id: string; mergedInto?: 
     });
   signals.findings = signals.findings.filter((finding) => !gone.has(finding.id));
   signals.retired = [...(signals.retired ?? []).filter((finding) => !gone.has(finding.id)), ...archived].slice(-RETIRED.kept);
-  for (const saved of [a.outreach, ...(Array.isArray(a.additionalOutreach) ? a.additionalOutreach : [])]) if (saved) relink(a, saved, gone, signals.findings);
+  for (const saved of [a.outreach, ...savedOptions(a)]) if (saved) relink(saved, gone, signals.findings);
   return archived.map((finding) => ({ id: finding.id, ...(finding.retired.into ? { mergedInto: finding.retired.into } : {}) }));
 }
 // Whether a finding about to be published is one the account retired, and whether this publish cites
@@ -1184,7 +1199,7 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
     out.kept = staged.some((entry) => entry.id === saved.id);
     if (out.kept) signals.staged = { runId: a.run.id, retire: staged.filter((entry) => entry.id !== saved.id) };
     // A reason to write now already saved on this finding is held to what the finding now says.
-    holdReason(a, saved);
+    for (const advice of [a.outreach, ...savedOptions(a)]) if (advice) holdReason(advice, saved);
     out.saved = saved;
     out.related = relatedTo(a, signals, saved);
   });
@@ -1855,10 +1870,13 @@ export const retiredIds = (account: Account): string[] => {
   const published = new Set((account.signals?.findings ?? []).map((finding) => finding.id));
   return (account.signals?.retired ?? []).map((finding) => finding.id).filter((id) => !published.has(id));
 };
+function savedOptions(account: Account): Outreach[] {
+  return (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : []).filter((entry) => typeof entry?.person === 'string' && typeof entry.message === 'string');
+}
 export function savedOutreach(account: Account, person?: string) {
   return !person || account.outreach?.person === person
     ? account.outreach
-    : account.additionalOutreach?.find((suggestion) => suggestion.person === person);
+    : savedOptions(account).find((suggestion) => suggestion.person === person);
 }
 
 // The web popup matches these exact record contents. Republishing identical copy keeps its drafts.
@@ -1888,16 +1906,17 @@ type StandingOutreach = Pick<Outreach, 'person' | 'findings'> & Partial<Pick<Out
 export function standingOutreach(account: Account, nowMs = Date.now(), person?: string): StandingOutreach | undefined {
   const saved = savedOutreach(account, person);
   if (!saved) return undefined;
+  const findings = saved.findings ?? [];
   const withheld = withheldSignals(account);
-  if (outreachWithheld(saved, withheld)) return { person: saved.person, messageWithheld: OUTREACH_WITHHELD, findings: saved.findings.filter((id) => !withheld.findings.includes(id)) };
-  if (outreachPostWithheld(saved, heldHandles(account), account.people)) return { person: saved.person, messageWithheld: OUTREACH_POST_WITHHELD, findings: saved.findings ?? [] };
+  if (outreachWithheld(saved, withheld)) return { person: saved.person, messageWithheld: OUTREACH_WITHHELD, findings: findings.filter((id) => !withheld.findings.includes(id)) };
+  if (outreachPostWithheld(saved, heldHandles(account), account.people)) return { person: saved.person, messageWithheld: OUTREACH_POST_WITHHELD, findings };
   const lost = retiredSupport(saved, account.signals?.findings, account.signals?.retired);
-  if (lost.length) return { person: saved.person, messageWithheld: SUPPORT_RETIRED, retiredFindings: lost, findings: (saved.findings ?? []).filter((id) => !lost.includes(id)) };
+  if (lost.length) return { person: saved.person, messageWithheld: SUPPORT_RETIRED, retiredFindings: lost, findings: findings.filter((id) => !lost.includes(id)) };
   const basis = saved.whyNowBasis;
   const closed = Boolean(basis && account.signals?.findings.some((finding) => finding.id === basis.finding && resolved(finding)));
   const stands = Boolean(saved.whyNow && reasonStands(basis, nowMs) && !closed);
   const posts = (saved.posts ?? []).map((post) => ({ url: post.url, date: post.date, passage: post.passage, author: post.author.name }));
-  return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings, ...(posts.length ? { posts } : {}) };
+  return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings, ...(posts.length ? { posts } : {}) };
 }
 // The recommendations kept beside the first one, as a reader may use them on the day it reads, in the
 // order kept. One person has one recommendation, and which saved entry that is, is settled on the record
@@ -1910,7 +1929,7 @@ export function standingOutreach(account: Account, nowMs = Date.now(), person?: 
 export function standingOptions(account: Account, nowMs = Date.now()): StandingOutreach[] {
   const taken = new Set<string>(account.outreach?.person ? [account.outreach.person] : []);
   const read: StandingOutreach[] = [];
-  for (const saved of Array.isArray(account.additionalOutreach) ? account.additionalOutreach : []) {
+  for (const saved of savedOptions(account)) {
     if (!saved?.person || taken.has(saved.person)) continue;
     taken.add(saved.person);
     if (!account.people?.[saved.person]?.publishedAt) continue;
