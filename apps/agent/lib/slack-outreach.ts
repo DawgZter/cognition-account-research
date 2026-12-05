@@ -15,6 +15,11 @@
 // was made for, and writes at most once. What the review then shows is what is known: sent, saved,
 // refused with the reason, or not confirmed.
 //
+// The review is the whole answer to the rep's message, in a channel as in a direct message: the turn ends
+// when it is shown and the agent says nothing about it in the thread. A sentence there would say a review
+// is waiting, to everyone, and would go on saying it after the review has become “Invite sent”. So what a
+// rep meets is one message that changes in place: the review, their one press, and how it ended.
+//
 // Signing in is private in the same way. A rep's Gmail sign-in link is shown to that rep alone, and the
 // grant it ends in is kept under their Slack user (lib/outreach-accounts.ts).
 //
@@ -74,7 +79,8 @@ const button = (actionId: string, value: string, label: string, extra: Record<st
 const linkButton = (label: string, url: string): Block => ({ type: 'button', action_id: OUTREACH_ACTION.link, text: plain(label), url });
 // A link in the text, with nothing in its address that Slack would read as the end of it.
 const linked = (url: string, label: string) => `<${url.replace(/[<>|\s]/g, (character) => encodeURIComponent(character))}|${label}>`;
-// Slack asks once more before a press that sends, and says from whom and to whom.
+// Slack asks once more before a press that sends words, and says from whom and to whom. An invitation
+// with no note carries none, and its review already is that question, so its press is not asked twice.
 const confirming = (title: string, text: string, go: string) => ({ confirm: { title: plain(clip(title, 90)), text: plain(clip(text, 290)), confirm: plain(go), deny: plain('Cancel') } });
 const gmailAt = (mailbox: string, folder: 'sent' | 'drafts') => `https://mail.google.com/mail/?authuser=${encodeURIComponent(mailbox)}#${folder}`;
 // One or two lines of ordinary text, for what needs saying and has no controls.
@@ -134,14 +140,16 @@ export function offerCard(offer: Offer, settings: { sendEmail: boolean }, why?: 
       ],
     };
   }
-  // An invitation with no note: a person, an account, and no words anywhere.
+  // An invitation with no note: a person, an account, and no words anywhere. The rep asked for exactly
+  // this, and the review says all of it: who, from which account, with no note. One press sends it, and
+  // Slack does not ask again. It is still the rep's own signed click, held and written once as any other.
   if (kind === 'connect')
     return {
       text: `Review: connection request to ${clip(offer.to.name, 80)}, with no note`,
       blocks: [
         section([`*Connection request to ${who}*  ·  ${profile}`, `From ${esc(offer.from.name)}, with no note`, ...sandbox].join('\n')),
         ...warning,
-        controls(button(OUTREACH_ACTION.invite, offer.id, 'Send invite', { style: 'primary', ...confirming('Send this invitation?', `An invitation to connect, with no note, from ${sender} to ${offer.to.name}.`, 'Send invite') })),
+        controls(button(OUTREACH_ACTION.invite, offer.id, 'Send invite', { style: 'primary' })),
       ],
     };
   // The saved note. It goes as an invitation to someone the rep is not connected with and as a message
@@ -293,7 +301,8 @@ function turnOf(auth: TurnAuth) {
 // grant a rep made from one is the grant found from the other.
 export const turnActor = (auth: TurnAuth): Actor | null => turnOf(auth)?.actor ?? null;
 // `posted` says something is in front of the rep. `silent` ends the turn with nothing more said, where
-// what was posted stays in the conversation. Otherwise `note` tells the agent what to say.
+// what was posted is the whole answer: a review anywhere, and anything else in the rep's own direct
+// conversation, where it stays. Otherwise `note` tells the agent what to say.
 export type TurnResult = { posted: boolean; silent: boolean; note: string };
 const NOT_FROM_SLACK = 'This turn did not come from a person’s message in Slack, so there is nobody to show anything to. Nothing was shown and nothing was sent.';
 const NOT_HERE = 'This server does not answer in that conversation. Nothing was shown and nothing was sent.';
@@ -313,9 +322,10 @@ export async function reviewFromTurn(slack: SlackCall, auth: TurnAuth, ask: Ask,
   const prepared = await prepareOffer(ask, turn.actor, { channelId: turn.channelId, threadTs: turn.threadTs }, deps);
   if (prepared.ok) {
     if (!(await privately(slack, where, offerCard(prepared.offer, settingsOf(deps))))) return no('Slack did not take the review, so the rep was shown nothing. Nothing was sent. Say so in one sentence and ask them to try again.');
-    // In a direct conversation the review stays where the rep can see it, and it is the whole answer.
-    if (isDirect(turn.channelId)) return { posted: true, silent: true, note: 'The review is posted. It is the whole answer.' };
-    return { posted: true, silent: false, note: 'The review is in front of the rep, in a message only they can see. Say that in one short sentence and nothing else. Nothing has been sent: only the rep’s own press on the review sends, so never say that anything was sent.' };
+    // The review is the whole answer, in a channel as in a direct conversation: the turn ends here and
+    // nothing is said of it in the thread. The review is redrawn in place as it ends, so it is the one
+    // thing that says how this stands. The note is for a later turn, which is told no more than this.
+    return { posted: true, silent: true, note: 'The review is in front of the rep, where only they see it, and it is the whole answer. Nothing has been sent: only the rep’s own press on the review sends, and you are not told whether they pressed, so never say that anything was sent.' };
   }
   if (prepared.channel === 'email' && prepared.reason === 'not_connected') {
     const link = await signInFor(deps, turn.actor);
