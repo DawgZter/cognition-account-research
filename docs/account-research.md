@@ -125,6 +125,62 @@ Cognition’s own guides are mounted for the specialist as skills, from the one 
 
 The overview’s Recommended outreach is the account agent’s own reading of both results: one published person and one or two sentences on what to raise with them, with the findings it rests on linked. A reason to write now is recorded only when one named source of a cited finding supports it, and it is shown only for as long as that source carries it (below). The person need not be the author of any source. It is a note for the rep. Research drafts no message. Drafts are a separate request (below).
 
+### Which finding leads, and who is first
+
+Which finding a rep raises first and who they start with is one decision. The account agent makes it when it records the recommended outreach, because it alone holds both the people and the findings. `recommend_outreach` takes the finding that leads in `lead`, and the recommendation is saved with the comparison it was recorded with (`outreach.ranking`).
+
+Three agents used to answer parts of this: the signals specialist named a finding (`signals.top`), the buying-group pass named a person from titles and roles (`recommendation`), and the account agent named a person and a note. The page and the Slack card read the three apart, and could lead with one finding while recommending somebody for another. Both earlier choices are still saved as they were named. They are now what a reader falls back to.
+
+| Place | What it reads |
+| --- | --- |
+| Signals list, on the overview and its tab | The lead the recommendation was recorded with, while that finding stands. Then the finding the signals specialist named, then the best of what stands. |
+| Recommended outreach, and the draft popup under it | The saved recommendation. |
+| First contact on the people list and in the run’s notes | The recommendation’s person. |
+| Slack card | The same lead as the Signals list, and the recommendation’s person. |
+| Drafting brief | The same lead, to the same person. |
+
+The recommendation decides these only while a rep may be shown it. One that is withheld, because a finding it cites is withheld or has been retired, names no lead and no first contact, and each place reads what it read before: the specialist’s finding and the buying-group pass’s contact. A recommendation saved before the comparison was kept is read the same way, and nothing is migrated. Its lead is read on the day like any finding, by the freshness rule below: once the finding it leads with has run out of days, the next that stands leads, with no new decision.
+
+Which finding leads is the agent’s judgement. No code reads a title or a passage for it, and nothing names an account, a person or a vendor. What code holds is the shape of the judgement, against what the record shows (`rankingFor` in `apps/agent/lib/signals.ts`):
+
+| Rule | How it is held |
+| --- | --- |
+| A lead stands | It is a finding a rep can raise today, `current` or `due`, which the recommendation cites. Left unsaid, the lead is the first finding cited that stands. |
+| A first-hand finding is not passed over in silence | A finding is first-hand when a published person it names wrote one of its sources themselves: an employee’s own statement that the record joins to that person (`ownWords` in `finding-end.ts`). When one stands and the agent leads with a finding that is not first-hand, `lead.setAside` has to give, for each one passed over, one of two grounds. `deadline`: the lead’s own timing is `due`, so one of its passages states a day still ahead. `team_blocker`: one of the lead’s own sources, in the company’s or an employee’s own voice, named by its address. Anything else is refused and nothing is saved. That the other work is larger, has more people on it, names its owners or is rated higher is no ground. |
+| The team’s word is the agent’s reading, on the record | Code checks that the source named is the lead’s own and first-party. Whether its passage says the team is held up is the agent’s to judge. The source and its passage are saved beside the decision, where anyone can check the reading. |
+| The person follows the words | When the lead is first-hand, the person recommended is one whose own words it is in, unless `lead.contactWhy` says why somebody else is the one to write to. |
+
+`review_account` returns `ranking`: the findings a rep can raise today with what the record shows of each (`candidates`, with `ownWords`), what leads and who is first as the page shows them today, and the comparison the saved recommendation was recorded with (`recorded`).
+
+### Deciding again for a saved account
+
+An account that is already saved does not need researching again to get this decision. A re-evaluation asks the account agent for it from the saved record alone (`apps/agent/lib/reevaluate.ts`).
+
+| | |
+| --- | --- |
+| Ask | `POST /eve/v1/research` with `{ "domain", "reevaluate": true }`. Only the literal `true` asks for one. Any other value under that name is refused, so a request that meant a re-evaluation never starts research. From the pages, `POST /accounts/<domain>/ranking`. |
+| What runs | One turn of the account agent in the account’s own session: `review_account`, then `recommend_outreach` with `lead`. |
+| What bounds it | It is not a research run and opens none. Every lookup, page read, publish and retirement belongs to an open research run and refuses without one, so no provider is asked and no allowance is spent. The findings, their sources, the people and both earlier choices are untouched. The cost is the model’s turn. |
+| When it is refused | While research is open for the account, which records the recommendation itself. On a server with no model. For an account that is not saved, or has nobody published. |
+| How it ends | The turn’s end closes it, as `recorded` when a recommendation was saved and `unchanged` when none was. One whose turn never reported an end stops accepting a recommendation after fifteen minutes. `account.reevaluation` keeps the latest, with who and what led before it. It is not counted as a research run and is in no history. |
+| Drafts | A draft is kept under the recommendation it was written for. One written for the earlier recommendation is not shown in the popup and not sent from Slack, and no longer says who “him” means in a thread. None is deleted, and a new one is written when a rep asks. |
+
+An ordinary refresh makes the same decision at its end, on new research.
+
+### Reading the decision back
+
+`GET /eve/v1/research?domain=<domain>` returns the decision as it stands, and `npm run ranking -- <domain>` in `apps/agent` prints the same from the store its environment selects. From the pages it is `GET /accounts/<domain>/ranking`. Each reads the saved record, asks no provider and writes nothing.
+
+```zsh
+npm run ranking -- example.com
+npm run ranking -- example.com --at 2026-12-20
+npm run ranking -- example.com --json
+curl -s 'localhost:4317/eve/v1/research?domain=example.com'
+curl -s -X POST localhost:4317/eve/v1/research -H 'content-type: application/json' -d '{"domain":"example.com","reevaluate":true}'
+```
+
+The readback gives the lead finding and which record named it, the first contact and which record named them, the findings a rep can raise today, the recorded comparison with any source it named for a ground, the latest re-evaluation, and under `surfaces` what the Signals list, the overview, the people list, the Slack card and the draft would each show. `--at` reads the same record as of a later day, to see what leads once findings age.
+
 ### How long a finding stays worth raising
 
 A hiring announcement and a multi-quarter migration can both be relevant, but they age at different rates. The signals specialist estimates how long each finding is useful from its sources. The timing rules in `apps/agent/lib/signals.ts` bound that estimate.

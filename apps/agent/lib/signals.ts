@@ -24,10 +24,10 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
 // When a finding stops standing and which one leads: the rule the page reads a saved finding by too.
-import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, reasonStands, retiredSupport, span, stands, statesDate as wordsState } from './finding-end.ts';
+import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, ownWords as ownWordsOf, ranked, rankedLead, reasonStands, retiredSupport, span, stands, standsUntil, statesDate as wordsState } from './finding-end.ts';
 // Which GitHub accounts stand as the company's own. A link from the company's site is not enough alone.
 import { carriesCompanyName, companyOf, linkedAccounts, orgStanding, ownedOrgs } from './github-orgs.ts';
-import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type PersonPost, type PostLeftOut, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
+import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type PersonPost, type PostLeftOut, type RankedFinding, type Ranking, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
 // Which held X handle stands as verified, and which saved record is withheld for resting on one that does
 // not: the rule the page reads the same record by too.
 import { independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
@@ -963,6 +963,9 @@ function relink(a: Account, saved: Outreach, gone: Map<string, string | undefine
   const merged = (id: string) => gone.get(id) !== undefined;
   if (!cited.some(merged) && !(basis && merged(basis.finding))) return;
   saved.findings = [...new Set(cited.map((id) => gone.get(id) ?? id))];
+  // The finding it was recorded to lead with moves the same way, so the lead is still one it cites.
+  const led = saved.ranking?.lead;
+  if (saved.ranking && led && merged(led)) saved.ranking = { ...saved.ranking, lead: gone.get(led) };
   if (!basis || !merged(basis.finding)) return;
   const survivor = held.find((finding) => finding.id === gone.get(basis.finding));
   if (survivor && !resolved(survivor) && survivor.sources.some((source) => source.url === basis.url)) {
@@ -1444,13 +1447,18 @@ const findingDate = (finding: Finding) => finding.date ?? latestDate(finding.sou
 // its own sources' dates and the short default instead, never by the day it was read or refreshed, so an
 // old account does not go on leading with what it found long ago. A finding no source dates to a month or
 // a day stands at no time: it is still listed, and it does not lead, whoever named it.
-export function leadFinding(signals: Signals | undefined, nowMs = Date.now()): Finding | undefined {
-  return leadOf(signals?.findings ?? [], signals?.top, nowMs);
+//
+// `named` is the finding the recommended outreach was recorded to lead with, handed over by a caller that
+// holds the account (namedLead, below). It is asked before the one the signals research named, so the
+// list of signals and the recommendation are read from one decision. Left out, the research's own choice
+// is read as it always was.
+export function leadFinding(signals: Signals | undefined, nowMs = Date.now(), named?: string): Finding | undefined {
+  return leadOf(signals?.findings ?? [], [named, signals?.top], nowMs);
 }
 // The finding that leads first, when one does. Then the rest by date, the latest first: those that still
 // stand, then those that do not, then the resolved ones.
-export function orderedFindings(signals?: Signals, nowMs = Date.now()): Finding[] {
-  const lead = leadFinding(signals, nowMs);
+export function orderedFindings(signals?: Signals, nowMs = Date.now(), named?: string): Finding[] {
+  const lead = leadFinding(signals, nowMs, named);
   const rest = (signals?.findings ?? []).filter((finding) => finding !== lead);
   const byDate = (list: Finding[]) => [...list].sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title));
   return [...(lead ? [lead] : []), ...byDate(rest.filter((finding) => stands(finding, nowMs))), ...byDate(rest.filter((finding) => !stands(finding, nowMs) && !resolved(finding))), ...byDate(rest.filter(resolved))];
@@ -1527,7 +1535,11 @@ export function signalsReadback(account: Account, nowMs = Date.now()) {
   const allowance = { pageReads: { allowed: sourceAllowance(), used: used.sourceReads ?? 0 }, githubRequests: { allowed: githubAllowance(), used: used.githubReads ?? 0 } };
   if (!signals) return { status: 'not_run' as const, findings: [], tools: [], githubOrganisations: [], allowance, note: 'No signals research has been recorded for this account.' };
   const inRun = (at: string) => at >= account.run.startedAt;
-  const lead = leadFinding(signals, nowMs);
+  // The finding the recommended outreach leads with is asked first, as on the page. While a run is open
+  // that has not recorded a recommendation yet, the one an earlier run recorded is not asked: the research
+  // is shown the finding it named itself, and the account agent decides the lead when it records again.
+  const named = open(account) && account.outreach?.runId !== account.run.id ? undefined : namedLead(account, nowMs);
+  const lead = leadFinding(signals, nowMs, named);
   const retiring = new Map(stagedOf(account).map((entry) => [entry.id, entry]));
   // What the research took off the page, the latest first. One that rested on a post attributed on a
   // provider's word is not handed on here either.
@@ -1539,7 +1551,7 @@ export function signalsReadback(account: Account, nowMs = Date.now()) {
   const posts = standingPosts(account).map((post) => ({ person: post.person.key, url: post.source.url, date: post.source.date, passage: post.source.passage, shows: post.source.supports, confirmedInThisRun: inRun(post.confirmedAt) }));
   return {
     status: signals.runId === account.run.id ? signals.status : ('from_an_earlier_run' as const),
-    findings: orderedFindings(signals, nowMs).map((finding) => ({
+    findings: orderedFindings(signals, nowMs, named).map((finding) => ({
       id: finding.id,
       title: finding.title,
       summary: finding.summary,
@@ -1790,13 +1802,178 @@ export function standingOutreach(account: Account, nowMs = Date.now(), person?: 
   return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
 }
 
+// ---------------------------------------------------------------- Which finding leads, and who is first
+// An account answers two questions for a rep: which finding to raise first, and who to start with. Three
+// agents each used to answer a part of it: the signals research named a finding, the buying-group pass a
+// person from the roles, and the account agent a person and a note. The page and the Slack card then read
+// the three apart, and could lead with one finding while recommending somebody for another.
+//
+// They are one decision, and it is the account agent's, made when it records the recommended outreach: it
+// alone holds both the people and the findings. The recommendation is saved with the comparison it was
+// recorded with (`ranking`), and every reader takes the lead finding and the first contact from that one
+// record for as long as the recommendation is one a rep may be shown (namedLead and firstContact, below,
+// and the same two readings on the page). When it is withheld or was never ranked, each reader falls back
+// to what it read before: the finding the signals research named, and the buying-group pass's contact.
+//
+// Which finding leads is the agent's judgement, and no word in a title or a passage is read for it here.
+// What is held is the shape of that judgement, against what the record itself shows:
+//
+//   A lead stands.  It is a finding a rep can raise today (current or due), which the recommendation
+//     cites. The freshness rule decides that, as everywhere else (lib/finding-end.ts).
+//
+//   A first-hand account is not passed over in silence.  A finding is first-hand when a published person
+//     it names wrote one of its sources themselves (ownWords). Such a person can be written to about
+//     their own words, which is the most direct conversation an account offers. When the account holds
+//     one that stands and the agent leads with a finding that is not first-hand, it says, for each one it
+//     passes over, which of two things the record shows for its choice. `deadline`: the lead falls due on
+//     a day one of its own passages states that is still ahead, which is read from the finding's timing.
+//     `team_blocker`: one of the lead's own sources, in the company's or an employee's own voice, is where
+//     the team says it is held up, named by its address. Whether that passage says so is the agent's
+//     reading, and the source and its passage are saved beside it for whoever checks. Anything else is
+//     refused, and the agent chooses again. How either finding is rated, how many people it involves and
+//     what kind it is are no ground.
+//
+//   The person follows the words.  When the lead is first-hand, the person recommended is one whose own
+//     words it is in, unless the agent says in a sentence why somebody else is the one to write to.
+//
+// Nothing here names an account, a person, a vendor or a finding. With no first-hand finding standing,
+// nothing is refused: the first finding cited that stands is the lead, unless the agent names another.
+const publishedKeys = (account: Account): string[] =>
+  Object.values(account.people ?? {})
+    .filter((person) => person.publishedAt)
+    .map((person) => person.key);
+// What the record shows of one finding that stands, on the day asked.
+const factsOf = (finding: Finding, group: string[], nowMs: number): RankedFinding => {
+  const until = standsUntil(finding);
+  const latest = latestDate(finding.sources);
+  return { finding: finding.id, stands: findingTiming(finding, nowMs).stands === 'due' ? 'due' : 'current', ...(until !== undefined ? { until: new Date(until).toISOString() } : {}), ...(latest ? { latestSource: latest } : {}), ownWords: ownWordsOf(finding, group) };
+};
+// The findings a rep can raise today, as the comparison reads them. A withheld finding is not among them.
+const standingFacts = (account: Account, nowMs: number): { finding: Finding; facts: RankedFinding }[] => {
+  const group = publishedKeys(account);
+  return (standingSignals(account)?.findings ?? []).filter((finding) => stands(finding, nowMs)).map((finding) => ({ finding, facts: factsOf(finding, group, nowMs) }));
+};
+// The finding the recommended outreach was recorded to lead with, as a reader may use it on the day it
+// reads: only while that recommendation is one a rep is shown, to a person who is still published. A
+// recommendation that is withheld names no lead, and neither does one saved before a lead was kept.
+export function namedLead(account: Account, nowMs = Date.now()): string | undefined {
+  const saved = account.outreach;
+  const lead = rankedLead(saved);
+  if (!saved || !lead || !account.people?.[saved.person]?.publishedAt) return undefined;
+  return typeof standingOutreach(account, nowMs)?.message === 'string' ? lead : undefined;
+}
+// Who the record says to start with, and which record says it. A recommendation recorded with its
+// comparison is the account's one answer while a rep may be shown it. Otherwise the first contact the
+// buying-group pass named stands, as it did before the two were one decision. Only someone still
+// published counts.
+export function firstContact(account: Account, nowMs = Date.now()): { person: string; from: 'recommendation' | 'buying_group' } | undefined {
+  const saved = account.outreach;
+  if (saved && ranked(saved) && account.people?.[saved.person]?.publishedAt && typeof standingOutreach(account, nowMs)?.message === 'string') return { person: saved.person, from: 'recommendation' };
+  const pass = account.recommendation;
+  return pass && account.people?.[pass.person]?.publishedAt ? { person: pass.person, from: 'buying_group' } : undefined;
+}
+// A re-evaluation lets the recommendation be recorded again with no research run open (lib/reevaluate.ts).
+// It is open from the moment it is asked for until its turn ends, and one whose turn never reported an
+// end is read as closed after this long, so it cannot be recorded into days later.
+export const REEVALUATION_OPEN_MS = 15 * 60_000;
+export const reevaluating = (account: Account, nowMs = Date.now()): boolean => {
+  const asked = account.reevaluation;
+  return Boolean(asked && !asked.closedAt && nowMs - Date.parse(asked.startedAt) < REEVALUATION_OPEN_MS);
+};
+const RANKING_NOTE =
+  '`candidates` are the findings a rep can raise today, with what the record shows of each: how it stands and until when, its latest source’s date, and under `ownWords` the published people it is first-hand from, who wrote one of its sources themselves. recommend_outreach takes the finding that leads in `lead`. When a candidate is first-hand and you lead with one that is not, say in `lead.setAside` what the record shows for that: `deadline` when your lead’s timing is `due`, or `team_blocker` with the address of one of your lead’s own sources in which the team says it is held up. When your lead is first-hand, recommend a person whose own words it is in, or say in `lead.contactWhy` why somebody else. `firstContact` and `lead` are what the page and the Slack card show today, and `recorded` is the comparison the saved recommendation was recorded with.';
+const NOT_RANKED =
+  'The saved recommendation was recorded before the lead finding and the first contact were one decision. It is read as it was: the finding the signals research named leads, and the buying-group pass’s first contact stands beside it. Recording it again with recommend_outreach, in a research run or a re-evaluation, makes it the one answer.';
+// The decision as it stands on the day asked, with the facts it is made from. It is what the account agent
+// compares before it records, and what anyone checking the result reads back: no provider is asked.
+export function rankingReadback(account: Account, nowMs = Date.now()) {
+  const signals = standingSignals(account);
+  const named = namedLead(account, nowMs);
+  const lead = leadFinding(signals, nowMs, named);
+  const first = firstContact(account, nowMs);
+  const saved = account.outreach;
+  const shown = saved ? typeof standingOutreach(account, nowMs)?.message === 'string' : false;
+  return {
+    ...(first ? { firstContact: { person: first.person, name: account.people[first.person]?.name, from: first.from } } : {}),
+    ...(lead ? { lead: { finding: lead.id, title: lead.title, namedBy: lead.id === named ? ('recommendation' as const) : lead.id === signals?.top ? ('signals' as const) : ('best_standing' as const) } } : {}),
+    candidates: standingFacts(account, nowMs).map((entry) => entry.facts),
+    ...(saved?.ranking ? { recorded: { ...saved.ranking, person: saved.person, at: saved.at, shown } } : saved ? { notRanked: NOT_RANKED } : {}),
+    ...(account.reevaluation ? { reevaluation: { ...account.reevaluation, open: reevaluating(account, nowMs) } } : {}),
+    note: RANKING_NOTE,
+  };
+}
+export type LeadInput = { finding: string; why?: string; setAside?: { finding: string; because: string; ground?: string; source?: string }[]; contactWhy?: string };
+const said = (people: string[], account: Account) => people.map((key) => account.people[key]?.name ?? key).join(' and ');
+const LEAD_NOT_STANDING = (id: string, stands: string) =>
+  `“${id}” is ${stands}, so it is not what a rep raises first today. Name in \`lead.finding\` a finding whose \`timing\` is \`current\` or \`due\`, as review_account lists them under \`ranking.candidates\`, or leave \`lead\` out when none is.`;
+const LEAD_NOT_CITED = (id: string) => `“${id}” is named to lead and is not among \`findings\`. A recommendation rests on the finding it leads with: cite it, or name another.`;
+const FIRST_HAND_OWED = (account: Account, lead: Finding | undefined, owed: RankedFinding[]) =>
+  `${lead ? `“${lead.id}” is named to lead` : 'This recommendation leads with no finding a rep can raise today'}, and the account holds ${owed.length === 1 ? 'a finding' : 'findings'} a published person wrote about their own work, which a rep can raise with that person today: ${owed
+    .map((entry) => `“${entry.finding}” (in the words of ${said(entry.ownWords, account)}${entry.latestSource ? `, latest source ${entry.latestSource}` : ''})`)
+    .join(', ')}. A first-hand account from somebody the rep can reach leads, and that person is who the rep starts with, unless the record shows one of two things for the finding you chose. \`deadline\`: it falls due on a day one of its own passages states that is still ahead, so its \`timing\` is \`due\`. \`team_blocker\`: one of its own sources, in the company’s or an employee’s own voice, is where the team says it is held up, and you give that source’s address in \`source\`. ${
+    lead ? 'Give one of them, with a sentence in `because`, for each first-hand finding in `lead.setAside`, or lead with the first-hand finding.' : 'Cite the first-hand finding and lead with it, or lead with another finding and give one of them for it in `lead.setAside`.'
+  } That the other work is larger, involves more people, names owners or is rated higher is not a ground.`;
+const NO_DEADLINE = (lead: Finding, stands: string) =>
+  `“${lead.id}” does not fall due on a day still ahead: its \`timing\` is \`${stands}\`. A deadline is a ground only when a passage of the finding states the day and that day has not passed. Give \`team_blocker\` with a source, or lead with the first-hand finding.`;
+const NO_BLOCKER_SOURCE = (lead: Finding) =>
+  `A team’s own word that it is held up has to be one of “${lead.id}”’s own sources, in the company’s or an employee’s own voice, named by its address in \`source\` as review_account lists it. A vendor’s page, the press, a job post and a source of another finding do not say what the team finds hard. Name such a source, or lead with the first-hand finding.`;
+const CONTACT_OWED = (account: Account, lead: Finding, own: string[], person: string) =>
+  `“${lead.id}” is in ${said(own, account)}’s own words, and you recommended ${account.people[person]?.name ?? person}. Whoever said it at first hand is who the rep starts with. Recommend ${said(own, account)}, or say in \`lead.contactWhy\`, in one sentence, why somebody else is the one to write to, such as the leader who owns the team the words are about.`;
+// The comparison a recommendation is recorded with, checked against the record as it stands. It throws
+// what the agent has to settle, in words it can act on, and otherwise returns what is saved.
+function rankingFor(a: Account, cited: string[], person: string, input: LeadInput | undefined, basis: Ranking['basis'], nowMs: number): Ranking {
+  const standing = standingFacts(a, nowMs);
+  const compared = standing.map((entry) => entry.facts);
+  const firstHand = compared.filter((entry) => entry.ownWords.length > 0);
+  const asked = clean(input?.finding);
+  if (asked) {
+    const held = (standingSignals(a)?.findings ?? []).find((finding) => finding.id === asked);
+    if (!standing.some((entry) => entry.finding.id === asked)) throw new Error(held ? LEAD_NOT_STANDING(asked, findingTiming(held, nowMs).stands) : `“${asked.slice(0, 64)}” is not a published finding. Name the lead by the id review_account lists.`);
+    if (!cited.includes(asked)) throw new Error(LEAD_NOT_CITED(asked));
+  }
+  // Left unsaid, the lead is the first finding cited that stands.
+  const chosen = standing.find((entry) => entry.finding.id === (asked || cited.find((id) => standing.some((other) => other.finding.id === id))));
+  if (!chosen) {
+    if (firstHand.length) throw new Error(FIRST_HAND_OWED(a, undefined, firstHand));
+    return { compared, basis };
+  }
+  const lead = chosen.finding;
+  const setAside: NonNullable<Ranking['setAside']> = [];
+  for (const entry of Array.isArray(input?.setAside) ? input!.setAside! : []) {
+    const id = clean(entry?.finding);
+    const because = clean(entry?.because).slice(0, 240);
+    if (!because || id === lead.id || setAside.some((other) => other.finding === id) || !standing.some((other) => other.finding.id === id)) continue;
+    const ground = entry?.ground === 'deadline' || entry?.ground === 'team_blocker' ? entry.ground : undefined;
+    if (ground === 'deadline') {
+      const timing = findingTiming(lead, nowMs);
+      if (timing.stands !== 'due') throw new Error(NO_DEADLINE(lead, timing.stands));
+      setAside.push({ finding: id, because, ground, ...(lead.date ? { date: lead.date } : {}) });
+    } else if (ground === 'team_blocker') {
+      const address = publicUrl(entry?.source);
+      const source = address.ok ? lead.sources.find((kept) => kept.canonical === canonicalUrl(address.url) && FIRST_PARTY.includes(kept.relation)) : undefined;
+      if (!source) throw new Error(NO_BLOCKER_SOURCE(lead));
+      setAside.push({ finding: id, because, ground, source: source.url, passage: source.passage, ...(source.date ? { date: source.date } : {}) });
+    } else setAside.push({ finding: id, because });
+  }
+  // A first-hand finding that stands is led with, or set aside on something the record shows.
+  if (!chosen.facts.ownWords.length) {
+    const owed = firstHand.filter((entry) => !setAside.some((other) => other.finding === entry.finding && other.ground));
+    if (owed.length) throw new Error(FIRST_HAND_OWED(a, lead, owed));
+  }
+  // And whoever said it is who a rep starts with, unless the agent says why not.
+  const contactWhy = clean(input?.contactWhy).slice(0, 240);
+  if (chosen.facts.ownWords.length && !chosen.facts.ownWords.includes(person) && contactWhy.length < 12) throw new Error(CONTACT_OWED(a, lead, chosen.facts.ownWords, person));
+  const why = clean(input?.why).slice(0, 240);
+  return { lead: lead.id, ...(why ? { why } : {}), ...(setAside.length ? { setAside } : {}), ...(contactWhy ? { contactWhy } : {}), compared, basis };
+}
+
 // ---------------------------------------------------------------- Recommended outreach
 // A reason to write now, tied to what it rests on: one finding among those cited, one source of that
 // finding by its address, and either how many days from that source's date the reason stays useful, or
 // the date of an event its passage states. A bare sentence, as an earlier form of the tool took it, names
 // no source and is refused.
 export type WhyNowInput = { reason: string; finding: string; source: string; usefulDays?: number; event?: string };
-export type OutreachInput = { person: string; message: string; whyNow?: WhyNowInput | string; findings?: string[] };
+export type OutreachInput = { person: string; message: string; whyNow?: WhyNowInput | string; findings?: string[]; lead?: LeadInput };
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[\p{Lu}“"‘'(])/u).filter(Boolean).length;
 function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, nowMs: number): WhyNowBasis {
   const named = typeof why === 'string' ? undefined : why;
@@ -1813,6 +1990,12 @@ function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, n
 // people and the findings, in one or two sentences, and never a message to send. A reason to write now is
 // optional. When one is given it is tied to the source it rests on (above), and what it rests on is saved
 // with it and handed back. The person need not be the author of any source cited.
+//
+// It is also where the account's one decision on the lead finding and the first contact is recorded
+// (“Which finding leads, and who is first”, above): the comparison is checked against the record and
+// saved with the recommendation, and the answer says which finding leads. It is recorded inside an open
+// research run, or inside a re-evaluation of the saved record, which opens no run and lets nothing else
+// be done.
 export async function recommendOutreach(domain: string, input: OutreachInput, nowMs = Date.now()) {
   const message = clean(input.message);
   const whyNow = clean(typeof input.whyNow === 'string' ? input.whyNow : input.whyNow?.reason);
@@ -1821,7 +2004,9 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
   if (whyNow && sentences(whyNow) > 1) throw new Error('Give the reason to write now in one sentence.');
   const out: { saved?: Outreach } = {};
   await updateAccount(domain, (a) => {
-    if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
+    // A research run, or a re-evaluation that is open on the clock, whatever day the record is read as of.
+    const inRun = open(a);
+    if (!inRun && !reevaluating(a)) throw new Error(`No research run is open for ${domain}.`);
     const person = a.people[input.person];
     if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Recommend someone review_account lists in the buying group, by their key.`);
     // A withheld finding is not one a recommendation can rest on, so it is not among these.
@@ -1830,7 +2015,9 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
     const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
     if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
     const basis = whyNow ? basisFor(held, cited.slice(0, 4), input.whyNow!, nowMs) : undefined;
-    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), at: now(), runId: a.run.id };
+    const ranking = rankingFor(a, cited.slice(0, 4), person.key, input.lead, inRun ? 'research' : 'reevaluation', nowMs);
+    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), at: now(), runId: inRun ? a.run.id : a.reevaluation!.id, ranking };
+    if (!inRun) a.reevaluation = { ...a.reevaluation!, recordedAt: now() };
   });
-  return { recorded: true, person: out.saved!.person, findings: out.saved!.findings, ...(out.saved!.whyNowBasis ? { whyNowRestsOn: out.saved!.whyNowBasis } : {}) };
+  return { recorded: true, person: out.saved!.person, findings: out.saved!.findings, ...(out.saved!.whyNowBasis ? { whyNowRestsOn: out.saved!.whyNowBasis } : {}), ...(out.saved!.ranking?.lead ? { leads: out.saved!.ranking.lead } : {}) };
 }

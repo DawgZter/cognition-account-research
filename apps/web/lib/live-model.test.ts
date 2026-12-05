@@ -1403,3 +1403,43 @@ test('no page or component reaches for the sample’s data on its own', () => {
       .replace(/^\s*\/\/.*$/gm, '');
   for (const file of files.filter((file) => !file.endsWith('icons.tsx'))) assert.doesNotMatch(written(file), /Halden|Kai Brennan|priya|marcus/, relative(web, file));
 });
+
+// ---------------------------------------------------------------- One decision for the lead signal and the first contact
+test('a recommendation recorded with its comparison decides which signal leads and who is first, and an earlier record is read as it was', () => {
+  const JUNE = Date.UTC(2026, 5, 10);
+  const firstRow = (m: any, key: string) => m.people[key].rows.some((row: any) => row.label === 'First contact');
+  // As records were saved before: the research names the Java 8 deadline, the buying-group pass names
+  // Annie, and the recommendation is to Mae. Each is read where it always was.
+  const earlier = researched(() => {}, JUNE);
+  assert.deepEqual([earlier.topKey(), earlier.buyingGroup, firstRow(earlier, 'annie'), firstRow(earlier, 'mae'), earlier.outreach()?.person, earlier.account.runLog.notes.first.key], ['java-8', ['annie', 'mae'], true, false, 'mae', 'annie']);
+
+  // The same record with the recommendation recorded as the agent records it now (apps/agent/lib/store.ts):
+  // to Mae, leading with the review queue, which a source dates to the month. The Signals list leads with
+  // that finding, though the research named another, and Mae is the first contact on the people list and
+  // in the run's notes, though the buying-group pass named Annie. Nothing of either earlier choice is
+  // rewritten: `signals.top` and `recommendation` are as they were saved.
+  const decided = (lead?: string) => (account: any) => {
+    account.signals.findings[0].sources = [{ ...talk, date: '2026-06' }];
+    account.outreach.findings = ['queue', 'java-8'];
+    account.outreach.ranking = { ...(lead ? { lead } : {}), compared: [], basis: 'research' };
+  };
+  const ranked = researched(decided('queue'), JUNE);
+  assert.deepEqual([ranked.topKey(), ranked.intentKeys(), ranked.buyingGroup, firstRow(ranked, 'mae'), firstRow(ranked, 'annie'), ranked.outreach()?.person, ranked.account.runLog.notes.first.key], ['queue', ['queue', 'java-8', 'agents'], ['mae', 'annie'], true, false, 'mae', 'mae']);
+  // A recommendation that rests on no finding still says who is first, and leaves the lead to the research.
+  const noLead = researched(decided(), JUNE);
+  assert.deepEqual([noLead.topKey(), noLead.buyingGroup[0]], ['java-8', 'mae']);
+  // The lead is read on the day like any finding: one no source dates does not lead, whoever named it, and
+  // one that has run out of days gives way to the finding the research named.
+  assert.equal(researched(decided('agents'), JUNE).topKey(), 'java-8');
+  assert.equal(researched((account) => void (decided('queue')(account), (account.signals.findings[0].sources = [{ ...talk, date: '2026-03' }])), JUNE).topKey(), 'java-8');
+
+  // A recommendation the page does not draw decides neither. One written from a finding the research has
+  // since retired is withheld whole, so the research's finding leads and the buying-group pass's contact
+  // is marked again.
+  const retired = researched((account) => {
+    decided('queue')(account);
+    account.signals.retired = [{ ...account.signals.findings[0], retired: { at: '2026-06-09T10:00:00.000Z', runId: 'run-3', reason: 'No longer something a rep would raise.' } }];
+    account.signals.findings = account.signals.findings.slice(1);
+  }, JUNE);
+  assert.deepEqual([retired.outreach(), retired.topKey(), retired.buyingGroup, firstRow(retired, 'annie'), firstRow(retired, 'mae')], [null, 'java-8', ['annie', 'mae'], true, false]);
+});

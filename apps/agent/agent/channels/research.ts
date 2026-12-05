@@ -13,6 +13,9 @@ import { deeplineStatus, playStatus } from '../../lib/deepline.ts';
 import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
 import { peopleLimit } from '../../lib/people.ts';
+// A re-evaluation records the recommended outreach again from the saved record. It is no research run:
+// lib/reevaluate.ts says what bounds it.
+import { rankingOf, reevaluationKey, settleReevaluation, startReevaluation } from '../../lib/reevaluate.ts';
 import { contactAllowance, orgChartSource, photoPassMode, settleRun } from '../../lib/research.ts';
 // Admission, the daily limit and the wording of the request live in lib/research-start.ts, because the
 // Slack channel starts runs too and must start them the same way.
@@ -67,6 +70,16 @@ export default defineChannel<SessionState, { state: SessionState }, AccountTarge
     GET('/eve/v1/research', async (request) => {
       const caller = await authenticate(request);
       if (caller instanceof Response) return caller;
+      // With `?domain=`, the readback of one saved account: which finding leads and who is first, with the
+      // comparison that was recorded and what each place a rep reads would show today. It reads the saved
+      // record, asks no provider and changes nothing. Names, ids and titles, never a contact detail.
+      const asked = new URL(request.url).searchParams.get('domain');
+      if (asked !== null) {
+        const named = normalizeDomain(asked);
+        if (!named.ok) return json({ ok: false, error: named.error }, 400);
+        const ranking = await rankingOf(named.domain);
+        return ranking ? json({ ok: true, ...ranking }) : json({ ok: false, domain: named.domain, error: `No account is saved for ${named.domain}.` }, 404);
+      }
       const choice = modelChoice();
       const problems = notReady();
       const plays = playStatus();
@@ -104,10 +117,21 @@ export default defineChannel<SessionState, { state: SessionState }, AccountTarge
     POST('/eve/v1/research', async (request, { from }) => {
       const caller = await authenticate(request);
       if (caller instanceof Response) return caller;
-      const body = (await request.json().catch(() => null)) as { domain?: unknown; outreach?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { domain?: unknown; outreach?: unknown; reevaluate?: unknown } | null;
       const result = normalizeDomain(body?.domain);
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
       const domain = result.domain;
+      // `"reevaluate": true` asks for the recommended outreach of a saved account to be recorded again from
+      // its saved record, and for nothing else: no run is admitted and nothing is looked up. The word has
+      // to be exactly `true`. Anything else under that name is refused here, so a request that meant a
+      // re-evaluation can never fall through and start research, which spends.
+      if (body && 'reevaluate' in body) {
+        if (body.reevaluate !== true || body.outreach !== undefined) return json({ ok: false, domain, error: 'A re-evaluation is asked for with {"domain", "reevaluate": true} and nothing else. Nothing was started.' }, 400);
+        const asked = await startReevaluation(domain, (message, id) => from(sessionAddress(domain)).send(message, { auth: null, idempotencyKey: reevaluationKey(id), state: { runId: id } }));
+        if (!asked.ok) return json({ ok: false, domain, error: asked.error }, asked.status);
+        if (!asked.started) return json({ ok: true, domain, reevaluation: asked.id, started: false });
+        return json({ ok: true, domain, reevaluation: asked.id, started: true, sessionId: asked.sessionId, model: asked.model }, 202);
+      }
       // Readiness, the daily limit and admission under the account's lock are startResearch's. Drafts
       // follow research only when this request says the rep asked for both, which the account page never does.
       // The run's id makes a retried request the same message, never a second turn.
@@ -139,14 +163,30 @@ export default defineChannel<SessionState, { state: SessionState }, AccountTarge
       // Only the run this turn was for. A session left on an earlier release can end its turn after a newer
       // release has started the account's next run, and that run is not this turn's to close.
       const own = runOf(ctx);
-      if (outcome === 'completed') await settleRun(domain, 'completed', { ...own, summary: replyOf(ctx.view, turnId) });
-      else if (error || outcome === 'failed') await settleRun(domain, 'failed', { ...own, error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
-      else await settleRun(domain, 'cancelled', own);
+      // A turn is for a research run or for a re-evaluation, and names which by the id its message carried.
+      // Each of the two settles only its own: a run's id closes no re-evaluation, and a re-evaluation's id
+      // closes no run, which it never opened.
+      const failed = [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ');
+      if (outcome === 'completed') {
+        const summary = replyOf(ctx.view, turnId);
+        await settleRun(domain, 'completed', { ...own, summary });
+        await settleReevaluation(domain, own.runId, 'completed', { summary });
+      } else if (error || outcome === 'failed') {
+        await settleRun(domain, 'failed', { ...own, error: failed });
+        await settleReevaluation(domain, own.runId, 'failed', { error: failed });
+      } else {
+        await settleRun(domain, 'cancelled', own);
+        await settleReevaluation(domain, own.runId, 'cancelled');
+      }
     },
     async 'session.ended'(event, ctx) {
       const domain = accountOf(ctx);
       const data = event.data as { outcome?: string; error?: { message?: string; hint?: string } };
-      if (domain && data.outcome === 'failed') await settleRun(domain, 'failed', { ...runOf(ctx), error: [data.error?.message ?? 'The session failed.', data.error?.hint].filter(Boolean).join(' ') });
+      if (domain && data.outcome === 'failed') {
+        const failed = [data.error?.message ?? 'The session failed.', data.error?.hint].filter(Boolean).join(' ');
+        await settleRun(domain, 'failed', { ...runOf(ctx), error: failed });
+        await settleReevaluation(domain, runOf(ctx).runId, 'failed', { error: failed });
+      }
     },
   },
 });
