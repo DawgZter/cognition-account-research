@@ -79,8 +79,10 @@ export async function startResearch(domain: string, deliver: ResearchDelivery, o
     const retryAfterSeconds = Math.max(1, Math.ceil((Date.parse(admission.held.until) - Date.now()) / 1000));
     return { ok: false, domain, status: 409, error: REEVALUATION_OPEN(domain, Math.ceil(retryAfterSeconds / 60)), retryAfterSeconds };
   }
-  // Drafts are no part of research. They follow it only when the request says the rep asked for both,
-  // which neither the account page nor the Slack card does. The scripted pass has no model to draft with.
+  // Drafts are no part of research. They follow it only when the request says the rep asked for both: the
+  // entry page's “Research and draft outreach”, the same button on the Slack card, or a caller of the
+  // route that posts `outreach: true`. A refresh from an account page and the card's plain button never
+  // do. The scripted pass has no model to draft with.
   const drafts = options.outreach === true && choice.mode === 'agent';
   const message = requestFor(domain, run.kind) + (drafts ? DRAFTS_AFTER_RESEARCH : '');
   try {

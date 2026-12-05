@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test lib/model.test.ts lib/live.test.ts lib/live-model.test.ts lib/semantic.test.ts lib/outreach.test.ts lib/ranking.test.ts lib/domain-preview.test.ts",
+    "test": "node --test lib/model.test.ts lib/live.test.ts lib/live-model.test.ts lib/semantic.test.ts lib/outreach.test.ts lib/ranking.test.ts lib/domain-preview.test.ts lib/review.test.ts",
     "smoke": "node scripts/smoke.mjs",
     "typecheck": "tsc --noEmit"
   },

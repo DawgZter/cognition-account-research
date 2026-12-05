@@ -194,8 +194,9 @@ const UNREADABLE = 'The saved drafts could not be read.';
 const reply = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 
 // A browser says where a request came from, and a page on another site cannot say otherwise. A request
-// with neither header is not from a page at all. The same rule guards account search (lib/semantic.ts).
-function fromAnotherSite(request: Request) {
+// with neither header is not from a page at all. The same rule guards account search (lib/semantic.ts)
+// and the send review (lib/review.ts).
+export function fromAnotherSite(request: Request) {
   const site = request.headers.get('sec-fetch-site');
   if (site) return site !== 'same-origin';
   const origin = request.headers.get('origin');

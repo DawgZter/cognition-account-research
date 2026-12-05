@@ -9,6 +9,7 @@ import { AccountSearch, ContactLabel, CopyButton, RefreshButton, RefreshStatus, 
 import { Line, RailGlyph } from './icons.tsx';
 import { LivePoller, LiveRefreshButton } from './live-client.tsx';
 import { Mark, Stay, type Keep } from './parts.tsx';
+import { SendReview } from './review-client.tsx';
 
 export type Search = Promise<Record<string, string | string[] | undefined>>;
 // Reads the parts of the address every view understands. Unknown filters fall back to the full list.
@@ -61,6 +62,10 @@ export function AppShell({ children, m, home }: { children: ReactNode; m?: Model
           learn whether the record has moved on since the page was rendered. */}
       {m && !m.live && <RefreshSync href={m.to('activity', 'replay')} snapshot={m.account.snapshot} />}
       {m?.live && <LivePoller active={m.live.reading} version={m.live.version} stateHref={m.live.stateHref} />}
+      {/* A rep who asked for drafts with the research is shown the review of the draft here when it is
+          ready, and sends from it. It draws nothing until then, and asks nothing in a browser that is
+          no rep's. A read-only copy has no agent to make a review. */}
+      {m?.live && !m.live.unavailable && <SendReview href={m.base + '/review'} active={m.live.active} />}
     </>
   );
 }

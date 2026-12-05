@@ -72,6 +72,65 @@ export function domainsIn(text: string): string[] {
   return found;
 }
 
+// ---------------------------------------------------------------- Drafts asked for with the research
+// A mention that names a domain gets its card with no model (agent/channels/slack.ts), so whether the rep
+// also asked for outreach drafts is read here, from the words: “research ramp.com and draft outreach”.
+// It decides one thing, which buttons the card offers. Nothing is started by it, and the button for
+// research alone is always beside the one for both, so a wrong reading costs the rep nothing. Slack's own
+// markup and anything that reads as a site are left out first, so a company called outreach.io asks for none.
+//
+// The words can say one of two things, or nothing. `drafts`: research and drafts. `research`: research
+// alone, said outright, as in “research only” or “no drafts”. That second one matters when it comes after
+// the first: a rep who asked for drafts and then says research only has taken the ask back.
+const DRAFTS_ASKED = /\b(?:draft(?:s|ed|ing)?|outreach|write\s+(?:\S+\s+){0,3}?(?:e-?mail|note|message))\b/i;
+const DRAFTS_DECLINED = /\b(?:no|not|without|don['’]?t|skip)\s+(?:\S+\s+){0,2}?(?:draft|outreach|e-?mail)/i;
+const RESEARCH_ONLY = /\b(?:research\s+(?:only|alone)|(?:only|just)\s+(?:the\s+)?research|no\s+(?:more\s+)?(?:drafts?|outreach)|without\s+(?:the\s+|any\s+)?(?:drafts?|outreach)|(?:don['’]?t|do\s+not|skip)\s+(?:the\s+)?(?:draft(?:s|ing)?|outreach))\b/i;
+export type DraftWords = 'drafts' | 'research' | null;
+export function draftWords(text: string): DraftWords {
+  const words = text.replace(/<[^<>]*>/g, ' ').replace(/\S+\.[a-z]{2,}\S*/gi, ' ');
+  if (RESEARCH_ONLY.test(words)) return 'research';
+  return DRAFTS_ASKED.test(words) && !DRAFTS_DECLINED.test(words) ? 'drafts' : null;
+}
+export const draftsAsked = (text: string) => draftWords(text) === 'drafts';
+
+// ---------------------------------------------------------------- An ask that waits for its company
+// “Research Acme and draft outreach” names no domain, so no card can carry the ask yet. The agent asks
+// which company is meant, and the rep's answer is often a domain and nothing else, or “the first one”.
+// Neither repeats the ask, and the card for a domain is posted with no model, from the words of that one
+// message. So what a rep's words said about drafts is kept here while their company is being found, and
+// the card reads it when it is opened, whichever way the domain arrives (openAccount).
+//
+// It is kept for one rep in one thread: the document is named by both, and holds both. A colleague who
+// names the domain in the same thread, or the same rep in another thread, finds nothing. It lasts half an
+// hour, which is longer than finding a company takes, and it is used up by the card it reaches. The rep's
+// later word replaces the earlier one, so “research only” after an ask for drafts takes the ask back.
+//
+// Like the card's buttons it starts nothing. It decides which buttons the card offers, and a press decides
+// what runs.
+export const PENDING_ASK_MS = 30 * 60_000;
+type PendingAsk = { v: 1; wants: 'drafts' | 'research'; channelId: string; threadTs: string; userId: string; at: string; usedAt?: string };
+type AskPlace = { channelId: string; threadTs: string };
+const askDocument = (place: AskPlace, userId: string) => `slack-asks/${threadKey(place.channelId, place.threadTs)}-${userId.toLowerCase().replace(/[^a-z0-9]+/g, '')}`;
+// Keeps what this message's words say about drafts, when they say anything. A message that says nothing
+// of them leaves an earlier ask as it stands.
+export async function keepAsk(place: AskPlace, userId: string | undefined, text: string, nowMs = Date.now()): Promise<DraftWords> {
+  const wants = draftWords(text);
+  if (!wants || !userId) return null;
+  await updateDocument<PendingAsk>(askDocument(place, userId), () => ({ v: 1, wants, channelId: place.channelId, threadTs: place.threadTs, userId, at: new Date(nowMs).toISOString() }));
+  return wants;
+}
+// What this rep last said about drafts in this thread, while it still stands. It reads and changes nothing.
+export async function pendingAsk(place: AskPlace, userId: string | undefined, nowMs = Date.now()): Promise<DraftWords> {
+  if (!userId) return null;
+  const ask = await readDocument<PendingAsk>(askDocument(place, userId));
+  const stands = ask && !ask.usedAt && ask.channelId === place.channelId && ask.threadTs === place.threadTs && ask.userId === userId && nowMs - Date.parse(ask.at) <= PENDING_ASK_MS;
+  return ask && stands ? ask.wants : null;
+}
+// The ask has reached its card, and no later card inherits it.
+export async function clearAsk(place: AskPlace, userId: string | undefined) {
+  if (userId) await updateDocument<PendingAsk>(askDocument(place, userId), (current) => (!current || current.usedAt ? false : { ...current, usedAt: now() }));
+}
+
 // ---------------------------------------------------------------- The thread's record
 // What a thread remembers about its account. It is a shared document beside the accounts
 // (slack-threads/<channel>-<thread>), so every server instance and the durable follower read the same one.
@@ -102,6 +161,10 @@ export type Thread = {
   plain?: boolean;
   // Why the last request to start research was refused.
   note?: string;
+  // The rep who named the account asked for outreach drafts with the research, so the card offers the
+  // button that starts both. It is what was asked and starts nothing: only a press does. It is dropped
+  // once a press has started a run, so the card a finished run leaves offers a plain refresh again.
+  drafts?: boolean;
   // The clicks on Research or Refresh this card has taken, oldest first, each under Slack's own id for
   // the click (its trigger_id). One click delivered again carries the same id, is found here and starts
   // nothing. A new click, such as a Refresh once the run has closed, carries a new one. `by` is the
@@ -156,9 +219,21 @@ export type Opened =
   | { posted: true; thread: Thread; follow?: string }
   // Nothing was posted: this message was already handled, or the thread already has its account.
   | { posted: false; thread: Thread | null; reason: 'duplicate' | 'bound' };
-export async function openAccount(slack: SlackCall, place: Place & { mentionTs: string; userId?: string }, domain: string): Promise<Opened> {
+// Whether the card offers research and drafts as one button is settled here, for every way a card is
+// opened, from three things in this order:
+//   `said`    what the words of the message that named the account say (draftWords). The channel passes it
+//             for a message it answers with no model.
+//   the ask   what this rep last said about drafts in this thread, while their company was being found
+//             (pendingAsk). So a reply that is a domain and nothing else still carries an ask made earlier,
+//             and “research only” said since takes it back.
+//   `drafts`  the agent's word that the rep asked for drafts, from its tool. It is asked last: where the
+//             rep's own words are on record, they decide.
+// A standing ask is used up by the card it reaches. A card that was not posted leaves it standing.
+export async function openAccount(slack: SlackCall, place: Place & { mentionTs: string; userId?: string; drafts?: boolean; said?: DraftWords }, domain: string): Promise<Opened> {
   const key = threadKey(place.channelId, place.threadTs);
   const claim = randomUUID();
+  const standing = await pendingAsk(place, place.userId).catch(() => null);
+  const drafts = (place.said ?? standing ?? (place.drafts ? 'drafts' : null)) === 'drafts';
   // The change can be applied more than once (see updateDocument), so each attempt decides afresh.
   const outcome: { reason: 'duplicate' | 'bound' } = { reason: 'bound' };
   const claimed = await updateDocument<Thread>(documentOf(key), (current) => {
@@ -172,12 +247,12 @@ export async function openAccount(slack: SlackCall, place: Place & { mentionTs: 
       outcome.reason = 'bound';
       return false;
     }
-    return { key, domain, channelId: place.channelId, threadTs: place.threadTs, teamId: place.teamId, mentionTs: place.mentionTs, claim, askedBy: place.userId, state: 'open', updatedAt: now() };
+    return { key, domain, channelId: place.channelId, threadTs: place.threadTs, teamId: place.teamId, mentionTs: place.mentionTs, claim, askedBy: place.userId, state: 'open', ...(drafts ? { drafts: true } : {}), updatedAt: now() };
   });
   if (claimed?.claim !== claim) return { posted: false, thread: claimed, reason: outcome.reason };
 
   const account = await readAccount(domain);
-  const sent = await send(slack, 'chat.postMessage', { channel: place.channelId, thread_ts: place.threadTs, unfurl_links: false, unfurl_media: false }, domain, account, {}).catch((error): Sent => ({ ok: false, error: String((error as Error)?.message ?? error), gone: false }));
+  const sent = await send(slack, 'chat.postMessage', { channel: place.channelId, thread_ts: place.threadTs, unfurl_links: false, unfurl_media: false }, domain, account, { drafts }).catch((error): Sent => ({ ok: false, error: String((error as Error)?.message ?? error), gone: false }));
   if (!sent.ok || !sent.ts) {
     // No card, so the thread holds no account and the rep can name it again.
     await changeThread(key, (thread) => {
@@ -193,6 +268,9 @@ export async function openAccount(slack: SlackCall, place: Place & { mentionTs: 
     if (saved.claim !== claim) return false;
     Object.assign(saved, { messageTs: sent.ts, shown: fingerprint(sent.message), plain: sent.plain || undefined, state: follow ? 'following' : 'open', follower: follow, runId: follow ? account!.run.id : undefined });
   });
+  // The card is posted, so what the rep said while their company was being found has reached it. A card
+  // opened later for this rep in this thread starts from that message's own words.
+  if (standing) await clearAsk(place, place.userId).catch(() => undefined);
   return { posted: true, thread: thread!, follow };
 }
 
@@ -201,7 +279,9 @@ export async function openAccount(slack: SlackCall, place: Place & { mentionTs: 
 const CLICKS_KEPT = 20;
 export type Confirmed =
   // A run is open for the account, started by this click or already at work. `follow` names the follower to start.
-  | { ok: true; started: boolean; thread: Thread; follow: string }
+  // `drafts` is set when this click started the run and the run was asked for outreach drafts too: it
+  // names that run and the moment it began.
+  | { ok: true; started: boolean; thread: Thread; follow: string; drafts?: { runId: string; since: string } }
   // No run was started. The card says why, unless `reason` is given: then the click was not one to act
   // on, and nothing was started, sent to Slack or changed.
   //   repeat  the card had already taken this click, and Slack delivered it again
@@ -210,7 +290,11 @@ export type Confirmed =
   | { ok: false; error: string; reason?: 'repeat' | 'stale' };
 // `action` is Slack's id for the click, the same on every delivery of it. A click that carries none
 // cannot be told from its own repeat, so a caller that can be reached twice always passes one.
-export async function confirmResearch(slack: SlackCall, place: Place & { messageTs: string; userId?: string; action?: string }, domain: string, deliver: ResearchDelivery): Promise<Confirmed> {
+//
+// `options.outreach` is true for a press on the button that asks for outreach drafts with the research,
+// and for nothing else. It is handed to startResearch as the entry page's combined request is
+// (agent/channels/research.ts), so the run is asked for the same work whichever way in it came by.
+export async function confirmResearch(slack: SlackCall, place: Place & { messageTs: string; userId?: string; action?: string }, domain: string, deliver: ResearchDelivery, options: { outreach?: boolean } = {}): Promise<Confirmed> {
   const key = threadKey(place.channelId, place.threadTs);
   const by = randomUUID();
   // The click is taken in one step with the check that it may be, so two deliveries of it that land
@@ -236,18 +320,24 @@ export async function confirmResearch(slack: SlackCall, place: Place & { message
   });
   if (click.outcome === 'stale') return { ok: false, reason: 'stale', error: `This message is not the card this thread keeps for ${domain}.` };
   if (click.outcome === 'repeat') return { ok: false, reason: 'repeat', error: 'This click was already taken.' };
-  const started = await startResearch(domain, deliver);
+  const started = await startResearch(domain, deliver, { outreach: options.outreach === true });
   const account = await readAccount(domain);
   const follow = started.ok ? randomUUID() : undefined;
   const note = started.ok ? undefined : started.error;
-  const sent = await send(slack, 'chat.update', { channel: place.channelId, ts: place.messageTs }, domain, account, { plain: held?.plain, note });
+  // A start that was refused leaves the card offering what it offered. One that was taken has used the
+  // ask up: the run is open, and the card it leaves behind offers a plain refresh.
+  const drafts = started.ok ? undefined : held?.drafts;
+  const sent = await send(slack, 'chat.update', { channel: place.channelId, ts: place.messageTs }, domain, account, { plain: held?.plain, note, drafts });
   const thread = await changeThread(key, (saved) => {
     saved.note = note;
     if (sent.ok) Object.assign(saved, { shown: fingerprint(sent.message), plain: sent.plain || undefined });
-    if (started.ok) Object.assign(saved, { state: 'following', follower: follow, runId: started.run.id, startedBy: place.userId });
+    if (started.ok) Object.assign(saved, { state: 'following', follower: follow, runId: started.run.id, startedBy: place.userId, drafts: undefined });
   });
   if (!started.ok) return { ok: false, error: started.error };
-  return { ok: true, started: started.started, thread: thread!, follow: follow! };
+  // Drafts follow only a run this click started and that was asked for them: a run someone else already
+  // had open was not, and neither is one on a server with no model to draft with.
+  const asked = started.started && started.drafts ? { drafts: { runId: started.run.id, since: started.run.startedAt } } : {};
+  return { ok: true, started: started.started, thread: thread!, follow: follow!, ...asked };
 }
 
 // The rep turned the offer down. Only an offer can be dismissed: a card that shows a saved account stays.
@@ -295,8 +385,10 @@ export async function syncAccount(slack: SlackCall, key: string, follower: strin
   const account = await readAccount(thread.domain);
   if (!account) return { done: true, updated: false, reason: 'No account record.' };
   let updated = false;
-  if (fingerprint(accountMessage(thread.domain, account, { plain: thread.plain })) !== thread.shown) {
-    const sent = await send(slack, 'chat.update', { channel: thread.channelId, ts: thread.messageTs }, thread.domain, account, { plain: thread.plain });
+  // An ask for drafts that no press has taken up yet stays on the card, also when a run someone else
+  // started closes under it.
+  if (fingerprint(accountMessage(thread.domain, account, { plain: thread.plain, drafts: thread.drafts })) !== thread.shown) {
+    const sent = await send(slack, 'chat.update', { channel: thread.channelId, ts: thread.messageTs }, thread.domain, account, { plain: thread.plain, drafts: thread.drafts });
     if (!sent.ok) {
       if (!sent.gone) return { done: false, updated: false, reason: sent.error };
       await releaseCard(key, follower);

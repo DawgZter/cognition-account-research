@@ -49,6 +49,13 @@ export const UNMENTIONED = [
   'If it is not meant for you, or you cannot tell, take no action because of it: no tool, no search, no delegation and no text. If you were in the middle of work in this conversation, carry on with that work as before. Otherwise call no_reply and do nothing else.',
   'If it is clearly meant for you, handle it as the rest of this guidance describes.',
 ].join(' ');
+// The rep asked for outreach drafts along with the research. One text for every way a card is opened from
+// a turn, because the ask is often made before the company is settled: “research Acme and draft outreach”,
+// then the agent's question, then “the first one”. The pick carries none of it, so the agent hands the ask
+// to the card with the domain. It starts nothing. The card then offers one button for both, beside the one
+// for research alone, and what a rep presses is what runs (confirmResearch in lib/slack-account.ts).
+export const DRAFTS_WITH_CARD =
+  'Give open_account_card `outreach: true` when the rep asked for outreach drafts, an email or a LinkedIn note along with the research, in this message or in an earlier one of this conversation, such as “research Acme and draft outreach” said before you asked which company they meant. The ask holds through your question and their pick, so never ask for it again. Leave `outreach` out when they asked for research alone, and pass nothing else. It drafts nothing and starts nothing: the card then offers research and drafts as one button, and the rep is shown the review of the draft when it is ready.';
 // A company asked for by name, with no domain, in a thread that has no account. One text for every way
 // such a message arrives: a mention or a direct message (WITHOUT_DOMAIN in agent/channels/slack.ts) and
 // a message that mentions nobody (WITHOUT_ACCOUNT below). The ways in used to carry rules of their own,
@@ -65,7 +72,8 @@ export const FIND_COMPANY = [
   'Every domain you offer is one the results show: the site of a result’s url when that page is the company’s own, or a domain a result’s title or excerpt gives as the company’s site. Never give a domain from memory and never make one from the name. A company whose own domain no result shows is offered without one, and you say that its domain did not come up.',
   'Offering opens no card: a company you found is not yet the one the rep means.',
   'When the rep answers with a correction or more detail, such as “no, the insurtech one”, call public_search again with it and offer again.',
-  'When the rep picks a company you offered in this conversation, with “yes”, “the first one”, its name or its domain, call open_account_card with the domain you offered for it and nothing else. When they answer with a website domain of their own, call it with that domain. When the one they pick has no domain from the results, ask for its domain.',
+  'When the rep picks a company you offered in this conversation, with “yes”, “the first one”, its name or its domain, call open_account_card with the domain you offered for it. When they answer with a website domain of their own, call it with that domain. When the one they pick has no domain from the results, ask for its domain.',
+  DRAFTS_WITH_CARD,
   'The card is posted in this thread and is the whole answer: your turn ends when it is posted. It researches nothing. Research starts only when the rep presses the button on the card, so never say research has started.',
   'When a pick arrives and this conversation shows no companies you offered, say so in one sentence and ask for the company’s name or domain again.',
   'When public_search answers with searched false, say that you could not search just now and ask for the company’s website domain. When it ran and no result fits what the rep described, say that the search did not find the company, and ask for its domain or for something more that tells it apart. Never guess a domain.',
@@ -77,7 +85,7 @@ export const NO_ACCOUNT_LIMITS =
 // a thread nobody opened an account in.
 export const WITHOUT_ACCOUNT = [
   'The thread this message is in has no account.',
-  'If the message clearly asks you to research, look into or open one company and gives its website domain, call open_account_card with that domain and nothing else. It posts the account’s card under the message, and the card is the whole answer: your turn ends when it is posted. It researches nothing. Research starts only when the rep presses the button on the card, so never say research has started.',
+  'If the message clearly asks you to research, look into or open one company and gives its website domain, call open_account_card with that domain. It posts the account’s card under the message, and the card is the whole answer: your turn ends when it is posted. It researches nothing. Research starts only when the rep presses the button on the card, so never say research has started.',
   FIND_COMPANY,
   'If it names more than one company, say that each needs a message of its own.',
   'Anything else that is clearly put to you, answer in a sentence or two of plain text.',
@@ -97,7 +105,11 @@ export const heardAuth = <Auth extends { readonly attributes: Attributes }>(auth
 export type TurnAuth = { readonly authenticator?: string; readonly attributes?: Readonly<Record<string, unknown>> } | null | undefined;
 // `opened` ends the turn: the card is the answer. Otherwise `note` tells the agent what to say.
 export type CardFromTurn = { opened: boolean; note: string };
-export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain: string, follow: (key: string, follower: string) => Promise<unknown>): Promise<CardFromTurn> {
+// `options.drafts` is the agent's word that the rep asked for outreach drafts with the research. It
+// decides which buttons the card offers, and nothing else, and only where the rep's own words say nothing:
+// what the rep whose message this turn is for said about drafts in this thread is on record, and the
+// card reads that first (openAccount in lib/slack-account.ts).
+export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain: string, follow: (key: string, follower: string) => Promise<unknown>, options: { drafts?: boolean } = {}): Promise<CardFromTurn> {
   const attributes: Readonly<Record<string, unknown>> = auth?.authenticator === 'slack-webhook' ? (auth.attributes ?? {}) : {};
   const named = (name: string) => (typeof attributes[name] === 'string' && attributes[name] ? (attributes[name] as string) : undefined);
   const channelId = named('channel_id');
@@ -111,7 +123,7 @@ export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain:
   const bound = await threadAccount(channelId, threadTs);
   if (bound) return { opened: false, note: another(bound.domain) };
   try {
-    const opened = await openAccount(slack, { channelId, threadTs, teamId: named('team_id'), mentionTs: named(MESSAGE_TS) ?? threadTs, userId: named('user_id') }, domain);
+    const opened = await openAccount(slack, { channelId, threadTs, teamId: named('team_id'), mentionTs: named(MESSAGE_TS) ?? threadTs, userId: named('user_id'), drafts: options.drafts === true }, domain);
     // The same message, taken twice: its card is already there.
     if (!opened.posted) return opened.reason === 'duplicate' ? { opened: true, note: `The card for ${domain} was already posted for this message.` } : { opened: false, note: another(opened.thread?.domain) };
     // A run someone else started is filling the record, so the card is kept current, as after a mention.

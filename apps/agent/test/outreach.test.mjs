@@ -817,11 +817,15 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.match(start, /startResearch\(domain: string, deliver: ResearchDelivery, options: \{ outreach\?: boolean \} = \{\}\)/);
   assert.match(start, /const drafts = options\.outreach === true && choice\.mode === 'agent';/);
   assert.match(start, /requestFor\(domain, run\.kind\) \+ \(drafts \? DRAFTS_AFTER_RESEARCH : ''\)/);
-  // Nothing else adds that sentence, and the Slack card starts research with no options at all.
+  // Nothing else adds that sentence. The Slack card asks for drafts through the same option and only the
+  // literal `true`, and the one thing that makes it true is which of the card's two buttons was pressed:
+  // Slack's own id for the click, never anything a message said (test/outreach-intent.test.mjs holds the flow).
   assert.deepEqual(naming(/\bDRAFTS_AFTER_RESEARCH\b/), ['lib/outreach-tools.ts', 'lib/research-start.ts']);
   assert.deepEqual(naming(/\bstartResearch\(/), ['agent/channels/research.ts', 'lib/research-start.ts', 'lib/slack-account.ts']);
-  assert.match(readFileSync(join(libDir, 'slack-account.ts'), 'utf8'), /await startResearch\(domain, deliver\);/);
-  assert.doesNotMatch(readFileSync(join(libDir, 'slack-account.ts'), 'utf8') + text('channels', 'slack.ts'), /outreach\s*:|DRAFTS_AFTER_RESEARCH/);
+  assert.match(readFileSync(join(libDir, 'slack-account.ts'), 'utf8'), /await startResearch\(domain, deliver, \{ outreach: options\.outreach === true \}\);/);
+  assert.match(text('channels', 'slack.ts'), /const withDrafts = action\.actionId === ACTION\.draft;\n    const confirmed = await confirmResearch\(.*, \{ outreach: withDrafts \}\);/);
+  assert.equal(text('channels', 'slack.ts').match(/\boutreach: /g).length, 1);
+  assert.doesNotMatch(readFileSync(join(libDir, 'slack-account.ts'), 'utf8') + text('channels', 'slack.ts'), /DRAFTS_AFTER_RESEARCH/);
   assert.equal(requestedDomain('Research the account at domain example.com. This is the first pass for this account.' + DRAFTS_AFTER_RESEARCH), 'example.com');
   for (const ask of [{}, { person: 'ada-lovelace', note: 'Keep it short.' }, { feedback: 'Shorter.' }]) assert.equal(requestedDomain(outreachRequest('example.com', ask)), undefined);
   assert.match(outreachRequest('example.com', { person: 'ada-lovelace' }), /^The rep asks for outreach drafts for the account example\.com, to the person with key ada-lovelace: .* Do not research\./);

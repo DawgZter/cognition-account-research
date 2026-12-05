@@ -14,6 +14,11 @@ const initial: StartState = {};
 // `saved` is the hosted copy's form: it opens research that is already saved and starts none.
 // `logoClient` is the Logo Link client id the account pages use, passed by the server. With it the company
 // typed into the field is previewed with its logo, and without it with its letter.
+//
+// Where research can be started there are two ways to ask. “Research” is research alone. “Research and
+// draft” asks for outreach drafts with it, in the same request: the rep is then shown the review of the
+// draft on the account's page when it is ready, and sends it from there. Which was pressed goes with the
+// form as the pressed button's own value, so Enter in the field is research alone.
 export function DomainForm({ autoFocus, saved, example = 'vercel.com', logoClient }: { autoFocus?: boolean; saved?: boolean; example?: string; logoClient?: string }) {
   const [state, action, pending] = useActionState(startResearch, initial);
   // The preview listens to the field and nothing more. The field stays the browser's own, and the form is
@@ -57,6 +62,11 @@ export function DomainForm({ autoFocus, saved, example = 'vercel.com', logoClien
           <button className="btn primary" disabled={pending}>
             {saved ? (pending ? 'Opening…' : 'Open') : pending ? 'Starting…' : 'Research'}
           </button>
+          {!saved && (
+            <button className="btn" name="outreach" value="1" disabled={pending} aria-label="Research and draft outreach" title="Research the account and draft outreach to review and send">
+              Research and draft
+            </button>
+          )}
         </div>
         <DomainLockup preview={preview} client={logoClient} tell={tell} />
       </div>

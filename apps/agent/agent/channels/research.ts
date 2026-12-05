@@ -12,6 +12,9 @@ import { failure, reply } from 'eve/events';
 import { deeplineStatus, playStatus } from '../../lib/deepline.ts';
 import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
+// Who asked for drafts with a run, kept so their account page can open the review when it has closed
+// (lib/outreach-intent.ts), and the browser session that says who that is (lib/rep-session.ts).
+import { recordIntent } from '../../lib/outreach-intent.ts';
 import { peopleLimit } from '../../lib/people.ts';
 // A re-evaluation records the recommended outreach again from the saved record. It is no research run:
 // lib/reevaluate.ts says what bounds it.
@@ -20,6 +23,7 @@ import { contactAllowance, orgChartSource, photoPassMode, settleRun } from '../.
 // Admission, the daily limit and the wording of the request live in lib/research-start.ts, because the
 // Slack channel starts runs too and must start them the same way.
 import { dailyRuns, notReady, researchKey, startResearch } from '../../lib/research-start.ts';
+import { sessionRep } from '../../lib/rep-session.ts';
 import { githubAllowance, githubStatus, sourceAllowance } from '../../lib/signals.ts';
 import { storeKind } from '../../lib/store.ts';
 import { theOrgStatus } from '../../lib/theorg.ts';
@@ -121,7 +125,7 @@ export default defineChannel<SessionState, { state: SessionState }, AccountTarge
     POST('/eve/v1/research', async (request, { from }) => {
       const caller = await authenticate(request);
       if (caller instanceof Response) return caller;
-      const body = (await request.json().catch(() => null)) as { domain?: unknown; outreach?: unknown; reevaluate?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { domain?: unknown; outreach?: unknown; reevaluate?: unknown; session?: unknown } | null;
       const result = normalizeDomain(body?.domain);
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
       const domain = result.domain;
@@ -136,14 +140,26 @@ export default defineChannel<SessionState, { state: SessionState }, AccountTarge
         if (!asked.started) return json({ ok: true, domain, reevaluation: asked.id, started: false });
         return json({ ok: true, domain, reevaluation: asked.id, started: true, sessionId: asked.sessionId, model: asked.model }, 202);
       }
+      // The entry page's “Research and draft outreach” posts the browser's session with the request: it
+      // says which rep asked, so that rep's page opens the review when the run has closed. The rep is read
+      // from this server's own record of the session and never from the request. A session that does not
+      // stand starts nothing, so a rep is never left waiting for a review that cannot be made for them.
+      // A caller with no session, such as one that posts `outreach: true` by hand, is owed no review.
+      const rep = body?.session === undefined ? null : await sessionRep(body.session);
+      if (body?.session !== undefined && !rep)
+        return json({ ok: false, domain, error: 'This browser is not linked to you, or its link has ended. Nothing was started. In Slack, send the app “connect web” and open the link it shows you.' }, 401);
       // Readiness, the daily limit and admission under the account's lock are startResearch's. Drafts
-      // follow research only when this request says the rep asked for both, which the account page never does.
+      // follow research only when this request says the rep asked for both: the entry page's combined
+      // button does, and a refresh from an account page never does.
       // The run's id makes a retried request the same message, never a second turn.
       // The address is the account on this release, so the run happens on the code and settings that admitted it.
       const started = await startResearch(domain, (message, run) => from(sessionAddress(domain)).send(message, { auth: null, idempotencyKey: researchKey(run), state: { runId: run.id } }), { outreach: body?.outreach === true });
       if (!started.ok) return json({ ok: false, domain, error: started.error }, started.status);
       if (!started.started) return json({ ok: true, domain, started: false, sessionId: started.run.sessionId });
-      return json({ ok: true, domain, started: true, sessionId: started.sessionId, mode: started.mode, model: started.model, ...(body?.outreach === true ? { outreach: started.drafts } : {}) }, 202);
+      // Kept only for a run this request started and that was asked for drafts. Failing to keep it loses
+      // the automatic review and nothing else: the run is at work, and the answer says which.
+      const review = rep && started.drafts ? await recordIntent(domain, { id: started.run.id, origin: 'web', rep, place: { channelId: 'web' } }).then(() => true, () => false) : false;
+      return json({ ok: true, domain, started: true, sessionId: started.sessionId, mode: started.mode, model: started.model, ...(body?.outreach === true ? { outreach: started.drafts } : {}), ...(rep ? { review } : {}) }, 202);
     }),
     // There is no route that starts or carries on the org chart photo pass. One used to sit here as a
     // "resume", and it was not one: called for any saved account with rows waiting, it started a new pass

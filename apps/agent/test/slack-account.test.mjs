@@ -20,7 +20,7 @@ const research = await import('../lib/research.ts');
 const { requestFor, researchKey, startResearch } = await import('../lib/research-start.ts');
 const { ACTION, STALLED_MS, accountUrl, fingerprint, progress, proposal, report, shownDate, stalled } = await import('../lib/slack-report.ts');
 const { confirmResearch, dismissOffer, domainsIn, followFor, openAccount, readThread, syncAccount, threadAccount, threadKey } = await import('../lib/slack-account.ts');
-const { FIND_COMPANY, MESSAGE_TS, NO_ACCOUNT_LIMITS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, openCardFromTurn, overheard } = await import('../lib/slack-ambient.ts');
+const { DRAFTS_WITH_CARD, FIND_COMPANY, MESSAGE_TS, NO_ACCOUNT_LIMITS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, openCardFromTurn, overheard } = await import('../lib/slack-ambient.ts');
 const { modelChoice } = await import('../lib/model.ts');
 const { botCall, slackApiBase } = await import('../lib/slack-api.ts');
 
@@ -934,8 +934,15 @@ test('a company named without its domain is searched for, offered and opened onl
   // Finding a company opens nothing. The rep's plain answer does, in the same thread, and the card is
   // still only the offer: research waits for its button.
   assert.match(FIND_COMPANY, /Offering opens no card/);
-  assert.match(FIND_COMPANY, /When the rep picks a company you offered in this conversation, with “yes”, “the first one”, its name or its domain, call open_account_card with the domain you offered for it and nothing else\./);
+  assert.match(FIND_COMPANY, /When the rep picks a company you offered in this conversation, with “yes”, “the first one”, its name or its domain, call open_account_card with the domain you offered for it\./);
   assert.match(FIND_COMPANY, /The card is posted in this thread and is the whole answer: your turn ends when it is posted\. It researches nothing\. Research starts only when the rep presses the button on the card, so never say research has started\./);
+  // An ask for drafts made with the research holds through the question and the pick: the agent hands it
+  // to the card with the domain, is told not to ask for it again, and passes nothing else. It starts
+  // nothing, like the card itself.
+  assert.ok(FIND_COMPANY.includes(DRAFTS_WITH_CARD));
+  assert.match(DRAFTS_WITH_CARD, /^Give open_account_card `outreach: true` when the rep asked for outreach drafts, an email or a LinkedIn note along with the research, in this message or in an earlier one of this conversation/);
+  assert.match(DRAFTS_WITH_CARD, /The ask holds through your question and their pick, so never ask for it again\. Leave `outreach` out when they asked for research alone, and pass nothing else\./);
+  assert.match(DRAFTS_WITH_CARD, /It drafts nothing and starts nothing: /);
   // A “yes” with nothing before it, as a new direct message outside the thread arrives, is answered as that.
   assert.match(FIND_COMPANY, /When a pick arrives and this conversation shows no companies you offered, say so in one sentence/);
   // A search that did not run, or found nothing that fits, is said as that, and no domain is made up.
@@ -1048,7 +1055,10 @@ test('a question in a thread searches fast and saves nothing, and research searc
   assert.match(UNMENTIONED, /If you were in the middle of work in this conversation, carry on with that work as before\. Otherwise call no_reply and do nothing else\./);
   assert.doesNotMatch(UNMENTIONED + WITHOUT_ACCOUNT + slack, /When you cannot tell, answer/);
   // Where the thread has no account, a clear request for a company gets its card and nothing more.
-  assert.match(WITHOUT_ACCOUNT, /clearly asks you to research, look into or open one company and gives its website domain, call open_account_card with that domain and nothing else/);
+  assert.match(WITHOUT_ACCOUNT, /clearly asks you to research, look into or open one company and gives its website domain, call open_account_card with that domain\. It posts the account’s card under the message/);
+  // The one other thing the card can be given is the rep's ask for drafts with the research, by the text
+  // every way in shares.
+  assert.ok(WITHOUT_ACCOUNT.includes(DRAFTS_WITH_CARD));
   assert.match(WITHOUT_ACCOUNT, /It researches nothing\. Research starts only when the rep presses the button on the card, so never say research has started\./);
   assert.match(WITHOUT_ACCOUNT, /Never guess a domain\./);
   assert.match(WITHOUT_ACCOUNT, /You hold no account here, so call no research tool and delegate to nobody\./);

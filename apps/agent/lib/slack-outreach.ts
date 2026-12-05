@@ -28,11 +28,14 @@
 import type { Http } from './gmail.ts';
 import { outreachContact } from './outreach.ts';
 import { gmailSignIn, linkedinSeat, mailboxOf, type AccountDeps, type Actor } from './outreach-accounts.ts';
-import { actOnOffer, prepareOffer, settingsOf, type Act, type Ask, type DeliveryDeps, type Offer, type Outcome } from './outreach-delivery.ts';
+import { actOnOffer, prepareFirst, prepareOffer, settingsOf, whyNoReview, type Act, type Ask, type DeliveryDeps, type Offer, type Outcome } from './outreach-delivery.ts';
+import { intentOf, moveIntent, type Intent } from './outreach-intent.ts';
+import { createLink } from './rep-session.ts';
 import { channelAllowed, threadAccount, type SlackCall } from './slack-account.ts';
 import type { TurnAuth } from './slack-ambient.ts';
 import { mockPort } from './slack-api.ts';
-import { shownDate, type Block, type SlackMessage } from './slack-report.ts';
+import { accountOrigin, shownDate, type Block, type SlackMessage } from './slack-report.ts';
+import { readAccount } from './store.ts';
 import { linkedinSlug, profileUrl, type Conversation, type Member } from './unipile.ts';
 
 // The controls a review carries. Their clicks arrive at the Slack channel's `onInteraction`.
@@ -58,7 +61,8 @@ const PRESS: Record<string, Act | 'fresh' | 'discard'> = {
   [OUTREACH_ACTION.discard]: 'discard',
 };
 
-export type OutreachDeps = DeliveryDeps & { http?: Http; signIn?: (actor: Actor) => ReturnType<typeof gmailSignIn>; accounts?: AccountDeps };
+// `webLink` stands in for the store when a test wants to see the link a rep is shown.
+export type OutreachDeps = DeliveryDeps & { http?: Http; signIn?: (actor: Actor) => ReturnType<typeof gmailSignIn>; accounts?: AccountDeps; webLink?: (actor: Actor) => Promise<{ code: string }> };
 const accountsOf = (deps: OutreachDeps): AccountDeps => deps.accounts ?? { env: deps.env };
 const signInFor = (deps: OutreachDeps, actor: Actor) => (deps.signIn ? deps.signIn(actor) : gmailSignIn(actor, accountsOf(deps)));
 const said = (error: unknown) => String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 200);
@@ -209,6 +213,15 @@ export const signInCard = (url: string): SlackMessage => ({
   blocks: [section('*Connect Gmail*\nOnly you see this. Sign in with the mailbox you send from.'), { type: 'actions', elements: [linkButton('Connect Gmail', url)] }],
 });
 
+// A rep's own link to the web app. Only they are shown it, and it opens the app as them once
+// (lib/rep-session.ts). The code rides after the `#`, which a browser keeps to itself: it is in no request
+// line, no server log and no referrer.
+export const webLinkCard = (url: string): SlackMessage => ({
+  text: 'Open the web app as you',
+  blocks: [section('*Open the web app as you*\nOnly you see this. It works once, within ten minutes. That browser can then send from your accounts, after your review.'), { type: 'actions', elements: [linkButton('Open web app', url)] }],
+});
+export const webLinkUrl = (code: string, env?: NodeJS.ProcessEnv) => `${accountOrigin(env)}/link#code=${code}`;
+
 // ---------------------------------------------------------------- Showing something to one person
 export type Where = { channelId: string; threadTs?: string; userId: string };
 const isDirect = (channelId: string) => /^D/i.test(channelId);
@@ -337,6 +350,51 @@ export async function reviewFromTurn(slack: SlackCall, auth: TurnAuth, ask: Ask,
   return no(prepared.note + ' Nothing was sent. Tell the rep in one sentence.');
 }
 
+// ---------------------------------------------------------------- After research the rep asked drafts with
+// The rep pressed “Research and draft outreach” on the card. That press was the ask, so when the run has
+// closed the review is put in front of them without their asking again, where the card is and where only
+// they see it. It is the review a turn would show (reviewFromTurn), made the same way from the same
+// records, for the rep whose signed click started the run: this writes to no provider, and only that
+// rep's press on the review sends.
+//
+// `since` is when the run began. Only a draft saved from then on is shown, so a run that drafted nothing
+// never hands the rep an older draft as its own. Where there is no review to show, the rep is told why in
+// one private line, and can ask in the thread once that is settled.
+export type AfterResearch = { outcome: 'shown'; offer: string } | { outcome: 'signin' | 'none' | 'undelivered' };
+export async function reviewAfterResearch(slack: SlackCall, ask: { domain: string; since: string }, actor: Actor, place: Offer['place'], deps: OutreachDeps = {}): Promise<AfterResearch> {
+  if (!channelAllowed(place.channelId)) return { outcome: 'undelivered' };
+  const where: Where = { channelId: place.channelId, threadTs: place.threadTs, userId: actor.userId };
+  const told = async (message: SlackMessage, outcome: 'signin' | 'none'): Promise<AfterResearch> => ({ outcome: (await privately(slack, where, message)) ? outcome : 'undelivered' });
+  const prepared = await prepareFirst({ domain: ask.domain, since: ask.since }, actor, { channelId: place.channelId, ...(place.threadTs ? { threadTs: place.threadTs } : {}) }, deps);
+  if (prepared.ok) return (await privately(slack, where, offerCard(prepared.offer, settingsOf(deps)))) ? { outcome: 'shown', offer: prepared.offer.id } : { outcome: 'undelivered' };
+  if (prepared.reason === 'no_draft' || prepared.reason === 'no_person') return told(noteCard(`Research for ${ask.domain} finished with no draft to review. Ask me here for one.`), 'none');
+  if (prepared.channel === 'email' && prepared.reason === 'not_connected') {
+    const link = await signInFor(deps, actor);
+    const lead = `The draft for ${ask.domain} is ready. Connect Gmail, then ask me here to send it.`;
+    if (link.ok) return told({ text: lead, blocks: [section(esc(lead)), ...signInCard(link.url).blocks.slice(1)] }, 'signin');
+  }
+  return told(noteCard(`The draft for ${ask.domain} is ready, and there is no review to show yet. ${whyNoReview(prepared)} Ask me here to send it once that is settled.`), 'none');
+}
+// One look at an ask a rep made in Slack, once its run may have closed. It shows the review at most once:
+// the ask is taken in one step with the check that it still waits, so a step that runs twice shows one
+// review between its runs. A run that is still open is left waiting. One that failed, was stopped or was
+// replaced has no drafts, and its card already says how it ended.
+export async function showReviewFor(slack: SlackCall, domain: string, runId: string, deps: OutreachDeps = {}): Promise<Intent['state'] | 'skipped'> {
+  const intent = await intentOf(domain, runId);
+  if (!intent || intent.origin !== 'slack' || intent.state !== 'waiting') return 'skipped';
+  const run = (await readAccount(domain))?.run;
+  if (run?.id === runId && (run.status === 'running' || run.status === 'queued')) return 'waiting';
+  if (!run || run.id !== runId || run.status !== 'completed') return (await moveIntent(domain, runId, ['waiting'], 'ended')) ? 'ended' : 'skipped';
+  if (!(await moveIntent(domain, runId, ['waiting'], 'showing'))) return 'skipped';
+  const shown = await reviewAfterResearch(slack, { domain, since: run.startedAt }, intent.rep, intent.place, deps).catch((error): AfterResearch => {
+    console.error('The review after research could not be shown: ' + said(error));
+    return { outcome: 'undelivered' };
+  });
+  const state: Intent['state'] = shown.outcome === 'shown' ? 'shown' : shown.outcome === 'undelivered' ? 'ended' : 'none';
+  await moveIntent(domain, runId, ['showing'], state, shown.outcome === 'shown' ? shown.offer : undefined);
+  return state;
+}
+
 // ---------------------------------------------------------------- How the rep stands to a person on LinkedIn
 const STANDS = {
   connected: 'connected',
@@ -395,20 +453,33 @@ export async function relationshipFromTurn(slack: SlackCall, auth: TurnAuth, ask
 }
 
 // ---------------------------------------------------------------- Connections
-export type Service = 'gmail' | 'linkedin';
+// `web` is the web app: the rep's own browser, made theirs by a link only they are shown.
+export type Service = 'gmail' | 'linkedin' | 'web';
 // A message that asks for a connection and for nothing else: “connect gmail”, “reconnect my Google
-// account”, “connect LinkedIn”. Such a message is answered with no model, wherever the app answers.
-// Anything longer is the agent's to read.
+// account”, “connect LinkedIn”, “connect web”. Such a message is answered with no model, wherever the app
+// answers. Anything longer is the agent's to read.
 export function connectAsk(text: string): { service: Service; again: boolean } | null {
   const words = text.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-  const match = /^(?:please )?(re-?)?connect (?:my |to my |to )?(gmail|google|google account|google mail|e-?mail|linkedin)(?: account)?(?: please)?[.!]?$/.exec(words);
-  return match ? { service: match[2] === 'linkedin' ? 'linkedin' : 'gmail', again: Boolean(match[1]) } : null;
+  const match = /^(?:please )?(re-?)?connect (?:my |to my |to )?(gmail|google|google account|google mail|e-?mail|linkedin|web|the web|web app|the web app|browser)(?: account)?(?: please)?[.!]?$/.exec(words);
+  return match ? { service: match[2] === 'linkedin' ? 'linkedin' : /web|browser/.test(match[2]) ? 'web' : 'gmail', again: Boolean(match[1]) } : null;
 }
 // Tells one rep, and only them, how their own Gmail or LinkedIn stands here, with a sign-in link where
 // that is what is missing. `again` gives a new Gmail sign-in whatever is connected now, for a rep who
 // wants another mailbox. It reads who the account is and writes nothing.
+//
+// For the web app it shows that rep a link that makes one browser theirs. It is a new link each time it
+// is asked for, since one works once and for ten minutes.
 export async function showConnection(slack: SlackCall, where: Where, actor: Actor, service: Service, again = false, deps: OutreachDeps = {}): Promise<boolean> {
   const tell = (text: string) => privately(slack, where, noteCard(text));
+  if (service === 'web') {
+    try {
+      const link = await (deps.webLink ? deps.webLink(actor) : createLink(actor));
+      return privately(slack, where, webLinkCard(webLinkUrl(link.code, deps.env)));
+    } catch (error) {
+      console.error('A link to the web app could not be made: ' + said(error));
+      return tell('A link to the web app could not be made just now. Ask again in a moment.');
+    }
+  }
   if (service === 'linkedin') {
     const seat = deps.seat ? await deps.seat(actor) : await linkedinSeat(actor, accountsOf(deps));
     if (seat.ok) return tell(`LinkedIn is connected as ${seat.name}.${settingsOf(deps).sendLinkedin ? '' : ' Sending on LinkedIn is not switched on here yet.'}`);
@@ -436,5 +507,6 @@ export async function connectFromTurn(slack: SlackCall, auth: TurnAuth, service:
   const posted = await showConnection(slack, { channelId: turn.channelId, threadTs: turn.threadTs, userId: turn.actor.userId }, turn.actor, service, again, deps);
   if (!posted) return { posted: false, silent: false, note: 'Slack did not take the message, so the rep was shown nothing. Say so in one sentence.' };
   if (isDirect(turn.channelId)) return { posted: true, silent: true, note: 'It is posted. It is the whole answer.' };
+  if (service === 'web') return { posted: true, silent: false, note: 'A link that opens the web app as the rep is in front of them, in a message only they can see. Say that in one short sentence and nothing else. You were given no link to repeat.' };
   return { posted: true, silent: false, note: `How the rep’s ${service === 'gmail' ? 'Gmail' : 'LinkedIn'} stands here is in front of them, in a message only they can see, with a sign-in link if one is needed. Say that in one short sentence and nothing else.` };
 }
