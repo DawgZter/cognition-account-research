@@ -359,16 +359,17 @@ export function SignalRow({ k, selected, keep, sheet, jump, brief, owner, feed }
         {k === topKey() && <TopTag />}
         {post && <PostLine post={post} keep={here} />}
       </span>
-      {/* Who the signal is about: a person on the account, or the team or the people its sources name. */}
+      {/* Who the signal is about: a person on the account, or the team or the people its sources name.
+          The words keep to the owner's column: they wrap inside it and never run into the type's. */}
       {owner && (
         <span className="c-owner">
           {s.person ? (
             <>
               <Portrait k={s.person} size={20} />
-              <span>{people[s.person].name}</span>
+              <span className="owner-name">{people[s.person].name}</span>
             </>
           ) : (
-            <span className="quiet">{s.about}</span>
+            <span className="owner-name quiet">{s.about}</span>
           )}
         </span>
       )}

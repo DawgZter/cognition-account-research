@@ -1533,13 +1533,23 @@ blockquote.sheet-quote {
     max-width: 50%;
     margin-right: 0;
   }
+  /* The owner keeps to its own column too, and the column widens with the window. A long name, or a signal
+     about several people, turns onto a second line inside it, which a one-line row already has the height
+     for, and is cut there. It never runs under the type. The inspector names the owner in full. */
   .c-owner {
     display: flex;
     align-items: center;
     gap: 8px;
-    width: 176px;
+    width: clamp(176px, 15vw, 232px);
+    min-width: 0;
     flex: none;
-    white-space: nowrap;
+  }
+  .owner-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    min-width: 0;
+    overflow: hidden;
   }
   .table-card .signal-row {
     padding: 0 20px;
