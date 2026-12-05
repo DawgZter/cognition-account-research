@@ -539,13 +539,31 @@ test('a post an earlier run kept can be linked, and a recommendation that links 
   assert.deepEqual(first, { recorded: true, person: NORA.key, findings: [], posts: [STALLED.url, BORROWED.url] });
   await others(T, { options: [{ person: IRIS.key, message: note.iris, posts: [IRISES.url] }] });
 
+  // Three other cards cite a finding saved before this post's attribution was corrected.
+  // Iris also has her own verified post. Lena has an independent finding. Theo has only this finding.
+  await updateAccount(T, (account) => {
+    const stamp = { kind: 'Engineering work', strength: 'moderate', recordedAt: READ, confirmedAt: READ, runId: 'an-earlier-run' };
+    account.signals.findings = [
+      { ...stamp, id: 'rota', title: 'Package review rota', summary: BORROWED.text, people: [NORA],
+        sources: [{ ...keptPost.source, url: BORROWED.url, canonical: BORROWED.canonical, date: BORROWED.date, passage: BORROWED.text }] },
+      { ...stamp, id: 'backlog', title: 'Package review backlog', summary: backlogWords, people: [],
+        sources: [{ url: BACKLOG, canonical: BACKLOG.replace('https://', ''), publisher: account.domain, date: dayOf(6), passage: backlogWords, relation: 'company_engineering', supports: backlogWords, readAt: READ }] },
+    ];
+    const iris = account.additionalOutreach[0];
+    iris.findings = ['rota'];
+    account.additionalOutreach.push(
+      { person: THEO.key, message: 'Ask Theo who reviews packages.', findings: ['rota'], at: READ, runId: account.run.id },
+      { person: LENA.key, message: note.lena, findings: ['rota', 'backlog'], at: READ, runId: account.run.id },
+    );
+  });
+
   // A source is checked again and X shows the post on another account than its address names. It is not
   // Nora's, so the recommendation written from it is not kept without it: it is taken down whole. The
   // search's result under that address goes too. The post kept for her and the one for Iris are untouched.
   const cite = (entry, who) => ({ title: 'The package review rota was handed to a script', summary: 'A post says the package review rota was handed over to a script and that nobody misses it.', kind: 'Engineering work', strength: 'weak', state: 'open', team: 'Engineering', forRep: { changes: ['what'], whose: 'The engineering group', action: 'Ask what the script does with a package it cannot review.' }, sources: [{ url: entry.url, date: entry.date, passage: entry.text, relation: 'employee_statement', supports: `${who.name} says what the team changed.` }] });
   await assert.rejects(finding(T, cite(BORROWED, NORA)), /Nothing was published: no source could be confirmed\. .*not @noral’s, so it is not @noral’s words/);
   account = await readAccount(T);
-  assert.deepEqual([account.outreach, account.additionalOutreach.map((entry) => [entry.person, urlsOf(entry.posts)]), account.signals.posts, account.signals.receipts.map((receipt) => receipt.url)], [undefined, [[IRIS.key, [IRISES.url]]], [keptPost], [IRISES.url, LIFTED.url]]);
+  assert.deepEqual([account.outreach, account.additionalOutreach.map((entry) => [entry.person, entry.findings, urlsOf(entry.posts ?? [])]), account.signals.posts, account.signals.receipts.map((receipt) => receipt.url)], [undefined, [[IRIS.key, [], [IRISES.url]], [LENA.key, ['backlog'], []]], [keptPost], [IRISES.url, LIFTED.url]]);
   assert.deepEqual([signals.standingOutreach(account), urlsOf(signals.ownPosts(account, NORA.key))], [undefined, [STALLED.url]]);
   // It cannot be linked again on the strength of having been returned once.
   await assert.rejects(recommend(T, { person: NORA.key, message: noraNote, posts: [BORROWED.url] }), NOT_THEIRS(NORA));
