@@ -110,9 +110,9 @@ export type OfferEdit = {
   // One opening of the editor. The editor carries it, and only the latest one opened is taken.
   id: string;
   //   open      the editor was opened, and nothing of it has been taken
-  //   checking  the rep's text is going through the save, Prose and the review
+  //   checking  the rep's text is going through the server's checks and the save
   //   problem   the last text was not taken, or its check did not finish. `why` is for the rep
-  //   reviewed  the offer now shows the checked text
+  //   reviewed  the offer now shows the checked text, which is the rep's own, word for word
   state: 'open' | 'checking' | 'problem' | 'reviewed';
   // The rep's text as they last gave it, kept so that it is never lost, and what tells the same
   // submission delivered twice from another one.
@@ -120,14 +120,17 @@ export type OfferEdit = {
   body?: string;
   hash?: string;
   why?: string;
-  // The version the text was saved as, the request whose turn reviews it, and a version an earlier edit
-  // from this review was saved as.
+  // The version the text was saved as, and a version an earlier edit from this review was saved as.
   draft?: string;
-  request?: string;
   own?: string;
-  // The saved edit is the latest version and has no copy, so the text the offer shows can no longer go.
+  // The saved edit is the latest version and the review was not moved on to it, so the text the offer
+  // shows can no longer go.
   stuck?: boolean;
-  // The checked text is not word for word what the rep typed: the rewrite of it was accepted.
+  // Only on an edit checked before a rep's text was saved word for word, when Prose reworded an edit and
+  // an agent's turn reviewed that. Nothing writes either any more, and a review lives for a day:
+  // `request` was the request whose turn reviewed it, and `reworded` says the text it then showed was
+  // not word for word what the rep typed, which the review still tells them.
+  request?: string;
   reworded?: boolean;
   // Where the outcome is drawn: the editor while it is open, and the review's own message.
   view?: string;
@@ -225,7 +228,7 @@ const SEAT_WHY = {
 // offer is made, from how the rep's account stands to the person: a message to a connection, and the note
 // to anyone else. The offer then says which it is, and stays that. With no kind at all it is the note.
 export type Ask = { domain: string; channel: Channel; person?: string; fresh?: boolean; kind?: LinkedinKind | 'either'; post?: string; draft?: string };
-// A version's id is its person's key and its number, as saveDraft writes it (lib/outreach.ts).
+// A version's id is its person's key and its number, as writeDraft and saveRevision write it (lib/outreach.ts).
 const VERSION_ID = /^(\S{2,80})-v(\d+)$/;
 // A link as it reads in a Slack message, which wraps it and escapes its ampersands.
 const linkOf = (value: unknown) => String(value ?? '').trim().replace(/^<|>$/g, '').split('|')[0].replaceAll('&amp;', '&');
@@ -343,8 +346,8 @@ export async function prepareOffer(ask: Ask, actor: Actor, place: Offer['place']
 }
 
 // The version a research run saved, when that run was asked for drafts and wrote one. A version says for
-// itself which run's own turn saved it (`run`, written by saveDraft in lib/outreach.ts from the session
-// the save was made in), so this is never worked out from which draft is newest or when it was saved:
+// itself which run's own turn had it written (`run`, set by writeDraft in lib/outreach.ts from the session
+// Prose was asked in), so this is never worked out from which draft is newest or when it was saved:
 // another thread drafting for the same account while the run is open leaves no such mark, and neither
 // does a draft from before the run. It is the latest version that run saved. `latest` says whether it is
 // still the latest version for its person: where another request has saved a newer one since, no review
@@ -473,8 +476,9 @@ export type Outcome =
   | { kind: 'closed'; why: string }
   // The offer was already acted on. `offer` is how it stands.
   | { kind: 'state'; offer: Offer }
-  // The rep's own edit of this email is being checked, or was saved and has no copy yet, so the text the
-  // review showed is not what would go. Nothing was written. `offer.edit` says how the edit stands.
+  // The rep's own edit of these words, an email or a LinkedIn text, is being checked, or was saved and the
+  // review was not moved on to it, so the text the review showed is not what would go. Nothing was
+  // written. `offer.edit` says how the edit stands.
   | { kind: 'editing'; offer: Offer }
   // Someone other than the offer's rep pressed.
   | { kind: 'not_yours' }

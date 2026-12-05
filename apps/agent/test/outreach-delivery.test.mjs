@@ -69,12 +69,22 @@ const BODY = [
 ].join('\n\n');
 const NOTE = 'Ada, your post on retiring every Java 8 service by June 30 stood out. Itaú used Devin to move 59 .NET services to Java 6x faster. Would value connecting.';
 const SUBJECT = 'Java 8 retirement by June 30';
-const DRAFT = { person: 'ada-lovelace', email: { subject: SUBJECT, body: BODY }, linkedin: NOTE, findings: [JAVA], proof: { quote: 'Itaú: 6x faster .NET→Java (59 services)' } };
-// Prose is asked about every version as it is saved, and only a version that has come through it has copy
-// to send (latestDraft in lib/outreach.ts). This stand-in answers with the words it was sent, so each
-// version saved here comes through as it was written.
-const PROSE = { env: { PROSE_API_KEY: 'test-key' }, http: async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content } }] }) };
-const save = (domain, over = {}) => outreach.saveDraft(domain, { ...DRAFT, ...over }, { knowledge, prose: PROSE });
+const PROOF = 'Itaú: 6x faster .NET→Java (59 services)';
+// Prose writes every version, and only one the agent's review has approved has copy to send (latestDraft
+// in lib/outreach.ts). This stand-in for Prose answers with the copy above, the email with its subject on
+// the first line, whatever the brief it is sent.
+const PROSE = { env: { PROSE_API_KEY: 'test-key' }, http: async (_url, init) => Response.json({ choices: [{ message: { content: /LinkedIn/.test(JSON.parse(init.body).messages[0].content) ? NOTE : SUBJECT + '\n\n' + BODY } }] }) };
+const CHECKED = 'Each statement is the engineering blog’s or the Itaú passage’s, attributed as its source has it.';
+// A version Prose has written and nobody has reviewed, and the review that approves one.
+const write = (domain, over = {}, prose = PROSE) => outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PROOF], ...over }, { knowledge, prose });
+const approve = (domain, person = 'ada-lovelace', over = {}) =>
+  outreach.reviewDraft(domain, person, { findings: [JAVA], proof: { quote: PROOF }, email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED }, ...over });
+// A version that has come through: written by Prose, approved by the review.
+const save = async (domain, over = {}) => {
+  const written = await write(domain, over);
+  assert.equal(written.written, true, written.detail);
+  return { ...written, ...(await approve(domain, over.person)) };
+};
 // An account with one saved draft to Ada.
 async function drafted(domain) {
   await researched(domain);
@@ -329,7 +339,7 @@ test('a review that no longer shows what would go is closed, and nothing is sent
   assert.deepEqual([elsewhere.reason, elsewhere.address, elsewhere.note.includes('gmail.example')], ['not_allowed', 'rep@gmail.example', false]);
 });
 
-test('only a draft that has been through Prose and the agent’s review is put in a review to send, and a review closes when the latest version is not one', async () => {
+test('only a draft Prose wrote and the agent’s review approved is put in a review to send, and a review closes when the latest version is not one', async () => {
   const domain = 'unprocessed.example';
   await researched(domain);
   const mail = gmail();
@@ -345,40 +355,43 @@ test('only a draft that has been through Prose and the agent’s review is put i
   const key = { PROSE_API_KEY: 'test-key' };
   const down = async () => new Response('no', { status: 503 });
 
-  // Saved while Prose was not set up, so Prose was never asked: that is no review.
-  await outreach.saveDraft(domain, DRAFT, { knowledge });
-  await none(/^The latest draft to Ada Lovelace has not been through Prose and its review, so it has no copy to send\. Prose was not asked/);
-  // Prose was asked and did not answer.
-  await outreach.saveDraft(domain, DRAFT, { knowledge, prose: { env: key, http: down } });
-  await none(/Prose was asked and did not answer.* Prose answered 503\./);
-  // Prose rewrote it and the agent has not reviewed the rewrite: neither it nor the draft goes anywhere.
-  const [askBody, askNote] = [BODY.replace('Worth 20 minutes', 'Is it worth 20 minutes'), NOTE.replace('Would value', 'I would value')];
-  const reword = async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content.replace('Worth 20 minutes', 'Is it worth 20 minutes').replace('Would value', 'I would value') } }] });
-  const waiting = await outreach.saveDraft(domain, DRAFT, { knowledge, prose: { env: key, http: reword } });
-  assert.deepEqual([waiting.id, waiting.processing, waiting.candidate, waiting.copy], ['ada-lovelace-v3', 'waiting', { email: askBody, linkedin: askNote }, undefined]);
-  await none(/A rewrite from Prose waits for the outreach agent’s review/);
+  // With Prose not set up, or not answering, nothing is written: no version is saved, so there is no
+  // draft at all, and no model's words stand in for one.
+  const unasked = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [PROOF] }, { knowledge });
+  assert.deepEqual([unasked.written, unasked.saved, unasked.processing], [false, false, 'skipped']);
+  const unanswered = await write(domain, {}, { env: key, http: down });
+  assert.deepEqual([unanswered.written, unanswered.processing, unanswered.detail], [false, 'failed', 'Prose answered 503.']);
+  await none(/^No draft is saved for unprocessed\.example/);
+  // Prose wrote it and the agent has not reviewed it: nothing of it goes anywhere.
+  const waiting = await write(domain);
+  assert.deepEqual([waiting.written, waiting.id, waiting.processing, waiting.copy], [true, 'ada-lovelace-v1', 'waiting', undefined]);
+  await none(/^The latest draft to Ada Lovelace has not come through its review, so it has no copy to send\. Prose wrote it and the outreach agent has not reviewed it/);
   assert.equal(mail.calls.length, 0);
 
-  // Reviewed, what the review shows is the copy as the agent settled it: the rewrite it accepted for the
-  // email, and the note as written where it declined one.
-  const compared = 'Only the ask is reworded; every statement and figure stands as written.';
-  await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'accept', reason: compared }, linkedin: { decision: 'decline', reason: compared } });
+  // Reviewed, what the review shows is the copy as the agent settled it: the email as Prose wrote it,
+  // and the note with the one attribution the agent put right.
+  const fixedNote = NOTE.replace('your post on', 'your engineering blog on');
+  await approve(domain, 'ada-lovelace', { linkedin: { decision: 'correct', text: fixedNote, reason: 'The source is the company’s engineering blog, and not a post of hers.' } });
   const offer = await offered({ domain, channel: 'email' }, deps);
-  assert.deepEqual([offer.draft, offer.subject, offer.text], ['ada-lovelace-v3', SUBJECT, askBody]);
-  assert.equal((await offered({ domain, channel: 'linkedin' }, deps)).text, NOTE);
+  assert.deepEqual([offer.draft, offer.subject, offer.text], ['ada-lovelace-v1', SUBJECT, BODY]);
+  assert.equal((await offered({ domain, channel: 'linkedin' }, deps)).text, fixedNote);
 
   // A newer version that has not come through closes that review, and nothing is sent in its place:
-  // not the newer draft, and not the earlier copy the rep had approved.
-  await outreach.saveDraft(domain, DRAFT, { knowledge, prose: { env: key, http: down } });
+  // not the newer text, and not the earlier copy the rep had approved.
+  assert.equal((await write(domain)).id, 'ada-lovelace-v2');
   const closed = await actOnOffer(offer.id, press(), deps);
   assert.deepEqual([closed.kind, /has changed since this review, so nothing was sent/.test(closed.why), mail.writes().length], ['closed', true, 0]);
-  await none(/Prose was asked and did not answer/);
+  await none(/Prose wrote it and the outreach agent has not reviewed it/);
+  // Nor is one the review rejected: it is the latest version, and it has no copy.
+  await approve(domain, 'ada-lovelace', { email: { decision: 'reject', reason: 'It says the move is finished, and the source says it is still under way.' } });
+  await none(/the outreach agent’s review found that it says what the sources do not.* It says the move is finished/);
+  assert.equal(mail.writes().length, 0);
 });
 
 test('a recommendation without a findings list keeps its draft key and loses sendable copy when withdrawn', async () => {
   const domain = 'legacy-advice.example';
   await researched(domain);
-  const advice = { person: DRAFT.person, message: 'Ask Ada about the Java services.', at, runId: 'run' };
+  const advice = { person: 'ada-lovelace', message: 'Ask Ada about the Java services.', at, runId: 'run' };
   await store.updateAccount(domain, (account) => { account.additionalOutreach = [null, { person: advice.person }, advice]; });
   const own = await save(domain);
   const selected = (await outreach.outreachBrief(domain, advice.person)).recommended;
@@ -400,51 +413,56 @@ test('a recommendation without a findings list keeps its draft key and loses sen
   assert.deepEqual(mail.writes(), []);
 });
 
-test('a version saved before Prose processed every draft is not sent until it has been through, and a review already made of it closes at the press', async () => {
-  // A review of the latest version, made while that version was read as ready.
+test('a version saved the earlier way is sent only where its own record shows it came through then, and one that did not is replaced by a version Prose writes', async () => {
   const domain = 'before-prose.example';
   await drafted(domain);
   const mail = gmail();
   const deps = { settings: settings(), mailbox: mail.mailbox, seat: linkedin().seatOf };
+  // The same version as a record from before Prose wrote the copy holds one: a model's draft, with what
+  // Prose did when it was asked to reword it. Here Prose returned both parts as written, so the version
+  // came through the check required then. It is still the copy, and a review can be made of it.
+  const file = join(process.env.ACCOUNT_STORE_DIR, 'outreach', domain + '.json');
+  const record = JSON.parse(readFileSync(file, 'utf8'));
+  delete record.drafts[0].written;
+  record.drafts[0].polish = { provider: 'Prose', status: 'kept', at, asks: 1, parts: { email: { result: 'unchanged' }, linkedin: { result: 'unchanged' } } };
+  writeFileSync(file, JSON.stringify(record));
   const offer = await offered({ domain, channel: 'email' }, deps);
   assert.deepEqual([offer.draft, offer.text], ['ada-lovelace-v1', BODY]);
 
-  // The same version as a record from before the rule holds one: the original as written, and no record
-  // of Prose at all. A rep could read and copy such a version then, and a review of it could be waiting.
-  const file = join(process.env.ACCOUNT_STORE_DIR, 'outreach', domain + '.json');
-  const record = JSON.parse(readFileSync(file, 'utf8'));
+  // And as a record from before any of it: the draft as a model wrote it, and no record of Prose at all.
+  // A rep could read and copy such a version then, and a review of it could be waiting.
   delete record.drafts[0].polish;
   writeFileSync(file, JSON.stringify(record));
   const original = readFileSync(file, 'utf8');
 
   // Nothing the review shows has moved: it is the latest version, to the same address, with the same
-  // text. Prose never processed it, so the press writes nothing, to send or to save.
+  // text. It never came through, so the press writes nothing, to send or to save.
   const held = await actOnOffer(offer.id, press(), deps);
   assert.deepEqual([held.kind, /nothing was sent/.test(held.why)], ['closed', true]);
   assert.equal((await actOnOffer(offer.id, press({ act: 'save' }), deps)).kind, 'closed');
   // No new review is made of it on either channel, and the answer holds none of its words.
   for (const channel of ['email', 'linkedin']) {
     const refused = await prepareOffer({ domain, channel }, REP, PLACE, deps);
-    assert.deepEqual([refused.ok, /^The latest draft to Ada Lovelace has not been through Prose and its review, so it has no copy to send\. It was saved before Prose processed every draft/.test(refused.note)], [false, true], channel + ': ' + refused.note);
+    assert.deepEqual([refused.ok, /^The latest draft to Ada Lovelace has not come through its review, so it has no copy to send\. It was saved before Prose processed every draft/.test(refused.note)], [false, true], channel + ': ' + refused.note);
     assert.doesNotMatch(JSON.stringify(refused), /Java 8|Itaú|libraries/);
   }
   // The original is as it was saved: refusing it rewrote nothing.
   assert.deepEqual([mail.writes().length, (await readOffer(offer.id)).state, readFileSync(file, 'utf8') === original], [0, 'offered', true]);
 
-  // The way back is the one every version has. Prose is asked about it as it was saved and rewrites it,
-  // and until the agent has reviewed the rewrite there is still nothing to send.
-  const reword = async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content.replace('Worth 20 minutes', 'Is it worth 20 minutes').replace('Would value', 'I would value') } }] });
-  assert.equal((await outreach.polishDraft(domain, 'ada-lovelace', { env: { PROSE_API_KEY: 'test-key' }, http: reword })).processing, 'waiting');
+  // Nothing brings it through now: Prose is no longer asked to reword a draft. A new version takes its
+  // place, which Prose writes, and until the agent has reviewed that there is still nothing to send.
+  assert.equal((await write(domain)).id, 'ada-lovelace-v2');
   assert.equal((await actOnOffer(offer.id, press(), deps)).kind, 'closed');
   assert.equal((await prepareOffer({ domain, channel: 'email' }, REP, PLACE, deps)).ok, false);
   const kept = JSON.parse(readFileSync(file, 'utf8')).drafts[0];
-  assert.deepEqual([mail.writes().length, kept.email.body, kept.linkedin], [0, BODY, NOTE]);
+  assert.deepEqual([mail.writes().length, kept.email.body, kept.linkedin, kept.written, kept.polish], [0, BODY, NOTE, undefined, undefined]);
 
-  // The agent declines the rewrite, so the draft as written is the copy. The review shows exactly what
-  // would go, and one press sends it once.
-  const compared = 'The rewrite turns the ask into a question the draft did not put.';
-  await outreach.reviewPolish(domain, 'ada-lovelace', { email: { decision: 'decline', reason: compared }, linkedin: { decision: 'decline', reason: compared } });
-  const sent = await actOnOffer(offer.id, press(), deps);
+  // Approved, the new version is the copy. A review of it shows exactly what would go, and one press
+  // sends it once.
+  await approve(domain);
+  const fresh = await offered({ domain, channel: 'email' }, deps);
+  assert.deepEqual([fresh.draft, fresh.text], ['ada-lovelace-v2', BODY]);
+  const sent = await actOnOffer(fresh.id, press(), deps);
   assert.deepEqual([sent.kind, sent.offer.state, mail.writes().length], ['done', 'sent', 1]);
 });
 
@@ -651,12 +669,12 @@ test('on LinkedIn an ask names a kind, a person on the record and at most one po
   const again = await actOnOffer((await offered({ domain, channel: 'linkedin', kind: 'comment', post: LINK }, deps)).id, press({ act: 'comment' }), deps);
   assert.deepEqual([again.kind, /This exact comment was already posted there/.test(again.why), account.calls.length], ['closed', true, 2]);
 
-  // A newer version that has not been through Prose has no copy, so nothing that carries words is put
-  // in a review, whatever its kind. An invitation with no note carries none, so it needs no copy.
-  await outreach.saveDraft(domain, DRAFT, { knowledge });
+  // A newer version that has not come through its review has no copy, so nothing that carries words is
+  // put in a review, whatever its kind. An invitation with no note carries none, so it needs no copy.
+  assert.equal((await write(domain)).written, true);
   for (const ask of [{}, { kind: 'note' }, { kind: 'message' }, { kind: 'comment', post: LINK }]) {
     const refused = await refusal(ask);
-    assert.deepEqual([refused.reason, /has not been through Prose and its review/.test(refused.note)], ['no_draft', true], JSON.stringify(ask));
+    assert.deepEqual([refused.reason, /has not come through its review/.test(refused.note)], ['no_draft', true], JSON.stringify(ask));
     assert.doesNotMatch(JSON.stringify(refused), /Java 8|Itaú|stood out/);
   }
   const wordless = await offered({ domain, channel: 'linkedin', kind: 'connect', person: 'ada-lovelace' }, deps);
@@ -966,7 +984,10 @@ test('only a rep’s own press reaches the code that sends, a signed click or th
   // and calls nothing that writes to a provider: a save still goes through the press above. Nor does
   // lib/web-review.ts, whose press is the same one by another door.
   assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/linkedin-mcp.ts', 'lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/outreach-edit.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts', 'lib/web-review.ts']);
-  assert.deepEqual(read('lib', 'outreach-edit.ts').split('\n').filter((line) => /^import /.test(line)).map((line) => line.match(/from '([^']+)'/)?.[1]).sort(), ['./outreach-delivery.ts', './outreach-tools.ts', './outreach.ts', './store.ts', 'node:crypto']);
+  // What it imports is the drafts' record, the review's record and the clock, and nothing else. Prose
+  // writes a draft and a rep's edit is saved as they typed it, so lib/outreach-tools.ts is no longer among
+  // them: nothing on an edit's way reaches Prose or starts a turn (test/slack-draft-editor.test.mjs).
+  assert.deepEqual(read('lib', 'outreach-edit.ts').split('\n').filter((line) => /^import /.test(line)).map((line) => line.match(/from '([^']+)'/)?.[1]).sort(), ['./outreach-delivery.ts', './outreach.ts', './store.ts', 'node:crypto']);
   // The network reader shares account setup helpers. Keep the sending clients outside its imports.
   const networkImports = read('lib', 'linkedin-mcp.ts').split('\n').filter((line) => /from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/.test(line));
   assert.deepEqual(networkImports, ["import { connectSdk, needsSignIn, outreachSettings, subjectOf, type AccountDeps, type Actor } from './outreach-accounts.ts';"]);

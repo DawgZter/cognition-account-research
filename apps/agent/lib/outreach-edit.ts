@@ -3,42 +3,41 @@
 // A review shows one rep the saved copy that would go (lib/outreach-delivery.ts). They can change those
 // words themselves, in an editor Slack opens over the thread (lib/slack-outreach.ts): the email of an
 // email's review, and the LinkedIn text of a note's or a message's. One edit changes that one part of
-// the version, and the other part goes on as they were shown it. What they type is not the copy for
-// having been typed by them. It takes the road every wording takes:
+// the version, and the other part goes on as they were shown it. What they type is the rep's own words,
+// and it stays that: nobody rewords it. Prose writes what the agent is asked for, and a rep's edit is
+// not that, so it is not sent to Prose, no model reads it and no turn is started for it. It is still
+// not the copy for having been typed:
 //
 //   It is held to the review.  The editor carries the review's id and nothing else that matters. Who may
 //     edit, in which workspace and conversation, to whom, from which mailbox and from which version are
 //     all read from the review's own record, as they were when it was made for that rep.
 //
-//   It is saved as the next version.  saveRevision (lib/outreach.ts) puts the text through the save every
-//     draft goes through: the same checks against the cited findings and the proof, and the same ask of
-//     Prose. A text that is refused is kept with the reason, so the rep opens the editor on their own
-//     words and not on the copy they started from.
+//   It is checked, and saved as the next version.  saveRevision (lib/outreach.ts) holds the text to what
+//     the server checks of any email or LinkedIn text: its length, no placeholder, no em dash, no figure
+//     that neither the version it was made from nor anything that version cites states, and no day a
+//     cited source was published. A text that passes is saved word for word. A text that is refused is
+//     kept with the reason, so the rep opens the editor on their own words and not on the copy they
+//     started from, and changes them themselves: nothing is ever changed for them.
 //
-//   It is reviewed like any rewrite.  Where Prose reworded it, the outreach agent compares the rewrite
-//     with the rep's text and the evidence in a turn of its own (revisionRequest in
-//     lib/outreach-tools.ts), which this starts and whose end settles the edit (finishEdit).
+//   Then the review shows it.  The review's record is rewritten to that version in one step: its text,
+//     its subject and the version it names. From there it is a review like any other, and the rep's
+//     press on it is still the only thing that saves or sends. An edit writes to no provider: not to
+//     Gmail, and not to LinkedIn, which is read by nothing here.
 //
-//   Only then does the review show it.  The review's record is rewritten to that version in one step:
-//     its text, its subject and the version it names. From there it is a review like any other, and the
-//     rep's press on it is still the only thing that saves or sends. An edit writes to no provider: not
-//     to Gmail, and not to LinkedIn, which is read by nothing here.
-//
-// While an edit is being checked, and when one was saved and never came through, the review's earlier
-// text is no longer the latest version. No press writes it (actOnOffer answers `editing`), and the review
-// says how the edit stands instead.
+// While an edit is being checked, and when one was saved and the review could not be moved on to it, the
+// review's earlier text is no longer the latest version. No press writes it (actOnOffer answers
+// `editing`), and the review says how the edit stands instead.
 //
 // Slack is not known here beyond three ids kept for whoever draws the outcome: the editor's, and the
 // review message's own two.
 import { createHash, randomBytes } from 'node:crypto';
-import { closeRequests, latestDraft, openRequest, problemsIn, saveRevision, tidyEdit, type EditPart, type EditProblem, type EmailEdit, type Revised } from './outreach.ts';
+import { latestDraft, problemsIn, saveRevision, tidyEdit, type EditPart, type EditProblem, type EmailEdit, type Revised } from './outreach.ts';
 import { OFFER_TTL_MS, UNFINISHED, asRead, changeOffer, editAsRead, readOffer, type Offer } from './outreach-delivery.ts';
-import { revisionRequest } from './outreach-tools.ts';
 import { now } from './store.ts';
 
-// Stand-ins for the clock and for how Prose is reached, for tests. `allowed` says whether the app answers
-// in a conversation. Prose itself is asked in one place, the save (lib/outreach.ts), and not from here.
-export type EditDeps = { now?: () => number; allowed?: (channelId: string) => boolean; prose?: NonNullable<Parameters<typeof saveRevision>[3]>['prose'] };
+// A stand-in for the clock, for tests. `allowed` says whether the app answers in a conversation. Nothing
+// here, and nothing it calls, reaches Prose or a model: there is no stand-in for either to hand in.
+export type EditDeps = { now?: () => number; allowed?: (channelId: string) => boolean };
 export type Who = { userId: string; teamId?: string };
 // Where an edit's outcome is drawn: the editor, and the review's message by Slack's two ways of reaching it.
 export type Drawn = { view?: string; hook?: string; message?: string };
@@ -46,7 +45,6 @@ export type Drawn = { view?: string; hook?: string; message?: string };
 const GONE = 'This review can no longer be used. Nothing was changed. Ask for it again.';
 const EXPIRED = 'This review is more than a day old, so nothing was changed. Ask for it again.';
 const NEWER = 'A newer draft was saved while your edit was being checked, so this review no longer shows the latest one. Nothing was sent. Ask for the review again.';
-const NOT_STARTED = 'Your edit is saved, and its check could not be started just now. Press Edit draft and submit it again.';
 const NOT_SAVED = 'Your edit could not be saved just now, so nothing was changed. Submit it again in a moment.';
 const said = (error: unknown) => String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 200);
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -173,12 +171,10 @@ export async function submitEdit(id: string, edit: string, who: Who, given: Emai
 
 // ---------------------------------------------------------------- The check
 export type Checked =
-  // The review now shows the checked text.
+  // The review now shows the checked text, which is the rep's own, word for word.
   | { kind: 'reviewed'; offer: Offer }
   // The text was not taken, or its check did not finish. `offer.edit` holds the text and why.
   | { kind: 'problem'; offer: Offer }
-  // The text is saved and waits for the outreach agent's review. `ask` is the turn to start for it.
-  | { kind: 'review'; offer: Offer; ask: { domain: string; request: string; message: string } }
   // The review was closed while its edit was being checked. Nothing more is done with it.
   | { kind: 'closed'; offer: Offer }
   // No edit of this review is being checked, so there is nothing to say.
@@ -198,11 +194,10 @@ async function problem(id: string, edit: string, why: string, draft?: string): P
   return out.done && saved ? { kind: 'problem', offer: saved } : { kind: 'gone' };
 }
 
-// Runs the check of a text that was taken: the save, with every check a draft passes and the ask of
-// Prose. It may take as long as Prose does, so it runs after Slack has been answered. Where Prose left
-// nothing to review, the edit is finished here. Where a rewrite waits, or Prose gave no answer, the
-// version is the outreach agent's to bring through, and the request for that turn is opened here and
-// handed back for the caller to send.
+// Runs the check of a text that was taken: the checks that need the account, and the save. It reads the
+// records and writes one, and runs after Slack has been answered. It asks Prose nothing and starts no
+// turn. A text that is refused is kept with the reason. A text that is saved is the latest version, word
+// for word, and the review is moved on to it here (finishEdit).
 export async function checkEdit(id: string, deps: EditDeps = {}): Promise<Checked> {
   const offer = await readOffer(id);
   const edit = offer?.edit;
@@ -210,59 +205,28 @@ export async function checkEdit(id: string, deps: EditDeps = {}): Promise<Checke
   const part = partOf(offer);
   let revised: Revised;
   try {
-    revised = await saveRevision(offer.domain, { draft: offer.draft, ...(edit.own ? { own: edit.own } : {}), part }, { ...(hasSubject(offer) ? { subject: edit.subject ?? '' } : {}), body: edit.body }, { ...(deps.now ? { nowMs: deps.now() } : {}), ...(deps.prose ? { prose: deps.prose } : {}) });
+    revised = await saveRevision(offer.domain, { draft: offer.draft, ...(edit.own ? { own: edit.own } : {}), part }, { ...(hasSubject(offer) ? { subject: edit.subject ?? '' } : {}), body: edit.body }, deps.now ? { nowMs: deps.now() } : {});
   } catch (error) {
     console.error('A rep’s edit could not be saved: ' + said(error));
     revised = { ok: false, reason: 'refused', why: NOT_SAVED };
   }
   if (!revised.ok) return problem(id, edit.id, revised.why);
   const version = revised.draft;
-  // Prose was not asked about it, which the checks before the save are there to prevent. The version is
-  // saved all the same, and it has no copy.
-  if (!revised.ready && revised.processing !== 'waiting' && revised.processing !== 'failed') return problem(id, edit.id, 'Your edit is saved, and it could not be passed on to be checked, so it has no text to save or send. Press Edit draft and change it, or ask for a new draft.', version);
-  const request = revised.ready
-    ? undefined
-    : await openRequest(offer.domain, { kind: 'revision', person: revised.person, ...(revised.recommendationKey ? { recommendationKey: revised.recommendationKey } : {}), offer: id, part }).catch((error): undefined => {
-        console.error('The request for an edit’s review could not be recorded: ' + said(error));
-        return undefined;
-      });
-  const noted = await changeOffer(id, (held) => {
+  // The version it was saved as is noted on the edit first, so that an edit whose review could not then
+  // be moved on is known to be saved: the text the review showed is no longer the latest.
+  await changeOffer(id, (held) => {
     if (held.state !== 'offered' || held.edit?.id !== edit.id || held.edit.state !== 'checking') return false;
-    held.edit = { ...held.edit, draft: version, ...(request ? { request: request.id } : {}) };
+    held.edit = { ...held.edit, draft: version };
     return undefined;
   });
-  if (revised.ready) return finishEdit(id, deps);
-  if (!request) return problem(id, edit.id, NOT_STARTED, version);
-  return {
-    kind: 'review',
-    offer: noted ?? offer,
-    ask: {
-      domain: offer.domain,
-      request: request.id,
-      message: revisionRequest(offer.domain, {
-        person: revised.person,
-        draft: version,
-        ...(revised.recommendationVersion ? { recommendationVersion: revised.recommendationVersion } : {}),
-        ...(revised.finding && revised.findingVersion ? { finding: revised.finding, findingVersion: revised.findingVersion } : {}),
-        ...(part === 'linkedin' ? { part } : {}),
-      }),
-    },
-  };
-}
-// The turn that would review a saved edit could not be started. Its request is closed, so nobody waits
-// on it, and the edit is said to be saved and unchecked.
-export async function reviewNotStarted(id: string, ask: { domain: string; request: string }): Promise<Checked> {
-  await closeRequests(ask.domain, [ask.request], { outcome: 'failed', error: 'The turn that reviews the rep’s edit could not be started.' }).catch(() => undefined);
-  const offer = await readOffer(id);
-  return offer?.edit?.state === 'checking' ? problem(id, offer.edit.id, NOT_STARTED, offer.edit.draft) : { kind: 'gone' };
+  return finishEdit(id, deps);
 }
 
-// Settles an edit once its version has been through Prose and the review, or has stopped short of it.
-// It reads the version as a send would read it (latestDraft): only a version with copy a rep may be
-// shown becomes the review's text. The review is then of that version, in one step: the text, the
-// subject of a new email, and the version it names. The text is the part the review is of: the email,
-// or the LinkedIn copy of a note or a message. Called where a check ended with nothing to review, and
-// where the turn that reviewed a rewrite ended (agent/channels/outreach.ts).
+// Settles an edit once it is saved. It reads the version as a send would read it (latestDraft): only a
+// version with copy a rep may be shown becomes the review's text, and the rep's saved edit is one. The
+// review is then of that version, in one step: the text, the subject of a new email, and the version it
+// names. The text is the part the review is of: the email, or the LinkedIn copy of a note or a message.
+// Where a newer version was saved in between, the review is not moved and the rep is told.
 export async function finishEdit(id: string, deps: EditDeps = {}): Promise<Checked> {
   const nowMs = deps.now?.() ?? Date.now();
   const offer = await readOffer(id);
@@ -272,18 +236,16 @@ export async function finishEdit(id: string, deps: EditDeps = {}): Promise<Check
   const found = await latestDraft(offer.domain, offer.person);
   if (!found.ready || found.draft.id !== edit.draft) return problem(id, edit.id, found.ready ? NEWER : UNFINISHED, edit.draft);
   const out = { done: false };
-  // The checked text of the part this review is of, beside that part as the rep typed it.
-  const linkedin = partOf(offer) === 'linkedin';
-  const checked = linkedin ? found.copy.linkedin : found.copy.body;
-  const typed = linkedin ? found.draft.linkedin : found.draft.email.body;
+  // The saved text of the part this review is of: the rep's own, word for word.
+  const checked = partOf(offer) === 'linkedin' ? found.copy.linkedin : found.copy.body;
   const saved = await changeOffer(id, (held) => {
     if (held.state !== 'offered' || held.edit?.id !== edit.id || held.edit.state !== 'checking') return false;
     held.draft = found.draft.id;
     held.text = checked;
     if (hasSubject(held)) held.subject = found.copy.subject;
-    const { subject: _subject, body: _body, hash: _hash, why: _why, stuck: _stuck, own: _own, ...kept } = held.edit;
-    // Whether the checked text is the rep's word for word, which the review tells them.
-    held.edit = { ...kept, state: 'reviewed', ...(checked !== typed ? { reworded: true } : {}), at: now() };
+    const { subject: _subject, body: _body, hash: _hash, why: _why, stuck: _stuck, own: _own, reworded: _reworded, request: _request, ...kept } = held.edit;
+    // The text is the rep's word for word: a saved edit is never reworded, so nothing says it was.
+    held.edit = { ...kept, state: 'reviewed', at: now() };
     out.done = true;
   });
   return out.done && saved ? { kind: 'reviewed', offer: saved } : { kind: 'gone' };

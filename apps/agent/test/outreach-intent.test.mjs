@@ -1,6 +1,6 @@
 // “Research this company and draft outreach”, said once, through to the approved send, on both ways in.
 // Everything is a stand-in: the store is a temporary folder, Slack is a recorder, the account session is a
-// function that notes what it was sent, Prose answers with the words it was given, and Gmail and LinkedIn
+// function that notes what it was sent, Prose writes the text a test gives it, and Gmail and LinkedIn
 // are objects that note what they were asked to write. Every review here is made on a server set to its
 // sandbox address, so even the stand-in mailbox is never asked to write to the person. Nothing reaches
 // Slack, a provider or a model, and nothing is sent to anyone.
@@ -71,9 +71,15 @@ const BODY = [
 ].join('\n\n');
 const NOTE = 'Ada, your post on retiring every Java 8 service by June 30 stood out. Itaú used Devin to move 59 .NET services to Java 6x faster. Would value connecting.';
 const SUBJECT = 'Java 8 retirement by June 30';
-const DRAFT = { person: 'ada-lovelace', email: { subject: SUBJECT, body: BODY }, linkedin: NOTE, findings: [JAVA], proof: { quote: 'Itaú: 6x faster .NET→Java (59 services)' } };
-// Prose, stood in for: it answers with the words it was sent, so a version comes through as written.
-const PROSE = { env: { PROSE_API_KEY: 'test-key' }, http: async (_url, init) => Response.json({ choices: [{ message: { content: JSON.parse(init.body).messages[1].content } }] }) };
+// The passage of Cognition's knowledge the draft's one claim about Cognition rests on, as the skill states it.
+const PASSAGE = 'Itaú: 6x faster .NET→Java (59 services)';
+// Prose, stood in for: it writes the email and the LinkedIn text a test gives it, so a version holds
+// exactly those words. No model wrote them and no tool is handed them.
+const proseWriting = (email, linkedin) => ({
+  env: { PROSE_API_KEY: 'test-key' },
+  http: async (_url, init) => Response.json({ choices: [{ message: { content: /LinkedIn/.test(JSON.parse(init.body).messages[0].content) ? linkedin : email.subject + '\n\n' + email.body } }] }),
+});
+const CHECKED = 'Each statement is the engineering blog’s or the Itaú passage’s, attributed as its source has it.';
 const profileOf = (domain) => 'https://www.linkedin.com/in/ada-' + domain.split('.')[0];
 // What research saves into the run that is open: the company, Ada with a work address and a profile, and
 // one finding. Nothing here admits or closes a run.
@@ -87,10 +93,18 @@ const fill = (domain, ada = {}) =>
     account.signals = { status: 'available', runId: account.run.id, startedAt: account.run.startedAt, findings: [structuredClone(finding)], tools: [], orgs: [] };
   });
 // The session every run here is started in, as the stand-in account session answers (`session` below).
-// A draft the run's own turn saves is saved from it, which is what marks the version as that run's
-// (saveDraft in lib/outreach.ts). A draft saved from anywhere else names another session, or none.
+// A draft the run's own turn has written is written from it, which is what marks the version as that
+// run's (writeDraft in lib/outreach.ts). A draft written from anywhere else names another session, or none.
 const RUN_SESSION = 'wrun_intent';
-const draft = (domain, over = {}, from) => outreach.saveDraft(domain, { ...DRAFT, ...over }, { knowledge, prose: PROSE, ...(from ? { session: from } : {}) });
+// A draft as outreach returns one: Prose writes it, in the session given, and the specialist's review
+// approves both parts on the finding and the one passage it states. `over` says who it is to and what
+// the stand-in writes, where that is not the email and the note to Ada.
+const draft = async (domain, over = {}, from) => {
+  const { person = 'ada-lovelace', email = { subject: SUBJECT, body: BODY }, linkedin = NOTE } = over;
+  const made = await outreach.writeDraft(domain, { person, capabilities: [PASSAGE] }, { knowledge, prose: proseWriting(email, linkedin), ...(from ? { session: from } : {}) });
+  assert.equal(made.written, true, made.detail);
+  return { ...made, ...(await outreach.reviewDraft(domain, person, { findings: [JAVA], proof: { quote: PASSAGE }, email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED } }, undefined, made.id)) };
+};
 // The work a run asked for research and drafts does, as it lands in the records, and the turn's end.
 async function researchedAndDrafted(domain, runId) {
   await fill(domain);
@@ -927,10 +941,10 @@ test('the web names a rep by a session alone, the research channel still only cl
   // itself, and by the agent's tool, which settles from it how the ask is answered before it opens one.
   assert.deepEqual(naming(/\b(pendingAsk|clearAsk)\(/), ['lib/slack-account.ts']);
   assert.deepEqual(naming(/\bstandingAsk\(/), ['lib/slack-account.ts', 'lib/slack-ambient.ts']);
-  // A version is marked as a run's where it is saved, from the session of the turn that saves it, and is
+  // A version is marked as a run's where Prose writes it, from the session of the turn that asked, and is
   // read by that mark where a review is owed after research. Nothing else decides which version that is.
   assert.deepEqual(naming(/\bdraftOfRun\(/), ['lib/outreach-delivery.ts', 'lib/slack-outreach.ts', 'lib/web-review.ts']);
-  assert.match(read('agent', 'subagents', 'outreach', 'tools', 'save_draft.ts'), /session: ctx\.session\.parent\?\.rootSessionId \?\? ctx\.session\.id \}\)/);
+  assert.match(read('agent', 'subagents', 'outreach', 'tools', 'write_draft.ts'), /writeDraft\(domain, draft, \{ knowledge, sender: repName\(ctx\.session\.auth\.current\), prose: \{ signal: ctx\.abortSignal \}, session: ctx\.session\.parent\?\.rootSessionId \?\? ctx\.session\.id \}\)/);
   assert.match(read('lib', 'outreach.ts'), /const ownRun = deps\.session && account\.run\.sessionId === deps\.session && \(account\.run\.status === 'running' \|\| account\.run\.status === 'queued'\) \? account\.run\.id : undefined;/);
   assert.deepEqual(naming(/\bkeepAsk\(/), ['agent/channels/slack.ts', 'lib/slack-account.ts']);
 

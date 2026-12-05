@@ -28,8 +28,9 @@
 // review and can never act on one.
 //
 // An email's review can also be edited by its rep, in an editor Slack opens over the thread (“The editor”
-// below). What they type there is saved as a new version and goes through Prose and the review like any
-// wording (lib/outreach-edit.ts), and the review then shows that checked text. The editor's own button
+// below). What they type there is the rep's own words: it is held to the server's checks and saved as a
+// new version exactly as they wrote it, with no call to Prose and no turn of the agent
+// (lib/outreach-edit.ts), and the review then shows that text. The editor's own button
 // saves to the rep's Gmail drafts and does nothing else. Sending stays where it was: the review's Send,
 // with Slack's question before it.
 //
@@ -52,7 +53,7 @@ import type { Http } from './gmail.ts';
 import { outreachContact, type EmailEdit } from './outreach.ts';
 import { gmailSignIn, linkedinSeat, mailboxOf, type AccountDeps, type Actor } from './outreach-accounts.ts';
 import { actOnOffer, draftOfRun, editAsRead, prepareFirst, prepareOffer, readOffer, settingsOf, stopOf, whyNoReview, type Act, type Ask, type Channel, type DeliveryDeps, type Offer, type Outcome } from './outreach-delivery.ts';
-import { checkEdit, finishEdit, hasSubject, noteOpened, openEdit, reviewNotStarted, submitEdit, type EditDeps } from './outreach-edit.ts';
+import { checkEdit, hasSubject, noteOpened, openEdit, submitEdit, type EditDeps } from './outreach-edit.ts';
 import { intentOf, moveIntent, type Intent } from './outreach-intent.ts';
 import { createLink } from './rep-session.ts';
 import { channelAllowed, threadAccount, type SlackCall, type SlackResult } from './slack-account.ts';
@@ -122,6 +123,8 @@ const gmailAt = (mailbox: string, folder: 'sent' | 'drafts') => `https://mail.go
 // One or two lines of ordinary text, for what needs saying and has no controls.
 export const noteCard = (text: string): SlackMessage => ({ text: clip(text, 300), blocks: [section(esc(text))] });
 
+// Said only of a review whose edit an earlier release checked, when an edit could come back reworded. A
+// rep's edit is now saved word for word, so no review made since carries the mark this is said for.
 const REWORDED = 'Your edit was reworded when it was checked. Read it once more.';
 // What a review's words are, as its rep reads it: a reply or an email, and on LinkedIn the note or the
 // message that was asked for. An offer saved before a message was a kind of its own is of the note.
@@ -149,7 +152,8 @@ export function offerCard(offer: Offer, settings: { sendEmail: boolean }, why?: 
     if (offer.thread) head.push(`In “${shown(offer.thread.subject, 120)}”${offer.thread.at ? ', last message ' + shownDate(offer.thread.at.slice(0, 10)) : ''}`);
     if (offer.sandbox) head.push(`Sandbox: this goes to ${esc(offer.to.address)}, not to ${name}.`);
     if (!settings.sendEmail) head.push('Sending from Slack is off here. It can be saved to your Gmail drafts.');
-    // The rep typed one text and the check kept another, so they are told to read it before it goes.
+    // An edit an earlier release checked could come back as another text than the rep typed. Such a
+    // review still tells them to read it before it goes.
     if (offer.edit?.state === 'reviewed' && offer.edit.reworded) head.push(REWORDED);
     const what = offer.thread ? 'reply' : 'email';
     return {
@@ -282,8 +286,9 @@ export const webLinkUrl = (code: string, env?: NodeJS.ProcessEnv) => `${accountO
 // longer the latest version, and the checked one is not there yet. It says only that, and only once the
 // text was in fact taken for checking.
 const checkingCard = (offer: Offer): SlackMessage => noteCard(`Checking your changes to the ${whatOf(offer)} to ${clip(offer.to.name, 80)}…`);
-// An edit that was saved and never came through. The text the review showed cannot go any more, so it is
-// not shown as if it could. The rep's own text is kept, and the editor opens on it.
+// An edit that was saved and whose review could not be moved on to it. The text the review showed
+// cannot go any more, so it is not shown as if it could. The rep's own text is kept, and the editor
+// opens on it.
 function stuckCard(offer: Offer, why?: string): SlackMessage {
   const what = whatOf(offer).replace(/^[a-z]/, (letter) => letter.toUpperCase());
   return {
@@ -535,9 +540,7 @@ async function openEditor(slack: SlackCall, click: Click, deps: OutreachDeps): P
 // follows the answer. `response` is the body: null closes the editor, and anything else is Slack's own
 // `response_action`. `after` runs once Slack has its answer, for as long as it takes.
 export type ViewAnswer = { response: Record<string, unknown> | null; after?: () => Promise<unknown> };
-// Starts the turn in which the outreach agent reviews a saved edit (agent/channels/slack.ts hands it in).
-export type ReviewTurn = (ask: { domain: string; request: string; message: string }) => Promise<unknown>;
-export type EditorDeps = OutreachDeps & EditDeps & { review?: ReviewTurn };
+export type EditorDeps = OutreachDeps & EditDeps;
 const update = (view: View) => ({ response_action: 'update', view });
 const under = (block: string, text: string) => ({ response_action: 'errors', errors: { [block]: clip(text, 280) } });
 
@@ -586,27 +589,13 @@ export async function editSubmitted(slack: SlackCall, submission: ViewSubmission
   }
 }
 // The check of a text that was taken, after Slack has its answer. The review says the changes are being
-// checked, which is now true. Then the save and the ask of Prose run. Where a rewrite waits for the
-// outreach agent, its turn is started and the outcome is drawn when that turn ends (settleRevisions).
-// Everything else ends here, and is drawn here.
+// checked, which is now true. Then the checks that need the account and the save run: the rep's text is
+// saved as they wrote it or is refused with the reason, and no model and no turn is part of either. It
+// ends here, and is drawn here.
 async function runCheck(slack: SlackCall, taken: Offer, deps: EditorDeps) {
   await redraw(slack, spotOf(taken), reviewCard(taken, settingsOf(deps)), deps.http ?? fetch);
-  let checked = await checkEdit(taken.id, { now: deps.now, prose: deps.prose });
-  if (checked.kind === 'review') {
-    const { ask } = checked;
-    const started = deps.review
-      ? await deps.review(ask).then(
-          () => true,
-          (error) => {
-            console.error('The review of a rep’s edit could not be started: ' + said(error));
-            return false;
-          },
-        )
-      : false;
-    if (started) return;
-    checked = await reviewNotStarted(taken.id, ask);
-  }
-  if (checked.kind === 'gone' || checked.kind === 'review') return;
+  const checked = await checkEdit(taken.id, { now: deps.now });
+  if (checked.kind === 'gone') return;
   await drawEdit(slack, checked.offer, deps);
 }
 // Draws how an edit stands, in the two places a rep may be looking: the editor, if it is still open, and
@@ -628,20 +617,6 @@ export async function drawEdit(slack: SlackCall, offer: Offer, deps: OutreachDep
   }
   // A review that a press closed was redrawn by that press.
   if (!closed) await redraw(slack, spotOf(offer), reviewCard(offer, settingsOf(deps), undefined, deps.now?.()), deps.http ?? fetch);
-}
-// The turns that reviewed saved edits have ended (agent/channels/outreach.ts). Each edit is settled from
-// the record, whatever the turn said, and drawn. It runs outside any Slack request, so `slack` is the
-// app's own client there.
-export async function settleRevisions(slack: SlackCall, requests: readonly { kind?: string; offer?: string }[], deps: OutreachDeps = {}) {
-  for (const request of requests) {
-    if (request.kind !== 'revision' || !request.offer) continue;
-    try {
-      const checked = await finishEdit(request.offer, { now: deps.now });
-      if (checked.kind !== 'gone' && checked.kind !== 'review') await drawEdit(slack, checked.offer, deps);
-    } catch (error) {
-      console.error('A rep’s edit was not settled: ' + said(error));
-    }
-  }
 }
 // The one button under the checked text of a LinkedIn note or message: Discard. The editor closes at
 // once, and the review in the thread says “Discarded. Nothing was sent.” in its own place, as for a press

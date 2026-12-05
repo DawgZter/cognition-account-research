@@ -1,8 +1,9 @@
 // The review of a saved draft on the account pages, and the press that sends it from there.
 //
 // It is the Slack review by another door (lib/slack-outreach.ts), and it is held to the same rules by the
-// same code. A review is an offer, made by prepareOffer from the saved records: the latest copy that has
-// been through Prose and its check, the recipient the account record holds, and the sender read from the
+// same code. A review is an offer, made by prepareOffer from the saved records: the latest copy that Prose
+// wrote and the outreach agent's review approved, or the rep's own edit of one, the recipient the account
+// record holds, and the sender read from the
 // rep's own Gmail or pinned LinkedIn account. A press is actOnOffer: the rep the offer was made for, the
 // place it was shown in, the records as they stand at that moment, one write at most, and the ledger that
 // keeps the same words from reaching the same address twice whoever asks and from wherever
@@ -57,9 +58,9 @@ export async function reviewStatus(domain: string, rep: Rep, nowMs = Date.now())
 // id for the rep's LinkedIn account, the conversation's ids and the clicks taken stay here.
 //
 // `draft` is the version the review is of. A review is bound to one version from the moment it is made, as
-// in Slack, and a press on it is held to that version: where the rep has since edited the email in Slack,
-// which saves a new version, a press here is refused and the page asks for the review again, which is then
-// of the edited text once it has been checked. The page has no editor of its own. The presses it offers
+// in Slack, and a press on it is held to that version: where the rep has since edited the email or the
+// LinkedIn text in Slack, which saves a new version, a press here is refused and the page asks for the
+// review again, which is then of the edited text once it has been checked. The page has no editor of its own. The presses it offers
 // are the ones Slack's review offers for the same offer, less Edit draft.
 export type OfferView = {
   id: string;
@@ -80,8 +81,8 @@ export type OfferView = {
 };
 function actsOf(offer: Offer, settings: { sendEmail: boolean }): Press['act'][] {
   if (offer.state !== 'offered') return [];
-  // While the rep's own edit of this email is being checked, or never came through, no press writes its
-  // earlier text (actOnOffer), so none is offered.
+  // While the rep's own edit of these words, an email or a LinkedIn text, is being checked, or never came
+  // through, no press writes the earlier text (actOnOffer), so none is offered.
   const edit = editAsRead(offer.edit);
   if (edit && (edit.state === 'checking' || (edit.state === 'problem' && edit.stuck))) return ['discard'];
   if (offer.channel === 'email') return [...(settings.sendEmail ? (['send'] as const) : []), 'save', ...(offer.thread ? (['fresh'] as const) : []), 'discard'];

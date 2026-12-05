@@ -20,10 +20,8 @@
 //
 // Research and drafts in one request is the research route's `outreach: true` (agent/channels/research.ts).
 //
-// One more thing reaches this session, from the server's own code and never from a request: a rep's own
-// edit of an email, made in Slack and already saved as a version (lib/outreach-edit.ts). Its turn brings
-// that version through Prose and the review, as this session does for every version, and when the turn
-// ends the edit is settled from the record and the rep's review in Slack is redrawn (settleRevisions).
+// A rep's own edit of an email, made in Slack, does not come through here. It is the rep's words, saved
+// as they wrote them by the server itself (saveRevision in lib/outreach.ts), and it starts no turn.
 //
 // Two more routes serve the account pages' review of a saved draft, and they start no turn and run no
 // model. `/eve/v1/outreach/rep` makes a browser a rep's and says whose it is (lib/rep-session.ts).
@@ -37,13 +35,11 @@ import { localDev, routeAuth, vercelOidc } from 'eve/channels/auth';
 import { failure, reply } from 'eve/events';
 import { domainOfAddress, normalizeDomain, sessionAddress } from '../../lib/domain.ts';
 import { modelChoice } from '../../lib/model.ts';
-import { claimDraftRequest, closeRequests, openRequest, outreachReadback, type OutreachRequest, type RequestEnd } from '../../lib/outreach.ts';
+import { CORRESPONDENCE_KEPT, WORDS_KEPT, claimDraftRequest, closeRequests, openRequest, outreachReadback } from '../../lib/outreach.ts';
 import { outreachRequest } from '../../lib/outreach-tools.ts';
 import { proseStatus } from '../../lib/prose.ts';
 import { endSession, linkStands, redeemLink, sessionRep } from '../../lib/rep-session.ts';
 import { recommendationKey, savedOutreach, standingOutreach, standingSignalDraft } from '../../lib/signals.ts';
-import { botCall } from '../../lib/slack-api.ts';
-import { settleRevisions } from '../../lib/slack-outreach.ts';
 import { readAccount } from '../../lib/store.ts';
 import { actOnWebReview, prepareWebReview, reviewStatus } from '../../lib/web-review.ts';
 
@@ -69,18 +65,7 @@ const replyOf = (view: Parameters<typeof reply>[0], turnId: string) =>
     .trim()
     .slice(0, 2000) || undefined;
 
-// What another channel names to reach an account's drafting session: the account, and the request its
-// message is for.
-type DraftingTarget = { domain: string; requestId: string };
-// Closes the requests a turn was answering, and settles a rep's own edit that one of them was the
-// review of. The edit is read from the record and never from the turn's reply, and a failure to redraw
-// it in Slack changes nothing about how the request ended.
-async function close(domain: string, ids: string[], end: RequestEnd) {
-  const closed: OutreachRequest[] = await closeRequests(domain, ids, end);
-  if (closed.some((request) => request.kind === 'revision')) await settleRevisions(botCall(), closed).catch((error) => console.error('A rep’s edit was not settled: ' + String((error as Error)?.message ?? error).slice(0, 200)));
-}
-
-export default defineChannel<SessionState, { state: SessionState }, DraftingTarget>({
+export default defineChannel<SessionState, { state: SessionState }>({
   state: { requests: [] },
   // Hands the session's saved state to the hook below and to the event handlers.
   context: (state) => ({ state }),
@@ -98,15 +83,15 @@ export default defineChannel<SessionState, { state: SessionState }, DraftingTarg
       if (caller instanceof Response) return caller;
       const result = normalizeDomain(new URL(request.url).searchParams.get('domain'));
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
-      // Whether Prose is set up, which every draft goes through before it has copy to show: the name of
-      // a setting only, never a credential. Each draft says for itself where it stands, in `processing`,
-      // and holds `copy` only when a rep may be shown it.
+      // Whether Prose is set up, which writes every draft: the name of a setting only, never a
+      // credential. Each draft says for itself where it stands, in `processing`, and holds `copy` only
+      // when a rep may be shown it.
       return json({ ok: true, polish: proseStatus().via, ...(await outreachReadback(result.domain)) });
     }),
     POST('/eve/v1/outreach', async (request, { from }) => {
       const caller = await authenticate(request);
       if (caller instanceof Response) return caller;
-      const body = (await request.json().catch(() => null)) as { domain?: unknown; person?: unknown; recommendationKey?: unknown; finding?: unknown; findingKey?: unknown; note?: unknown; feedback?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { domain?: unknown; person?: unknown; recommendationKey?: unknown; finding?: unknown; findingKey?: unknown; note?: unknown; feedback?: unknown; correspondence?: unknown } | null;
       const result = normalizeDomain(body?.domain);
       if (!result.ok) return json({ ok: false, error: result.error }, 400);
       const domain = result.domain;
@@ -116,8 +101,12 @@ export default defineChannel<SessionState, { state: SessionState }, DraftingTarg
         return json({ ok: false, domain, error: `No research is saved for ${domain}. Research it first, or post { "domain": "${domain}", "outreach": true } to /eve/v1/research for research and drafts together.` }, 409);
       const person = said(body?.person, 80);
       if (person && !account.people[person]?.publishedAt) return json({ ok: false, domain, error: `“${person}” is not a published person at ${domain}.` }, 400);
-      const note = said(body?.note, 400);
-      const feedback = said(body?.feedback, 400);
+      const note = said(body?.note, WORDS_KEPT.draft);
+      const feedback = said(body?.feedback, WORDS_KEPT.feedback);
+      // Earlier messages between the rep and the person, as the caller pasted them. They are kept with
+      // their paragraphs, recorded with the request, and placed in Prose's brief by the server itself.
+      // Nothing here reads a mailbox: what the caller did not send is not in a brief.
+      const correspondence = typeof body?.correspondence === 'string' ? body.correspondence.slice(0, CORRESPONDENCE_KEPT).trim() : '';
       // The field the caller used decides which this is. A note is never feedback, whatever it says.
       const kind = feedback ? 'feedback' : 'draft';
       // A named person and nothing else is the same request whoever posts it, and two callers can post it
@@ -137,15 +126,16 @@ export default defineChannel<SessionState, { state: SessionState }, DraftingTarg
       if (finding && (!signal || (body?.findingKey !== undefined && body.findingKey !== signal.key)))
         return json({ ok: false, domain, error: 'The signal changed or was withdrawn. Reload the account.' }, 409);
       const rec = person && !signal ? savedOutreach(account, person) : undefined;
-      const key = signal?.key ?? (rec && (body?.recommendationKey !== undefined || (!note && !feedback)) ? recommendationKey(rec) : undefined);
+      const key = signal?.key ?? (rec && (body?.recommendationKey !== undefined || (!note && !feedback && !correspondence)) ? recommendationKey(rec) : undefined);
       const version = key && !signal ? standingOutreach(account, Date.now(), person)?.version : undefined;
       if (!signal && ((body?.recommendationKey !== undefined && body.recommendationKey !== key) || (key && !version)))
         return json({ ok: false, domain, error: 'The recommendation changed or was withdrawn. Reload the account.' }, 409);
-      const claim = person && !note && !feedback ? await claimDraftRequest(domain, person, Date.now(), key) : undefined;
+      // Earlier messages are the caller's own too: a request that carries them is never joined to another's.
+      const claim = person && !note && !feedback && !correspondence ? await claimDraftRequest(domain, person, Date.now(), key) : undefined;
       if (claim?.joined) return json({ ok: true, domain, kind, request: claim.request.id, joined: true, read: '/eve/v1/outreach?domain=' + domain }, 202);
-      const message = outreachRequest(domain, { recommendationVersion: version, person: person || undefined, note: note || undefined, feedback: feedback || undefined, ...(signal ? { finding: signal.finding.id, findingVersion: signal.version } : {}) });
+      const message = outreachRequest(domain, { recommendationVersion: version, person: person || undefined, note: note || undefined, feedback: feedback || undefined, correspondence: Boolean(correspondence), ...(signal ? { finding: signal.finding.id, findingVersion: signal.version } : {}) });
       // Recorded before the turn can start, so the first tool call of that turn already finds it.
-      const asked = claim?.request ?? (await openRequest(domain, { kind, recommendationKey: key, person: person || undefined, words: feedback || note || undefined }));
+      const asked = claim?.request ?? (await openRequest(domain, { kind, recommendationKey: key, person: person || undefined, words: feedback || note || undefined, correspondence: correspondence || undefined }));
       try {
         // One drafting session an account on this release, so feedback reaches the session that drafted.
         const delivery = await from(sessionAddress(domain)).send(message, { auth: null, state: { requests: [asked.id] } });
@@ -196,16 +186,6 @@ export default defineChannel<SessionState, { state: SessionState }, DraftingTarg
       return json({ ok: false, error: 'bad_request' }, 400);
     }),
   ],
-  // The Slack channel's way in, for a rep's own edit. It reaches this hook only from the server's own
-  // code (`to(outreach, target)`), after the edit was saved and its request recorded, so here too the
-  // request is on record before its turn can start. The address is the account's drafting session on
-  // this release, and the message carries its request's id as the route's own send does. No request from
-  // outside arrives here.
-  async receive({ message, target, ...send }, { from }) {
-    const account = normalizeDomain(target.domain);
-    if (!account.ok || account.domain !== target.domain || !/^request-\d+$/.test(target.requestId)) throw new Error('An outreach message needs the account’s normalized domain and the id of its request.');
-    return from(sessionAddress(account.domain)).send(message, { ...send, state: { requests: [target.requestId] } });
-  },
   events: {
     // A caller reads how a request ended from the record, so every way a turn can end is written there.
     // Closing the request is the whole of it: nothing is drafted, kept or retried because a turn ended.
@@ -215,14 +195,14 @@ export default defineChannel<SessionState, { state: SessionState }, DraftingTarg
       if (!domain || !asked.length) return;
       const { turnId, outcome } = event.data as { turnId: string; outcome: string };
       const error = failure(ctx.view, turnId);
-      if (outcome === 'completed') await close(domain, asked, { outcome: 'completed', reply: replyOf(ctx.view, turnId) });
-      else if (error || outcome === 'failed') await close(domain, asked, { outcome: 'failed', error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
-      else await close(domain, asked, { outcome: 'cancelled' });
+      if (outcome === 'completed') await closeRequests(domain, asked, { outcome: 'completed', reply: replyOf(ctx.view, turnId) });
+      else if (error || outcome === 'failed') await closeRequests(domain, asked, { outcome: 'failed', error: [error?.message ?? 'The turn failed.', error?.hint].filter(Boolean).join(' ') });
+      else await closeRequests(domain, asked, { outcome: 'cancelled' });
     },
     async 'session.ended'(event, ctx) {
       const domain = accountOf(ctx);
       const data = event.data as { outcome?: string; error?: { message?: string; hint?: string } };
-      if (domain && data.outcome === 'failed') await close(domain, askedOf(ctx), { outcome: 'failed', error: [data.error?.message ?? 'The session failed.', data.error?.hint].filter(Boolean).join(' ') });
+      if (domain && data.outcome === 'failed') await closeRequests(domain, askedOf(ctx), { outcome: 'failed', error: [data.error?.message ?? 'The session failed.', data.error?.hint].filter(Boolean).join(' ') });
     },
   },
 });
