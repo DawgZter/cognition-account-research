@@ -5,7 +5,7 @@
 import { useRouter } from 'next/navigation';
 import { useActionState, useEffect, useReducer, useRef, useState } from 'react';
 import { startResearch, type StartState } from '../app/actions.ts';
-import { PREVIEW_MS, previewMark, previewOf, previewStep, type Preview, type PreviewEvent } from '../lib/domain-preview.ts';
+import { PREVIEW_MS, previewMark, previewOf, previewRest, previewStep, type Preview, type PreviewEvent } from '../lib/domain-preview.ts';
 import { notify } from './client.tsx';
 import { Icon, Line } from './icons.tsx';
 
@@ -13,24 +13,27 @@ const initial: StartState = {};
 
 // `saved` is the hosted copy's form: it opens research that is already saved and starts none.
 // `logoClient` is the Logo Link client id the account pages use, passed by the server. With it the company
-// typed into the field is previewed with its logo, and without it with its letter.
+// the field is heading for is previewed with its logo, and without it with its letter.
 export function DomainForm({ autoFocus, saved, example = 'vercel.com', logoClient }: { autoFocus?: boolean; saved?: boolean; example?: string; logoClient?: string }) {
   const [state, action, pending] = useActionState(startResearch, initial);
   // The preview listens to the field and nothing more. The field stays the browser's own, and the form is
-  // submitted from it whether or not anything was ever drawn (see lib/domain-preview.ts).
+  // submitted from it whether or not anything was ever drawn (see lib/domain-preview.ts). The ending the
+  // preview guesses is drawn beside the field and never put into it.
   const field = useRef<HTMLInputElement>(null);
   const [preview, tell] = useReducer(previewStep, state.domain ?? '', previewOf);
   // A browser can put the text back into the field on a reload without saying so.
   useEffect(() => {
     tell({ type: 'typed', text: field.current?.value ?? '' });
   }, []);
-  // A domain counts once typing has rested on it.
-  const { domain, settled } = preview;
+  // A guess is drawn at once. A domain read as written counts once typing has rested on it, for longer
+  // when it has a guess to replace. One count runs at a time, and any change to what it waits on drops it.
+  const { domain, written, settled } = preview;
   useEffect(() => {
-    if (!domain || settled) return;
-    const timer = window.setTimeout(() => tell({ type: 'paused', domain }), PREVIEW_MS.settle);
+    const rest = previewRest({ domain, written, settled });
+    if (!rest) return;
+    const timer = window.setTimeout(() => tell({ type: 'paused', domain: rest.domain }), rest.ms);
     return () => window.clearTimeout(timer);
-  }, [domain, settled]);
+  }, [domain, written, settled]);
   return (
     <form className="entry-form" action={action}>
       <div className="entry-row">
@@ -51,7 +54,7 @@ export function DomainForm({ autoFocus, saved, example = 'vercel.com', logoClien
               autoFocus={autoFocus}
               required
               aria-describedby="entry-error"
-              onChange={(event) => tell({ type: 'typed', text: event.target.value })}
+              onChange={(event) => tell({ type: 'typed', text: event.target.value, input: (event.nativeEvent as InputEvent).inputType })}
             />
           </label>
           <button className="btn primary" disabled={pending}>

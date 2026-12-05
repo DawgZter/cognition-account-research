@@ -214,9 +214,9 @@
   min-width: 0;
   max-width: 480px;
 }
-/* Cognition's mark beside the mark of the company typed into the field. Its place is always kept, so the
-   field never moves. It comes in softly once the domain has settled and leaves at once when the text names
-   no domain. The company's mark is the same shape an account's mark has in the list below: its letter
+/* Cognition's mark beside the mark of the company the field is heading for. Its place is always kept, so
+   the field never moves. It comes in softly once a domain is drawn and leaves at once when the text names
+   and starts no domain. The company's mark is the same shape an account's mark has in the list below: its letter
    first, and its logo over the letter once that has loaded. */
 .entry-lockup {
   display: flex;
