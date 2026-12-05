@@ -20,7 +20,7 @@
 // and what was withheld is shown again, as it was saved, once the handle is confirmed.
 import { createHash } from 'node:crypto';
 import { contactOrder } from './roles.ts';
-import { leadFinding, standingOutreach, standingSignals } from './signals.ts';
+import { leadFinding, namedLead, standingOutreach, standingSignals } from './signals.ts';
 import type { Account, Finding, Person, Run, SignalSource } from './store.ts';
 
 // The permanent page for an account. Every message for the account links to it.
@@ -250,7 +250,10 @@ export function report(account: Account, options: ReportOptions = {}): SlackMess
   // run out of days or is resolved stays on the page as a record and is not shown here as the signal.
   // It is chosen among the findings a rep may read, so a withheld one never leads: when the research
   // named one that is now withheld, the best of what stands on confirmed evidence leads in its place.
-  const finding = leadFinding(standingSignals(account), nowMs);
+  // The finding the recommended outreach was recorded to lead with is asked first (namedLead), so the
+  // signal shown here and the person to start with below it come from the one saved decision, as they do
+  // on the account page. A recommendation that is withheld, or was saved before a lead was kept, names none.
+  const finding = leadFinding(standingSignals(account), nowMs, namedLead(account, nowMs));
   const first = firstContact(account, nowMs);
   const body = [...findingBlocks(finding), ...(first ? contactBlocks(first) : groupBlocks(account))];
   // A request that was admitted and then failed is refused with the failed run's own error. The outcome

@@ -714,8 +714,11 @@ test('the agent can only have the rep who asked shown a review, in the thread’
 
   const slack = slackRecorder();
   const shown = await reviewFromTurn(slack.call, turn(place), { domain, channel: 'email' }, deps);
-  assert.deepEqual([shown.posted, shown.silent], [true, false]);
-  assert.match(shown.note, /in a message only they can see\..*Nothing has been sent: only the rep’s own press on the review sends, so never say that anything was sent\./);
+  // The review is the whole answer, in a channel too: the turn ends on it, and the agent is handed
+  // nothing to say in the thread, where a line about a waiting review would outlast the review.
+  assert.deepEqual([shown.posted, shown.silent], [true, true]);
+  assert.match(shown.note, /where only they see it, and it is the whole answer\. Nothing has been sent: only the rep’s own press on the review sends, and you are not told whether they pressed, so never say that anything was sent\./);
+  assert.doesNotMatch(shown.note, /\b(Say|Tell)\b/);
   // One message, to that rep alone, in the thread. Nothing was written to Gmail.
   assert.equal(slack.calls.length, 1);
   assert.deepEqual([slack.calls[0].operation, slack.calls[0].user, slack.calls[0].channel, slack.calls[0].thread_ts], ['chat.postEphemeral', REP.userId, place.channelId, place.threadTs]);
@@ -1030,7 +1033,8 @@ test('connecting with no note needs no saved copy, names one person on the recor
   const card = offerCard(offer, { sendEmail: true });
   assert.deepEqual([card.blocks.map((block) => block.type), ids(card)], [['section', 'actions'], ['outreach_invite', 'outreach_discard']]);
   assert.equal(card.blocks[0].text.text, `*Connection request to Ada Lovelace  ·  VP Engineering*  ·  <${PROFILE}|profile>\nFrom Rep Example, with no note`);
-  assert.equal(buttons(card)[0].confirm.text.text, 'An invitation to connect, with no note, from Rep Example’s LinkedIn to Ada Lovelace.');
+  // The review is the question, so Slack asks no second one: one press on it sends.
+  assert.deepEqual([buttons(card)[0].text.text, buttons(card)[0].style, buttons(card)[0].confirm], ['Send invite', 'primary', undefined]);
   // It cannot become a message, a comment or an email.
   for (const act of ['message', 'comment', 'send']) assert.equal((await actOnOffer(offer.id, press({ act }), deps)).kind, 'closed', act);
   assert.equal(account.calls.length, 0);
@@ -1081,6 +1085,91 @@ test('connecting with no note needs no saved copy, names one person on the recor
   assert.deepEqual([withNote.kind, withNote.text, withNote.draft], ['note', NOTE, 'ada-lovelace-v2']);
   assert.match((await actOnOffer(withNote.id, press({ act: 'invite' }), plainDeps)).why, /already sent from this LinkedIn account/);
   assert.equal(plain.calls.length, 1);
+});
+
+// The whole of it as a rep meets it in an account's thread in a channel, from the message that asks to
+// what the thread shows afterwards. A rep who wrote “ok do it with no note” about a named person was shown
+// a review, was asked again by Slack when they pressed, and was left with the agent's line that a review
+// was ready, in public, under an invite that had gone. What is held here: one review, one press with no
+// second question, one outcome in the review's own place, and nothing said in the thread.
+test('asked to connect with a named person with no note, the rep meets one review, one press and one outcome, and nothing is said in the thread', async () => {
+  const domain = 'invite-flow.example';
+  await researched(domain);
+  // A second Ada on the record, so that a first name alone does not say who.
+  await store.updateAccount(domain, (record) => void (record.people['ada-king'] = person('ada-king', 'Ada King', 'Director of Engineering', { linkedinUrl: 'https://www.linkedin.com/in/ada-king' })));
+  const place = await accountThread(domain);
+  const account = linkedin();
+  const hooks = [];
+  const http = async (url, init) => (hooks.push({ url: String(url), ...JSON.parse(init.body) }), new Response('ok'));
+  const deps = { settings: settings(), seat: account.seatOf, http };
+  const ask = (person) => ({ domain, channel: 'linkedin', kind: 'connect', person });
+  const HOOK = 'https://hooks.slack.com/actions/T0EXAMPLE/2/def';
+  let triggers = 0;
+  const click = (id, over = {}) => ({ actionId: OUTREACH_ACTION.invite, value: id, userId: REP.userId, teamId: REP.teamId, channelId: place.channelId, threadTs: place.threadTs, triggerId: 'invite-trigger-' + ++triggers, responseUrl: HOOK, ...over });
+  const slack = slackRecorder();
+
+  // A name that fits two people shows no review and ends no turn: the agent is told who it could be and
+  // asks. Nothing was shown, and LinkedIn was not asked anything.
+  const either = await reviewFromTurn(slack.call, turn(place), ask('Ada'), deps);
+  assert.deepEqual([either.posted, either.silent, /could be more than one person/.test(either.note), either.note.includes('ada-lovelace') && either.note.includes('ada-king')], [false, false, true, true]);
+  assert.deepEqual([slack.calls.length, account.reads.length, account.calls.length], [0, 0, 0]);
+
+  // The named person. One message, to the rep who asked and nobody else, in the thread, and the turn
+  // ends on it: the agent has nothing to say there, so nothing in the thread can outlast the review.
+  const shown = await reviewFromTurn(slack.call, turn(place), ask('Ada Lovelace'), deps);
+  assert.deepEqual([shown.posted, shown.silent], [true, true]);
+  assert.doesNotMatch(shown.note, /\b(Say|Tell)\b/);
+  assert.deepEqual(slack.calls.map((sent) => [sent.operation, sent.user, sent.channel, sent.thread_ts, sent.text]), [['chat.postEphemeral', REP.userId, place.channelId, place.threadTs, 'Review: connection request to Ada Lovelace, with no note']]);
+  const review = slack.calls[0];
+  // Who, from which account, with no note, and one control that sends. Slack asks nothing more of it.
+  assert.deepEqual(review.blocks.map((block) => block.type), ['section', 'actions']);
+  assert.equal(review.blocks[0].text.text, `*Connection request to Ada Lovelace  ·  VP Engineering*  ·  <${profileOf(domain)}|profile>\nFrom Rep Example, with no note`);
+  assert.deepEqual(buttons(review).map((element) => [element.action_id, element.text.text, element.style, element.confirm]), [['outreach_invite', 'Send invite', 'primary', undefined], ['outreach_discard', 'Discard', undefined, undefined]]);
+  const id = buttons(review)[0].value;
+  // Showing it sent nothing.
+  assert.deepEqual([account.calls.length, hooks.length, (await readOffer(id)).state], [0, 0, 'offered']);
+
+  // It is still that rep's alone: a colleague's press is told so, privately, and nothing goes.
+  const aside = slackRecorder();
+  assert.equal(await outreachClick(aside.call, click(id, { userId: 'U0OTHER001' }), deps), 'not_yours');
+  assert.deepEqual([aside.calls.map((sent) => [sent.operation, sent.user]), account.calls.length, hooks.length], [[['chat.postEphemeral', 'U0OTHER001']], 0, 0]);
+
+  // The rep's one press. The review becomes how it stands, in its own place: sending, then sent. One
+  // invitation left, from the rep's account to that profile, with no note.
+  const pressed = click(id);
+  assert.equal(await outreachClick(slack.call, pressed, deps), 'done');
+  assert.deepEqual(hooks.map((hook) => [hook.url, hook.replace_original, hook.text, ids(hook)]), [[HOOK, true, 'Sending the invite to Ada Lovelace…', []], [HOOK, true, 'Invite sent to Ada Lovelace', []]]);
+  assert.deepEqual(hooks.at(-1).blocks, [{ type: 'section', text: { type: 'mrkdwn', text: '*Invite sent to Ada Lovelace*\nFrom Rep Example on LinkedIn, with no note.' } }]);
+  assert.deepEqual(account.calls, [['invite', 'acc_rep00001', 'ada-invite-flow', undefined]]);
+  const sent = await readOffer(id);
+  assert.deepEqual([sent.state, sent.act, sent.actor, sent.to.name, sent.from], ['sent', 'invite', REP, 'Ada Lovelace', { name: 'Rep Example', account: 'acc_rep00001' }]);
+  // From the message that asked to the invite that went, Slack was given one message, and only the rep
+  // could see it. Nothing was posted in the thread, so nothing there says a review is waiting.
+  assert.deepEqual(slack.calls.map((call) => call.operation), ['chat.postEphemeral']);
+
+  // The press delivered again does nothing and says nothing. Pressed again, the review still says sent.
+  assert.equal(await outreachClick(slack.call, pressed, deps), 'repeat');
+  assert.deepEqual([hooks.length, account.calls.length], [2, 1]);
+  assert.equal(await outreachClick(slack.call, click(id), deps), 'state');
+  assert.deepEqual([hooks.at(-1).text, account.calls.length, slack.calls.length], ['Invite sent to Ada Lovelace', 1, 1]);
+
+  // Asked again before LinkedIn shows the invitation: a new review is made, and its press sends no second one.
+  const anew = slackRecorder();
+  assert.equal((await reviewFromTurn(anew.call, turn(place), ask('ada-lovelace'), deps)).silent, true);
+  assert.equal(await outreachClick(anew.call, click(buttons(anew.calls[0])[0].value), deps), 'closed');
+  assert.deepEqual([hooks.at(-1).text, ids(hooks.at(-1)), account.calls.length], ['An invite to Ada Lovelace was already sent from this LinkedIn account. Nothing was sent again.', [], 1]);
+  // Asked again once LinkedIn shows it: no review, and the agent says why.
+  account.seat.relation = 'pending';
+  const waiting = await reviewFromTurn(anew.call, turn(place), ask('ada-lovelace'), deps);
+  assert.deepEqual([waiting.posted, waiting.silent, /is already pending on LinkedIn/.test(waiting.note), anew.calls.length, account.calls.length], [false, false, true, 1, 1]);
+
+  // What the agent is told of all this: the review ends its turn, and it writes nothing about one.
+  const read = (...path) => readFileSync(join(agentDir, ...path), 'utf8');
+  assert.match(read('tools', 'review_outreach.ts'), /When the review is shown your turn ends, and the review is the whole answer: write nothing before the call and nothing about the review\./);
+  assert.match(read('channels', 'slack.ts'), /When the review is shown it is the whole answer and your turn ends: write nothing before the call and nothing in the thread about a review/);
+  const guide = read('instructions.md');
+  assert.match(guide, /\*\*The review is the whole answer\.\*\* When `review_outreach` shows the review, your turn ends there\. Write nothing before the call, and nothing in the thread about a review being ready or waiting/);
+  assert.match(guide, /When the rep has said who and that no note is wanted, ask nothing more/);
 });
 
 test('the saved LinkedIn copy goes as a message to a connection and as an invitation to anyone else', async () => {

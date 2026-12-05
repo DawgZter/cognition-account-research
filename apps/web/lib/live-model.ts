@@ -49,15 +49,18 @@ import {
 } from './live.ts';
 // When a finding stops standing, which one leads, and whether a saved reason to write now is still
 // carried by what it was recorded on: the agent's own rule, word for word.
-import { leadOf, reasonStands, retiredSupport } from './finding-end.ts';
+import { leadOf, ranked, rankedLead, reasonStands, retiredSupport } from './finding-end.ts';
 import { holderKey, independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
 import { logoUrl } from './tool-logos.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
-// The Logo Link service needs a public client id (lib/tool-logos.ts). Without one the account shows its monogram.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
+  // Use the sites’ own favicons where Logo Link supplies a wordmark.
+  const domain = account.domain.toLowerCase().replace(/^www\./, '');
+  if (domain === 'chainguard.dev') return { logo: '/chainguard-icon.png' };
+  if (domain === 'turso.tech') return { logo: '/turso-icon.png' };
   const logo = logoUrl(account.domain);
   return logo ? { logo } : { letter: initials(displayName(account)).slice(0, 1) };
 }
@@ -152,16 +155,40 @@ const findingDate = (finding: Finding) => finding.date ?? finding.sources.map((s
 // with what it found then. Once the named finding no longer stands, the best of those that do leads in
 // its place, with no new research. When nothing stands, nothing leads. A finding no source dates to a
 // month or a day stands at no time: it is listed, and it does not lead.
+//
+// One finding is asked before the one the research named: the finding the recommended outreach was
+// recorded to lead with (`named`, from namedLeadOf below). The account agent decides the lead and the
+// first contact together when it records the recommendation, so the Signals list and the Recommended
+// outreach beside it are read from that one decision, as the agent and the Slack card read them
+// (namedLead in apps/agent/lib/signals.ts). A record with no such decision is read as it always was.
 const isResolved = (finding: Finding) => finding.state === 'resolved';
-const leadIn = (signals: Signals | undefined, nowMs: number): Finding | undefined => leadOf(signals?.findings ?? [], signals?.top, nowMs);
+const leadIn = (signals: Signals | undefined, nowMs: number, named?: string): Finding | undefined => leadOf(signals?.findings ?? [], [named, signals?.top], nowMs);
 // The finding that leads first, when one does, then the rest by date, the latest first. The page lists
 // everything after the lead by date itself (lib/model.ts), so only the lead is decided here, and a finding
 // that no longer stands keeps its place by date among the rest: it is still there to open.
-export function orderFindings(signals: Signals | undefined, nowMs: number): Finding[] {
-  const lead = leadIn(signals, nowMs);
+export function orderFindings(signals: Signals | undefined, nowMs: number, named?: string): Finding[] {
+  const lead = leadIn(signals, nowMs, named);
   const rest = (signals?.findings ?? []).filter((finding) => finding !== lead);
   return [...(lead ? [lead] : []), ...rest.sort((a, b) => findingDate(b).localeCompare(findingDate(a)) || a.title.localeCompare(b.title))];
 }
+
+// Whether a saved recommendation is one the page draws at all, before its reason to write now is read:
+// its person is published, no finding it rests on is withheld, and none it was written from has been
+// retired. It is the same three checks the Recommended outreach block is drawn by (shownOutreach, below).
+const adviceDrawn = (account: LiveAccount, saved: Outreach | undefined | null): saved is Outreach =>
+  Boolean(
+    saved &&
+      account.people[saved.person]?.publishedAt &&
+      !outreachWithheld(saved, withheldRecords(account.signals, account.x?.handles, account.people)) &&
+      !retiredSupport(saved, account.signals?.findings, account.signals?.retired).length,
+  );
+// Who the record says to start with. A recommendation recorded with its comparison is the account's one
+// answer while it is drawn, so the person the overview recommends is the person the people list marks.
+// Otherwise the first contact the buying-group pass named stands, as on every record saved before the two
+// were one decision. The agent reads the same (firstContact in apps/agent/lib/signals.ts).
+export const firstContactOf = (account: LiveAccount): string | undefined => (adviceDrawn(account, account.outreach) && ranked(account.outreach) ? account.outreach.person : account.recommendation?.person);
+// The finding that recommendation was recorded to lead with, while it is drawn. None otherwise.
+export const namedLeadOf = (account: LiveAccount): string | undefined => (adviceDrawn(account, account.outreach) ? rankedLead(account.outreach) : undefined);
 
 // `nowMs` is the moment the page is read. Two things depend on it, and neither is decided by anything
 // written in this file. Which finding leads the Signals list (lib/finding-end.ts, above). And whether a
@@ -179,7 +206,8 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const active = isActive(account);
   const stalled = isStalled(account);
   const run = account.run;
-  const group = buyingGroup(account);
+  const firstKey = firstContactOf(account);
+  const group = buyingGroup(account, firstKey);
   const published = new Map(group.map((person) => [person.key, person]));
   const rowOf = new Map(account.orgChart.rows.filter((row) => row.personKey).map((row) => [row.personKey!, row]));
   const listed = isPeopleList(account);
@@ -269,8 +297,8 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       // the research wrote for a role or a suggestion stays in the record, and the sources it rests on are
       // the person's own evidence below.
       rows: [
-        // The person the research suggested writing to first.
-        account.recommendation?.person === person.key && { label: 'First contact', value: 'Suggested' },
+        // The person the research suggested writing to first (firstContactOf, above).
+        firstKey === person.key && { label: 'First contact', value: 'Suggested' },
         role && { label: 'Buying role', value: roleName(role.label) },
         // Where the person stands at the company, in a few words. A position the index types as contract
         // or freelance is an engagement, not a place on the staff.
@@ -347,8 +375,9 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   const signalRecords: Dataset['signals'] = {};
   // Whether any finding leads today. When every one has lapsed or been resolved none does: the list is
   // by date alone and no row is marked as the top signal, since none of them is.
-  const noTopSignal = Boolean(held?.findings.length) && !leadIn(held, nowMs);
-  for (const finding of orderFindings(held, nowMs)) {
+  const namedLead = namedLeadOf(account);
+  const noTopSignal = Boolean(held?.findings.length) && !leadIn(held, nowMs, namedLead);
+  for (const finding of orderFindings(held, nowMs, namedLead)) {
     const when = stated(findingDate(finding) || undefined, finding.confirmedAt, readDay);
     const linked = [...new Set(finding.people.map(personKeyOf).filter((key): key is string => Boolean(key)))];
     const others = finding.people.filter((person) => !personKeyOf(person)).map((person) => person.name);
@@ -395,8 +424,10 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       // The team leads the line, since the same tool at another team is another record. For one person's
       // own use that person leads it.
       summary: [personal ? owner : scoped ? tool.team : '', tool.use].filter(Boolean).join(' · '),
-      // What tells two records of one tool apart on their tiles: the team, or the person whose use it is.
+      // What tells one observation of a tool from another: the team, or the person whose use it is.
+      // `personal` says which of the two it is, so a product's tile counts teams and people apart.
       location: personal ? (owner ?? 'Not stated') : tool.team,
+      ...(personal ? { personal: true } : {}),
       team: tool.team,
       mode: '',
       details: [
@@ -459,9 +490,23 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     return { person: saved.person, text: saved.message, whyNow, signals: (saved.findings ?? []).filter((key) => signalRecords[key]) };
   };
   const outreach = shownOutreach(account.outreach);
-  // The suggestions kept beside it, in the order saved. Which of them the page shows is decided where
-  // the sample's are (outreaches in lib/model.ts).
-  const additionalOutreach = (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : []).map(shownOutreach).filter((entry): entry is NonNullable<ReturnType<typeof shownOutreach>> => entry !== null);
+  // The suggestions kept beside it, in the order saved, which is the order they were ranked in. How many
+  // of them the page shows is decided where the sample's are (outreaches in lib/model.ts).
+  //
+  // One person has one recommendation, and which saved entry that is, is settled on the record before
+  // anything is withheld: the recommended one for its person, and otherwise the first kept for theirs.
+  // That is the entry the agent drafts from (savedOutreach in apps/agent/lib/signals.ts) and the one the
+  // draft route matches (lib/outreach.ts). So a later entry for the same person never stands in for one
+  // that is withheld, and a block never offers a draft the agent would write from different advice.
+  const taken = new Set<string>(account.outreach?.person ? [account.outreach.person] : []);
+  const additionalOutreach = (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : [])
+    .filter((saved) => {
+      if (!saved?.person || taken.has(saved.person)) return false;
+      taken.add(saved.person);
+      return true;
+    })
+    .map(shownOutreach)
+    .filter((entry): entry is NonNullable<ReturnType<typeof shownOutreach>> => entry !== null);
 
   // ---------------------------------------------------------------- Org chart
   const card = (row: OrgRow, tag?: string): TierCard => {
@@ -687,7 +732,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       // Only the latest run's lookups are kept on the record.
       steps: [],
     };
-  const first = account.recommendation && published.get(account.recommendation.person);
+  const first = firstKey ? published.get(firstKey) : undefined;
   const searches = account.searches.filter((search) => search.at >= run.startedAt);
   const named = (key: string) => (published.has(key) ? { key, name: published.get(key)!.name } : account.people[key] ? { name: account.people[key].name } : null);
   const notice =

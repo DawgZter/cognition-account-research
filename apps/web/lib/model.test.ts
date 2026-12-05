@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { found, legacyPath, movedSignals, sample, section, sheetStack } from './model.ts';
+import { OUTREACH_MOST, deckPlace, deckStart, deckStep } from './outreach-deck.ts';
 import { searchOrder } from './search.ts';
 import { logoUrl, toolDomain, toolMark as markFor } from './tool-logos.ts';
 
@@ -122,6 +123,22 @@ test('Intent leads with the strongest signal and lists five others, latest date 
   for (const key of signalKeys()) assert.ok(sourceName(signals[key].evidence[0]));
 });
 
+test('“Open source” on a snapshot opens its own record, and a Source row names X once', () => {
+  const { sourceHandle, sourceKind, sourceOpen, sourceUrl, sourceWhere } = sample;
+  // Every source of the sample is a saved snapshot with no page behind it. None is given an address made
+  // from its path, so the button leads to the source's own record, as it always did.
+  for (const key of Object.keys(evidence)) assert.equal(sourceUrl(key), undefined, key);
+  const first = signals[topKey()].evidence[0];
+  const record = sheetHref({ signal: topKey(), evidence: first });
+  assert.deepEqual(sourceOpen(first, record), { href: record, external: false });
+  // X's mark is its name, so the row is the mark and the account, and what else the source is called.
+  assert.deepEqual([sourceWhere('dates'), sourceWhere('x-marcus'), sourceHandle('review')], [{ icon: true, text: '@priyaraman' }, { icon: true, text: 'Profile · @marcusoye' }, '@tomasarrieta']);
+  // No row draws X's mark and then writes X beside it.
+  for (const key of Object.keys(evidence)) assert.ok(!(sourceKind(key) === 'x' && sourceWhere(key).icon && /^X\b/.test(sourceWhere(key).text)), key);
+  // Every other source reads as it did: its mark and its name.
+  assert.deepEqual([sourceWhere('blog'), sourceWhere('metric'), sourceWhere('queue'), sourceHandle('metric')], [{ icon: true, text: 'Engineering blog' }, { icon: true, text: 'LinkedIn' }, { icon: true, text: 'GitHub' }, undefined]);
+});
+
 test('ages count back from the snapshot, never from the clock', () => {
   assert.equal(account.snapshot, '3 Dec 2026');
   assert.equal(age('27 Nov 2026'), '6 days');
@@ -136,13 +153,25 @@ test('Agentic tools groups findings by category and keeps unknowns', () => {
   const { cards, loose, vendorMatches } = toolResults('');
   assert.deepEqual(cards.map((card) => card.name), categories.map((c) => c.name));
   assert.equal(coveredCategories(), 3);
-  assert.deepEqual(cards[0].findings.map(([k]) => k), ['devin', 'factory']);
+  assert.deepEqual(cards[0].findings.map((tool) => tool.key), ['devin', 'factory']);
   assert.deepEqual(cards[0].checkedVendors, ['capy']);
   assert.deepEqual(cards[3].labels, ['Unknown']);
   assert.equal(cards[3].findings.length, 0);
-  assert.deepEqual(loose.map(([k]) => k), ['gateway']);
+  assert.deepEqual(loose.map((tool) => tool.key), ['gateway']);
   assert.equal(vendorMatches.length, 0);
-  assert.deepEqual(toolResults('OpenRouter').loose.map(([k]) => k), ['gateway']);
+  assert.deepEqual(toolResults('OpenRouter').loose.map((tool) => tool.key), ['gateway']);
+  // The sample saw each of its tools once. Each is a tile for its one record, which says what that record
+  // says and counts nothing, and every record is on the page under its own key.
+  const listed = [...cards.flatMap((card) => card.findings), ...loose];
+  assert.deepEqual(listed.map((tool) => tool.key).sort(), Object.keys(toolsUsed).sort());
+  for (const tool of listed) {
+    assert.deepEqual([tool.records, tool.name, tool.signal, tool.where, tool.category], [[tool.key], toolsUsed[tool.key].name, toolsUsed[tool.key].signal, undefined, toolsUsed[tool.key].category], tool.key);
+    assert.deepEqual(sample.toolObservations(tool.key), [tool.key]);
+  }
+  // Searching by a team, a status or a category finds the tool seen there, in the card it is always in.
+  assert.deepEqual(toolResults('carrier app').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Cloud agent', ['devin']]]);
+  assert.deepEqual(toolResults('in evaluation').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Cloud agent', ['factory']]]);
+  assert.deepEqual(toolResults('code review').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Code review', ['rabbit', 'greptile']]]);
   assert.equal(toolResults('cApY').vendorMatches[0][0], 'capy');
   const none = toolResults('absent');
   assert.equal(none.cards.length + none.loose.length + none.vendorMatches.length, 0);
@@ -188,7 +217,8 @@ test('a tool is drawn with its product’s logo, and with its letter when the pr
   }
   // The overview shows each confirmed tool once. The sample records each of its tools at one team, so its
   // tiles are its confirmed tools, and none has to name a team to be told from another.
-  assert.deepEqual(sample.overviewTools().map(([k]) => k), ['devin', 'factory', 'claude', 'rabbit', 'greptile']);
+  assert.deepEqual(sample.overviewTools().map((tool) => tool.key), ['devin', 'factory', 'claude', 'rabbit', 'greptile']);
+  assert.ok(sample.overviewTools().every((tool) => tool.records.length === 1 && tool.where === undefined));
   assert.deepEqual(Object.keys(toolsUsed).map((k) => sample.toolPlace(k)).filter(Boolean), []);
 });
 
@@ -548,7 +578,17 @@ test('the recommended outreach is one person, a short note and the signals it re
   }
 });
 
-test('a second suggestion is for somebody else, and keeps its own note, reason and signals', () => {
+test('the block opens on the open person’s recommendation, steps one at a time and stops at each end', () => {
+  const people = ['marcus', 'dana', 'priya'];
+  // A link to a person the block recommends opens it on their recommendation. Anyone else, another kind
+  // of record or nothing open leaves it on the first.
+  assert.deepEqual([deckStart(people), deckStart(people, 'priya'), deckStart(people, 'wen'), deckStart(people, ' '), deckStart([], 'marcus')], [0, 2, 0, 0, 0]);
+  // One step at a time. The list is ranked, so it stops at each end and never wraps round.
+  assert.deepEqual([deckStep(0, 3, 1), deckStep(1, 3, 1), deckStep(2, 3, 1), deckStep(2, 3, -1), deckStep(0, 3, -1), deckStep(0, 1, 1), deckStep(0, 0, 1)], [1, 2, 2, 1, 0, 0, 0]);
+  assert.deepEqual([deckPlace(0, 4), deckPlace(3, 4)], ['1 of 4', '4 of 4']);
+});
+
+test('the others kept beside the recommended one are each for somebody else, with their own note, reason and signals', () => {
   // The sample holds the one recommendation, and its block shows that and nothing more.
   assert.equal(account.additionalOutreach, undefined);
   assert.deepEqual(sample.outreaches(), [sample.outreach()]);
@@ -563,14 +603,28 @@ test('a second suggestion is for somebody else, and keeps its own note, reason a
     assert.deepEqual(sample.outreach(), first);
     // Each opens its own person and has a draft of its own to open.
     assert.deepEqual(sample.outreaches().map((o) => [sample.sheetHref({ person: o.person }), sample.hasDraft(o.person)]), [['/halden-freight?person=marcus', true], ['/halden-freight?person=dana', true]]);
-    // At most one more, and never the recommended person again or someone the account does not hold: the
-    // first in the list that is somebody else is the second.
-    account.additionalOutreach = [{ ...dana, person: 'marcus' }, { ...dana, person: 'nobody' }, null, { ...dana, person: 'priya', whyNow: 'Budget closes this month.' }, dana];
-    assert.deepEqual(sample.outreaches().map((o) => [o.person, o.whyNow]), [['marcus', first.whyNow], ['priya', 'Budget closes this month.']]);
+    // The others follow in the order saved, each for somebody else: never the recommended person again,
+    // never the same person twice, and never someone the account does not hold. The first saved for a
+    // person is theirs.
+    account.additionalOutreach = [{ ...dana, person: 'marcus' }, { ...dana, person: 'nobody' }, null, { ...dana, person: 'priya', whyNow: 'Budget closes this month.' }, dana, { ...dana, text: 'A later note for Dana.' }];
+    assert.deepEqual(sample.outreaches().map((o) => [o.person, o.whyNow, o.text === dana.text]), [['marcus', first.whyNow, false], ['priya', 'Budget closes this month.', true], ['dana', undefined, true]]);
     for (const none of [[], [{ ...dana, person: 'marcus' }], 'dana', null]) {
       account.additionalOutreach = none;
       assert.deepEqual(sample.outreaches(), [first]);
     }
+    // Five in all at the most, the recommended one first. A record that holds more shows its first five,
+    // and one that holds fewer shows those: nothing is made up to fill the block.
+    const more = ['dana', 'priya', 'tomas', 'ingrid', 'wen', 'jude'].map((person) => ({ ...dana, person, text: 'Ask ' + person + ' what a first batch would have to prove.' }));
+    account.additionalOutreach = more;
+    assert.deepEqual([OUTREACH_MOST, sample.outreaches().map((o) => o.person)], [5, ['marcus', 'dana', 'priya', 'tomas', 'ingrid']]);
+    assert.deepEqual(sample.outreaches().map((o) => sample.sheetHref({ person: o.person })).slice(3), ['/halden-freight?person=tomas', '/halden-freight?person=ingrid']);
+    account.additionalOutreach = more.slice(0, 3);
+    assert.deepEqual(sample.outreaches().map((o) => o.person), ['marcus', 'dana', 'priya', 'tomas']);
+    // With the recommended one not shown, the others that stand keep their order, five at the most.
+    account.additionalOutreach = more;
+    account.outreach = undefined;
+    assert.deepEqual(sample.outreaches().map((o) => o.person), ['dana', 'priya', 'tomas', 'ingrid', 'wen']);
+    account.outreach = saved;
     // When the recommended one is not shown, a suggestion beside it that stands is shown alone. With
     // neither there is nothing, and the block says there is no recommendation.
     account.additionalOutreach = [dana];

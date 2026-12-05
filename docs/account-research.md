@@ -63,7 +63,7 @@ Three rules hold in code (`apps/agent/lib/signals.ts`), whatever a model writes:
 | What a company sells is not what its engineers use | Every source says how it stands to the company. A product integration or a marketing page supports no level of adoption and is never saved with a tool. Use, a pilot, an evaluation or a decision against need the company’s own engineering voice. A job post supports “mentioned”. A vendor’s customer page or the press supports “reported”. A repository counts as the company’s only when its GitHub organisation is confirmed. |
 | Reading is bounded | Only https pages on public host names are read, through Eve’s own `web_fetch`, which checks every address a redirect leads to. The open fetch tool is switched off for the specialist and its scouts. GitHub’s API and X’s embed service are fixed hosts. A run allows `RESEARCH_MAX_SOURCE_READS` page reads (60) and `RESEARCH_MAX_GITHUB_READS` GitHub requests (30). |
 
-A finding carries every source it rests on: the address, the date the source itself states (never the day it was read), the passage, the author, and who or what the passage supports. The same finding is never listed twice: a second source joins the first. On the page the strongest current finding leads and the rest follow by date. A tool is one record per tool and team.
+A finding carries every source it rests on: the address, the date the source itself states (never the day it was read), the passage, the author, and who or what the passage supports. The same finding is never listed twice: a second source joins the first. On the page the strongest current finding leads and the rest follow by date. A tool is one record per tool and team. Agentic tools and the overview list a tool once, by name, however many records it has: the tile says how firmly it is known and of which teams or people, and its record lists every observation, each with its own address and sources.
 
 What one person does with a tool by themselves is a record of its own, marked `scope: "personal"`, and is never a team’s. `publish_tool` saves one only when it names that one person, rests on a source confirmed as their own words, and takes a level that can be one person’s: in use, evaluating, mentioned or declined. A pilot is a team’s, and “reported” is a third party’s. The page labels such a record “Personal use” or “Experimenting” and names the person where a team would be named, and the account agent and the drafting specialist are told to write of it only as that person’s. The same tool at a team is a separate record.
 
@@ -127,6 +127,62 @@ Cognition’s own guides are mounted for the specialist as skills, from the one 
 
 The overview’s Recommended outreach is the account agent’s own reading of both results: one published person and one or two sentences on what to raise with them, with the findings it rests on linked. A reason to write now is recorded only when one named source of a cited finding supports it, and it is shown only for as long as that source carries it (below). The person need not be the author of any source. It is a note for the rep. Research drafts no message. Drafts are a separate request (below).
 
+### Which finding leads, and who is first
+
+Which finding a rep raises first and who they start with is one decision. The account agent makes it when it records the recommended outreach, because it alone holds both the people and the findings. `recommend_outreach` takes the finding that leads in `lead`, and the recommendation is saved with the comparison it was recorded with (`outreach.ranking`).
+
+Three agents used to answer parts of this: the signals specialist named a finding (`signals.top`), the buying-group pass named a person from titles and roles (`recommendation`), and the account agent named a person and a note. The page and the Slack card read the three apart, and could lead with one finding while recommending somebody for another. Both earlier choices are still saved as they were named. They are now what a reader falls back to.
+
+| Place | What it reads |
+| --- | --- |
+| Signals list, on the overview and its tab | The lead the recommendation was recorded with, while that finding stands. Then the finding the signals specialist named, then the best of what stands. |
+| Recommended outreach, and the draft popup under it | The saved recommendation. |
+| First contact on the people list and in the run’s notes | The recommendation’s person. |
+| Slack card | The same lead as the Signals list, and the recommendation’s person. |
+| Drafting brief | The same lead, to the same person. |
+
+The recommendation decides these only while a rep may be shown it. One that is withheld, because a finding it cites is withheld or has been retired, names no lead and no first contact, and each place reads what it read before: the specialist’s finding and the buying-group pass’s contact. A recommendation saved before the comparison was kept is read the same way, and nothing is migrated. Its lead is read on the day like any finding, by the freshness rule below: once the finding it leads with has run out of days, the next that stands leads, with no new decision.
+
+Which finding leads is the agent’s judgement. No code reads a title or a passage for it, and nothing names an account, a person or a vendor. What code holds is the shape of the judgement, against what the record shows (`rankingFor` in `apps/agent/lib/signals.ts`):
+
+| Rule | How it is held |
+| --- | --- |
+| A lead stands | It is a finding a rep can raise today, `current` or `due`, which the recommendation cites. Left unsaid, the lead is the first finding cited that stands. |
+| A first-hand finding is not passed over in silence | A finding is first-hand when a published person it names wrote one of its sources themselves: an employee’s own statement that the record joins to that person (`ownWords` in `finding-end.ts`). When one stands and the agent leads with a finding that is not first-hand, `lead.setAside` has to give, for each one passed over, one of two grounds. `deadline`: the lead’s own timing is `due`, so one of its passages states a day still ahead. `team_blocker`: one of the lead’s own sources, in the company’s or an employee’s own voice, named by its address. Anything else is refused and nothing is saved. That the other work is larger, has more people on it, names its owners or is rated higher is no ground. |
+| The team’s word is the agent’s reading, on the record | Code checks that the source named is the lead’s own and first-party. Whether its passage says the team is held up is the agent’s to judge. The source and its passage are saved beside the decision, where anyone can check the reading. |
+| The person follows the words | When the lead is first-hand, the person recommended is one whose own words it is in, unless `lead.contactWhy` says why somebody else is the one to write to. |
+
+`review_account` returns `ranking`: the findings a rep can raise today with what the record shows of each (`candidates`, with `ownWords`), what leads and who is first as the page shows them today, and the comparison the saved recommendation was recorded with (`recorded`).
+
+### Deciding again for a saved account
+
+An account that is already saved does not need researching again to get this decision. A re-evaluation asks the account agent for it from the saved record alone (`apps/agent/lib/reevaluate.ts`).
+
+| | |
+| --- | --- |
+| Ask | `POST /eve/v1/research` with `{ "domain", "reevaluate": true }`. Only the literal `true` asks for one. Any other value under that name is refused, so a request that meant a re-evaluation never starts research. From the pages, `POST /accounts/<domain>/ranking`. |
+| What runs | One turn of the account agent in the account’s own session: `review_account`, then `recommend_outreach` with `lead`. |
+| What bounds it | It is not a research run and opens none. Every lookup, page read, publish and retirement belongs to an open research run and refuses without one, so no provider is asked and no allowance is spent. The findings, their sources, the people and both earlier choices are untouched. The cost is the model’s turn. |
+| When it is refused | While research is open for the account, which records the recommendation itself. On a server with no model. For an account that is not saved, or has nobody published. |
+| How it ends | The turn’s end closes it, as `recorded` when a recommendation was saved and `unchanged` when none was. One whose turn never reported an end stops accepting a recommendation after fifteen minutes. `account.reevaluation` keeps the latest, with who and what led before it. It is not counted as a research run and is in no history. |
+| Drafts | A draft is kept under the recommendation it was written for. One written for the earlier recommendation is not shown in the popup and not sent from Slack, and no longer says who “him” means in a thread. None is deleted, and a new one is written when a rep asks. |
+
+An ordinary refresh makes the same decision at its end, on new research.
+
+### Reading the decision back
+
+`GET /eve/v1/research?domain=<domain>` returns the decision as it stands, and `npm run ranking -- <domain>` in `apps/agent` prints the same from the store its environment selects. From the pages it is `GET /accounts/<domain>/ranking`. Each reads the saved record, asks no provider and writes nothing.
+
+```zsh
+npm run ranking -- example.com
+npm run ranking -- example.com --at 2026-12-20
+npm run ranking -- example.com --json
+curl -s 'localhost:4317/eve/v1/research?domain=example.com'
+curl -s -X POST localhost:4317/eve/v1/research -H 'content-type: application/json' -d '{"domain":"example.com","reevaluate":true}'
+```
+
+The readback gives the lead finding and which record named it, the first contact and which record named them, the findings a rep can raise today, the recorded comparison with any source it named for a ground, the latest re-evaluation, and under `surfaces` what the Signals list, the overview, the people list, the Slack card and the draft would each show. `--at` reads the same record as of a later day, to see what leads once findings age.
+
 ### How long a finding stays worth raising
 
 A hiring announcement and a multi-quarter migration can both be relevant, but they age at different rates. The signals specialist estimates how long each finding is useful from its sources. The timing rules in `apps/agent/lib/signals.ts` bound that estimate.
@@ -137,7 +193,7 @@ A hiring announcement and a multi-quarter migration can both be relevant, but th
 | How long is it worth raising? (`usefulDays` on a finding) | The signals specialist, for that finding: a week or two for what moves fast, about a month for most things, two to three months for slow work a source shows still open. There is no number per kind of finding. | Whole days from 1 to 92, counted from the date the source itself states, never from the day it was read. 92 is the most a source’s date alone carries. A finding nobody judged is read under 30 days, so what was not thought about ages early. |
 | How long does a reason to write now stand? (`whyNow.usefulDays`, or `whyNow.event`) | The account agent, for that reason: fewer days than the finding when the reason moves faster than the work behind it. | Never more days than its finding has. An event the source’s own passage states, such as a deadline, holds the reason until the event has passed, however old the source. The moment it runs to is worked out once and saved as `until`, and the page compares that one moment. |
 | How does a finding stand on a later day? (`timing`) | Nobody’s: it is read from the record on the day asked (`findingTiming`): `current`, `due`, `aged`, `resolved` or `undated`. | `review_account` gives it to the account agent and `read_brief` to the outreach specialist, with what it means for the copy. It refuses nothing. A draft whose cited findings have all aged is saved with a `timingNote` for the rep, and a brief with nothing current says the research needs a refresh. |
-| Which finding leads when the rep comes back? | The signals specialist names one when it finishes (`top`). | The named finding leads only while it stands. The rule for that is one file with no imports, `finding-end.ts`, kept word for word in `apps/agent/lib` and `apps/web/lib` because the apps deploy apart, with a test that holds the two copies identical. A finding stands until the moment saved with it (`currentUntil`, worked out by that rule when the finding is saved). Once the named finding no longer stands, the best of those that do leads in its place: no refresh, no provider. When nothing stands, nothing leads and no row carries the top tag. A finding that no longer stands stays in the list, by its date, and still opens with its sources. A finding no source dates to a month or a day stands at no time: it is listed and does not lead, whoever named it. |
+| Which finding leads when the rep comes back? | The account agent names one when it records the recommended outreach (`lead`, above). Before that, and whenever that recommendation is withheld, the one the signals specialist named when it finished (`top`). | The named finding leads only while it stands. The rule for that is one file with no imports, `finding-end.ts`, kept word for word in `apps/agent/lib` and `apps/web/lib` because the apps deploy apart, with a test that holds the two copies identical. A finding stands until the moment saved with it (`currentUntil`, worked out by that rule when the finding is saved). Once the named finding no longer stands, the best of those that do leads in its place: no refresh, no provider. When nothing stands, nothing leads and no row carries the top tag. A finding that no longer stands stays in the list, by its date, and still opens with its sources. A finding no source dates to a month or a day stands at no time: it is listed and does not lead, whoever named it. |
 | What happens to a saved reason when its finding is confirmed again? | Nobody’s. | A reason cannot outlast its finding. Confirmed for fewer days, the saved reason is cut to those days from the same source’s date. If the finding no longer holds the source, or the source no longer states the date or the event the reason was recorded on, the reason ends at once. It is never lengthened and never moved to another source. Only its `until` changes, which is what the page and the brief compare: the words stay on the record. |
 
 Two things keep a finding current past its days: a later source, from whose date the days count again, or a day it falls due that is still ahead. A page read again on a refresh is not a later source.
@@ -193,13 +249,14 @@ curl -s -X POST localhost:4317/eve/v1/outreach -H 'content-type: application/jso
 curl -s 'localhost:4317/eve/v1/outreach?domain=example.com'
 ```
 
-Six rules hold in code (`apps/agent/lib/outreach.ts`), whatever a model writes:
+Seven rules hold in code (`apps/agent/lib/outreach.ts`), whatever a model writes:
 
 | Rule | How it is held |
 | --- | --- |
 | A direction is not feedback | Which of the two a rep’s words are comes from the field the caller used, `note` or `feedback`, and the route records it before the turn starts. While a session is answering a request, `record_feedback` keeps only what the rep posted as feedback: the same words, saved as posted, about the person they were posted about. A direction is refused, however it reads and whether or not an earlier draft exists, and so is anything else a model passes, also when feedback was posted beside it. The brief hands the specialist the rep’s words as posted, in `asked`, named for what they are, and only those that bear on the person the brief is for. A request belongs to the account’s session on the release that took the post: a session on another release is not handed it, is not held back by it, and adds no draft to it. Feedback that reaches the agent with no request on record is still judged by the agent. |
 | A draft is to a person on the page, about something the page holds | The contact is a published person, addressed from the record. Every draft cites at least one published finding. An account with none gets no draft. The address on a draft is one at the account’s own domain. Any other address a lookup returned may be personal and is left off. |
 | A figure is one a cited source states | Each number in the copy has to be in a cited finding, the company’s facts, or the one proof quoted, and that proof has to be in Cognition’s knowledge word for word. Lengths follow the messaging guide. |
+| The day a source was published is a receipt, not copy | The copy refers to what a person said by what it says: “your post on the build queue”, not “your post on November 2”. `save_draft` refuses copy that gives the day a cited source was published (`sourceDaysIn`), written as a month and a day in either order or as `YYYY-MM-DD`. A day the reader acts on is not such a day and stays: a day still ahead, a deadline’s own day, and a day the source’s passage itself names. When the rep asks for the date, or the reader needs it to tell which thing is meant, the specialist says so in `sourceDates` and the version keeps the reason. A month alone, a weekday and “last week” are left to the specialist, which is told the same in its instructions and in the brief’s `dateGuide`. Every source keeps its date in the brief, in the references a save answers with, in the reply to the rep and on the account page. Prose is told to say when something happened only where the copy does, and a rewrite that adds or drops a figure is refused as before. |
 | The knowledge is the current one | The brief carries `currentKnowledge()` (`lib/knowledge.ts`): what Cognition’s own pages have changed since the skills were written, and how recently they were checked. A proof can be quoted from a skill or from an update’s passage. A proof that an update has changed or retired is refused, with what replaced it. Each draft records the skills’ date and the freshness it was checked at, and says so to the rep when the pages were not checked recently. |
 | Feedback shapes the copy and supplies no fact | A note is the rep’s words, for one account or for every account. The brief lists the notes that apply, a draft lists the ones it followed, and each note lists the drafts that followed it. Notes are never read when a draft’s claims are checked. |
 | Prose processes every draft, and changes wording only | The order is fixed: the model writes the draft, the server checks it, Prose rewrites it, and the outreach agent checks that the rewrite kept the facts before a rep is shown anything. `save_draft` asks Prose itself, inside the save and after every other check has passed, so no version is saved that Prose was not asked about and no model can skip it. Prose is sent the checked email body and note and nothing else. A rewrite passes two gates. The first is mechanical: every name, figure and link still there, none added, nothing negated, most of the words the same. What passes is saved as a candidate and is not the copy. The second is the outreach agent’s own comparison of each statement and qualifier with the draft and the cited evidence, settled through `review_polish` as accept, refine or decline. No person is asked. |

@@ -534,6 +534,80 @@ test('signals are listed strongest first and then by date, each with every sourc
   assert.deepEqual(s.tabs, tabs);
 });
 
+test('“Open source” leads to the page a source was read from, a source saved without one opens its own record, and X is named once', () => {
+  const s = researched();
+  const at = (model: any, path: string) => Object.keys(model.evidence).find((k) => model.evidence[k].path === path)!;
+  const [page, post] = [at(s, 'northwind.example/engineering/java-8'), at(s, 'x.com/maej/status/18')];
+  // Where the button leads on the Signals tab when the source has only its record: the source layered on the signal.
+  const record = (k: string) => s.to('intent', 'java-8', { evidence: k });
+  // A post on X opens the post itself, in a new tab, and not the record of it in between.
+  assert.deepEqual([s.sourceUrl(post), s.sourceOpen(post, record(post))], ['https://x.com/maej/status/18', { href: 'https://x.com/maej/status/18', external: true }]);
+  // A signal that rests on several sources opens the first, the one its excerpt quotes. The other is
+  // still its own record, with its own page.
+  assert.deepEqual(s.signals['java-8'].evidence, [page, post]);
+  assert.deepEqual(s.sourceOpen(s.signals['java-8'].evidence[0], record(page)), { href: 'https://northwind.example/engineering/java-8', external: true });
+
+  // A record saved without an address that may be made a link has no page to open. The button leads to
+  // the source's own record, and never to another source's page in its place or to an address made up
+  // from the path.
+  for (const url of ['javascript:alert(1)', 'http://northwind.example/engineering/java-8', '', undefined]) {
+    const old = researched((account) => void (account.signals.findings[1].sources[0] = { ...blog, url }));
+    const first = old.signals['java-8'].evidence[0];
+    assert.deepEqual([old.evidence[first].path, old.sourceUrl(first), old.sourceOpen(first, record(first))], ['northwind.example/engineering/java-8', undefined, { href: record(first), external: false }], String(url));
+    assert.equal(old.sourceUrl(old.signals['java-8'].evidence[1]), 'https://x.com/maej/status/18');
+  }
+
+  // X is named once on a Source row: its mark, and the account the post is on, which the post's own
+  // address names. Every other source reads as its mark and its name.
+  assert.deepEqual([s.sourceWhere(post), s.sourceHandle(post)], [{ icon: true, text: '@maej' }, '@maej']);
+  assert.deepEqual([s.sourceWhere(page), s.sourceWhere(at(s, 'github.com/northwind/platform/blob/HEAD/AGENTS.md')), s.sourceHandle(page)], [{ icon: true, text: 'northwind.example' }, { icon: true, text: 'GitHub' }, undefined]);
+  // An address that names no account gives none. The row is then the word alone, with no mark beside it,
+  // unless the account holds a verified handle for the author.
+  const unnamed = (account: any) => void (account.signals.findings[1].sources[1] = { ...xPost, url: 'https://x.com/i/status/18', canonical: 'x.com/i/status/18' });
+  const bare = researched(unnamed);
+  assert.deepEqual([bare.sourceWhere(at(bare, 'x.com/i/status/18')), bare.sourceUrl(at(bare, 'x.com/i/status/18'))], [{ icon: false, text: 'X' }, 'https://x.com/i/status/18']);
+  const held = researched((account) => {
+    unnamed(account);
+    account.x = { handles: [{ handle: 'maej', owner: 'person', person: 'Mae Jemison', evidence: maeTied, verifiedAt: '2026-12-07T10:04:00.000Z', runId: 'run-2' }], searches: [] };
+  });
+  assert.deepEqual(held.sourceWhere(at(held, 'x.com/i/status/18')), { icon: true, text: '@maej' });
+});
+
+test('every source a signal cites opens its own page from the signal’s sheet, the second citation as the first, on the overview and on Signals', () => {
+  // As seen live: one signal that rests on two posts by the same person from the same day. The second
+  // could only be reached through its record.
+  const second = cited('https://x.com/maej/status/19', 'X', 'Reviewing what the agent writes still takes us longer than writing it.', { relation: 'employee_statement', date: '2026-06-05', author: { name: 'Mae Jemison', key: 'mae' }, supports: 'Mae Jemison says review is the slow part.' });
+  const twoPosts = (change: (account: any) => void = () => {}) =>
+    researched((account) => {
+      account.signals.findings[1].sources = [xPost, second];
+      change(account);
+    });
+  const at = (model: any, path: string) => Object.keys(model.evidence).find((k) => model.evidence[k].path === path)!;
+  // Where a source's row or card on the signal's sheet led before, and still leads for a source with no
+  // page: the source layered on the signal on the overview, and the source layered on the signal on the
+  // Signals tab. A post is a source like the rest, so it is layered the same way, also where an old
+  // address still names it as a post.
+  const records = (model: any, k: string): string[] => [model.sheetHref({ signal: 'java-8', evidence: k }), model.postSheetHref(k, { signal: 'java-8' }), model.to('intent', 'java-8', { evidence: k }), model.to('posts', k)];
+
+  const s = twoPosts();
+  const [one, two] = [at(s, 'x.com/maej/status/18'), at(s, 'x.com/maej/status/19')];
+  // The second post is a source of the signal and the post its Related view lists.
+  assert.deepEqual([s.signals['java-8'].evidence, s.relatedPosts('java-8')], [[one, two], [two]]);
+  // Each opens its own post, whichever row or card it is opened from, and never the other's.
+  for (const record of records(s, one)) assert.deepEqual(s.sourceOpen(one, record), { href: 'https://x.com/maej/status/18', external: true });
+  for (const record of records(s, two)) assert.deepEqual(s.sourceOpen(two, record), { href: 'https://x.com/maej/status/19', external: true });
+
+  // A second citation saved with no address that may be made a link opens where it did. The first still
+  // opens its own page, and neither is given the other's.
+  for (const url of ['', undefined, 'javascript:alert(1)']) {
+    const old = twoPosts((account) => void (account.signals.findings[1].sources[1] = { ...second, url }));
+    const [kept, saved] = [at(old, 'x.com/maej/status/18'), at(old, 'x.com/maej/status/19')];
+    assert.deepEqual(old.relatedPosts('java-8'), [saved], String(url));
+    for (const record of records(old, saved)) assert.deepEqual(old.sourceOpen(saved, record), { href: record, external: false }, String(url));
+    for (const record of records(old, kept)) assert.deepEqual(old.sourceOpen(kept, record), { href: 'https://x.com/maej/status/18', external: true }, String(url));
+  }
+});
+
 test('one person’s own use of a tool is drawn as theirs and never as a team’s, and what they posted is read only on the signal or the tool that rests on it', () => {
   const post = (id: string, date: string, passage: string, over: object = {}) =>
     cited(`https://x.com/maej/status/${id}`, 'X', passage, { relation: 'employee_statement', date, author: { name: 'Mae Jemison', key: 'mae' }, supports: 'What Mae Jemison says about her own work.', ...over });
@@ -563,12 +637,19 @@ test('one person’s own use of a tool is drawn as theirs and never as a team’
   assert.deepEqual([s.toolsUsed['second-agent--personal-mae'].signal, s.toolsUsed['second-agent--personal-mae'].details[0]], ['Experimenting', ['Scope', 'One person’s own use']]);
   // The team's record of the same tool reads as a team's, as it always did.
   assert.deepEqual([s.toolsUsed['terminal-agent--platform'].signal, s.toolsUsed['terminal-agent--platform'].details[0]], ['In use', ['Team', 'Platform']]);
-  // At the same level a team's record comes before one person's, so the overview's one tile for the tool
-  // is the team's. On the tab the two tiles say which is which.
+  // At the same level a team's record comes before one person's, so the tool's one tile opens the team's
+  // and says the tool is in use at that team. Her own use is the second observation in its record.
   const order = s.confirmedTools().map(([k]) => k);
   assert.ok(order.indexOf('terminal-agent--platform') < order.indexOf('terminal-agent--personal-mae'));
-  assert.ok(s.overviewTools().some(([k]) => k === 'terminal-agent--platform') && !s.overviewTools().some(([k]) => k === 'terminal-agent--personal-mae'));
+  const terminal = s.overviewTools().find((tool) => tool.name === 'Terminal agent')!;
+  assert.deepEqual([terminal.key, terminal.records, terminal.signal, terminal.where], ['terminal-agent--platform', ['terminal-agent--platform', 'terminal-agent--personal-mae'], 'In use', 'Platform']);
+  assert.ok(!s.overviewTools().some((tool) => tool.key === 'terminal-agent--personal-mae'));
   assert.deepEqual([s.toolPlace('terminal-agent--platform'), s.toolPlace('terminal-agent--personal-mae'), s.toolPlace('second-agent--personal-mae')], ['Platform', 'Mae Jemison', undefined]);
+  // A tool only she is trying is a tile for that one record, under the label for one person's trial and
+  // with no team beside it. Searching the tab by her name finds both tools, each opening on her own record.
+  const second = s.overviewTools().find((tool) => tool.name === 'Second agent')!;
+  assert.deepEqual([second.key, second.records, second.signal, second.where], ['second-agent--personal-mae', ['second-agent--personal-mae'], 'Experimenting', undefined]);
+  assert.deepEqual(s.toolResults('mae jemison').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Coding agent', ['terminal-agent--personal-mae', 'second-agent--personal-mae']]]);
   // No record of hers reads as “In use” or “Evaluating”, the words for a team.
   for (const id of ['terminal-agent--personal-mae', 'second-agent--personal-mae']) assert.ok(!['In use', 'Pilot', 'Evaluating'].includes(s.toolsUsed[id].signal), id);
 
@@ -643,18 +724,141 @@ test('agentic tools are one record per tool and team, labelled by how far their 
   assert.deepEqual(s.toolsUsed['cloud-agent--not-stated'].details[0], ['Team', null]);
   // The tab is headed by the same categories for every researched account, also the ones nothing was found in.
   assert.deepEqual(s.categories.map((category: any) => category.name), ['Cloud agent', 'Coding agent', 'Code review', 'Workflow automation']);
-  assert.deepEqual([s.coveredCategories(), s.toolResults('').cards.map((card) => card.findings.length)], [2, [2, 1, 0, 0]]);
-  // Searching the tab by a team finds the tool at that team, and not the same tool where no team is stated.
-  assert.deepEqual(s.toolResults('platform').cards.map((card) => [card.name, card.findings.map(([k]) => k)]), [['Cloud agent', ['cloud-agent--platform']]]);
+  // The tab lists a tool once, in one card, however many records it has: the trial's two are one tile.
+  assert.deepEqual([s.coveredCategories(), s.toolResults('').cards.map((card) => card.findings.length)], [2, [1, 1, 0, 0]]);
+  // Searching the tab by a team finds the tool seen at that team, and its tile then opens that record.
+  assert.deepEqual(s.toolResults('platform').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Cloud agent', ['cloud-agent--platform']]]);
   assert.equal(s.hasRecord('tools', 'comparisons'), false);
-  // The overview shows a tool once, by the record known most firmly. On the tab its two records are two
-  // tiles, and the one whose sources name a team says which. A tool recorded once names no team.
-  assert.deepEqual(s.overviewTools().map(([k]) => k), ['cloud-agent--not-stated', 'cursor-like--company-wide']);
+  // The overview shows the same tiles: a tool once, opening the record known most firmly. That record
+  // states no team here, so the tile names none, and it never borrows the team of the pilot beside it.
+  assert.deepEqual(s.overviewTools().map((tool) => [tool.key, tool.records, tool.signal, tool.where]), [
+    ['cloud-agent--not-stated', ['cloud-agent--not-stated', 'cloud-agent--platform'], 'In use', undefined],
+    ['cursor-like--company-wide', ['cursor-like--company-wide'], 'Reported', undefined],
+  ]);
+  // Either record opens the tool's record, which lists both in the same order. In that list the one
+  // whose sources name a team says which, and a tool recorded once has no list.
+  for (const k of ['cloud-agent--platform', 'cloud-agent--not-stated']) assert.deepEqual(s.toolObservations(k), ['cloud-agent--not-stated', 'cloud-agent--platform']);
+  assert.deepEqual(s.toolObservations('cursor-like--company-wide'), ['cursor-like--company-wide']);
   assert.deepEqual(['cloud-agent--platform', 'cloud-agent--not-stated', 'cursor-like--company-wide'].map((k) => s.toolPlace(k)), ['Platform', undefined, undefined]);
   // A tool is drawn with its mark. Neither name here is a product the app knows, and no logo client is
   // configured, so each shows the first letter of its name. The vendor the record states is kept.
   assert.deepEqual([s.toolMark('cloud-agent--platform'), s.toolMark('cursor-like--company-wide')], [{ letter: 'C' }, { letter: 'E' }]);
   assert.equal(pilot.vendor, 'A vendor');
+});
+
+test('a tool seen at many teams and by a person is one tile on the tab and the overview, and each observation still opens', () => {
+  // An account as the agent saves one where a product is everywhere: one record per team, one for a
+  // person's own use, and two related products of the same vendor, each filed under two categories.
+  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const at = (name: string, team: string, adoption: string, category = 'Cloud agent') => ({ id: `${slug(name)}--${slug(team)}`, name, category, team, adoption, use: `Seen at ${team}.`, people: [], questions: [], sources: [repoFile], ...stamp });
+  const said = (handle: string, who: { name: string; key: string }) => cited(`https://x.com/${handle}/status/31`, 'X', 'I hand my own small fixes to it.', { relation: 'employee_statement', date: '2026-11-30', author: who, supports: `${who.name} says what they use themselves.` });
+  const own = (name: string, handle: string, who: { name: string; key: string }, adoption = 'in_use') => ({ id: `${slug(name)}--personal-${who.key}`, name, category: 'Cloud agent', scope: 'personal', team: 'Not stated', adoption, use: 'Hands their own small fixes to it.', people: [who], questions: [], sources: [said(handle, who)], ...stamp });
+  const mae = { name: 'Mae Jemison', key: 'mae' };
+  const annie = { name: 'Annie Easley', key: 'annie' };
+  const s = researched((account) => {
+    // Saved in no particular order. A record from before open questions were kept has none.
+    account.signals.tools = [
+      at('Devin', 'Not stated', 'reported'),
+      at('Devin Review', 'Data', 'mentioned', 'Cloud agent'),
+      at('Devin', 'Mobile', 'mentioned'),
+      at('Devin Oncall', 'Platform', 'evaluating', 'Cloud agent'),
+      at('Devin', 'Platform', 'in_use'),
+      { ...at('Devin', 'Growth', 'evaluating'), questions: undefined },
+      own('Devin', 'maej', mae),
+      at('Devin Review', 'Payments', 'pilot', 'Code review'),
+      at('Devin', 'Company-wide', 'reported'),
+      at('Devin Oncall', 'Infra', 'pilot', 'Workflow automation'),
+      at('Devin', 'Data', 'pilot'),
+      at('Devin', 'Infra', 'mentioned'),
+      at('Devin Review', 'Platform', 'in_use', 'Code review'),
+      at('Devin', 'Payments', 'in_use'),
+    ];
+  });
+  const devin = ['devin--payments', 'devin--platform', 'devin--personal-mae', 'devin--data', 'devin--growth', 'devin--infra', 'devin--mobile', 'devin--company-wide', 'devin--not-stated'];
+  const review = ['devin-review--platform', 'devin-review--payments', 'devin-review--data'];
+  const oncall = ['devin-oncall--infra', 'devin-oncall--platform'];
+  const shown = (term: string) => s.toolResults(term).cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]);
+
+  // Fourteen records, three products. Each is one tile on the whole page, in one card, and the count
+  // beside a category is the products in it. A category nothing was found in keeps its card.
+  assert.equal(Object.keys(s.toolsUsed).length, 14);
+  assert.deepEqual(shown(''), [['Cloud agent', ['devin--payments']], ['Coding agent', []], ['Code review', ['devin-review--platform']], ['Workflow automation', ['devin-oncall--infra']]]);
+  assert.deepEqual(s.toolResults('').loose, []);
+  const tiles = s.toolResults('').cards.flatMap((card) => card.findings);
+  // Products of one vendor with different names stay apart, and no record is lost or listed twice.
+  assert.deepEqual(tiles.map((tool) => [tool.name, tool.records]), [['Devin', devin], ['Devin Review', review], ['Devin Oncall', oncall]]);
+  assert.deepEqual(tiles.flatMap((tool) => tool.records).sort(), Object.keys(s.toolsUsed).sort());
+  // What a tile says: how firmly the product is known anywhere, and of whom. Devin is in use at two
+  // teams, which is not the nine places it was seen, and never the company. One team's use names the team.
+  assert.deepEqual(tiles.map((tool) => [tool.signal, tool.where]), [['In use', '2 teams'], ['In use', 'Platform'], ['Pilot', 'Infra']]);
+  // A product filed under two categories sits in the one most of its records name, the earlier on a tie.
+  assert.deepEqual(tiles.map((tool) => tool.category), ['Cloud agent', 'Code review', 'Workflow automation']);
+  // The overview shows the same three tiles.
+  assert.deepEqual(s.overviewTools(), tiles);
+
+  // Every observation is still a record with its own address, and from any of them the product's record
+  // lists them all in one order, each by its team or by the person whose own use it is.
+  for (const group of [devin, review, oncall]) for (const k of group) {
+    assert.ok(s.hasRecord('tools', k), k);
+    assert.equal(s.to('tools', k), base + '/tools/' + k);
+    assert.deepEqual(s.toolObservations(k), group, k);
+  }
+  assert.deepEqual(devin.map((k) => [s.toolPlace(k), s.toolsUsed[k].signal]), [
+    ['Payments', 'In use'],
+    ['Platform', 'In use'],
+    ['Mae Jemison', 'Personal use'],
+    ['Data', 'Pilot'],
+    ['Growth', 'Evaluating'],
+    ['Infra', 'Mentioned'],
+    ['Mobile', 'Mentioned'],
+    ['Company-wide', 'Reported'],
+    [undefined, 'Reported'],
+  ]);
+  // Each record keeps everything it held: its own category, team, sources and open questions.
+  assert.deepEqual([s.toolsUsed['devin-review--data'].category, s.toolsUsed['devin-review--platform'].category], ['Cloud agent', 'Code review']);
+  assert.deepEqual([s.toolsUsed['devin--growth'].details[0], s.toolsUsed['devin--growth'].questions, s.toolsUsed['devin--growth'].evidence.length], [['Team', 'Growth'], [], 1]);
+  assert.deepEqual(s.toolsUsed['devin--personal-mae'].details[0], ['Scope', 'One person’s own use']);
+
+  // Searching the tab narrows it to the products with an observation that matches, by team, person,
+  // level, category or name. A tile then opens the observation that matched, and still speaks for the
+  // whole product. A product stays in its own card whichever of its records matched.
+  assert.deepEqual(shown('payments'), [['Cloud agent', ['devin--payments']], ['Code review', ['devin-review--payments']]]);
+  assert.deepEqual(shown('mae jemison'), [['Cloud agent', ['devin--personal-mae']]]);
+  assert.deepEqual(shown('pilot'), [['Cloud agent', ['devin--data']], ['Code review', ['devin-review--payments']], ['Workflow automation', ['devin-oncall--infra']]]);
+  assert.deepEqual(shown('code review'), [['Code review', ['devin-review--platform']]]);
+  assert.deepEqual(shown('cloud agent'), [['Cloud agent', ['devin--payments']], ['Code review', ['devin-review--data']], ['Workflow automation', ['devin-oncall--platform']]]);
+  assert.deepEqual(shown('devin review'), [['Code review', ['devin-review--platform']]]);
+  assert.deepEqual(shown('DEVIN '), [['Cloud agent', ['devin--payments']], ['Code review', ['devin-review--platform']], ['Workflow automation', ['devin-oncall--infra']]]);
+  assert.deepEqual(shown('absent'), []);
+  const narrowed = s.toolResults('mae jemison').cards[0].findings[0];
+  assert.deepEqual([narrowed.records, narrowed.signal, narrowed.where], [devin, 'In use', '2 teams']);
+
+  // Account search still finds each observation by its own words and opens that one, so nine rows for
+  // Devin are nine different places, each with a different line under its name.
+  const found = s.searchIndex().filter((entry) => entry.scope === 'tools');
+  assert.equal(found.length, 14);
+  for (const entry of found) assert.equal(entry.href, base + '/tools/' + entry.key);
+  assert.equal(new Set(found.filter((entry) => entry.title === 'Devin').map((entry) => entry.details[0])).size, 9);
+
+  // A name is the same product whatever its case and spacing, and a different name is a different one.
+  const spelled = researched((account) => {
+    account.signals.tools = [at('Devin', 'Platform', 'in_use'), { ...at('Devin', 'Data', 'pilot'), name: 'DEVIN' }, at('Devin  Review', 'Data', 'pilot', 'Code review'), at('Devin Review', 'Platform', 'mentioned', 'Code review'), at('Devin 2', 'Data', 'mentioned')];
+  });
+  assert.equal(spelled.toolProducts().length, 3);
+  assert.deepEqual([spelled.toolObservations('devin--data'), spelled.toolObservations('devin-review--platform'), spelled.toolObservations('devin-2--data')], [['devin--platform', 'devin--data'], ['devin-review--data', 'devin-review--platform'], ['devin-2--data']]);
+
+  // People are counted apart from teams. Two people's own use is theirs and no team's, and a tool a team
+  // and a person only name is known that far of one of each.
+  const theirs = researched((account) => void (account.signals.tools = [own('Devin', 'maej', mae), own('Devin', 'annie', annie)]));
+  assert.deepEqual(theirs.overviewTools().map((tool) => [tool.key, tool.signal, tool.where]), [['devin--personal-mae', 'Personal use', '2 people']]);
+  const named = researched((account) => void (account.signals.tools = [own('Devin', 'maej', mae, 'mentioned'), at('Devin', 'Platform', 'mentioned')]));
+  assert.deepEqual(named.overviewTools().map((tool) => [tool.key, tool.signal, tool.where]), [['devin--platform', 'Mentioned', '1 team, 1 person']]);
+
+  // An account nothing was researched for has no tools to list, and one whose research found none has
+  // its empty categories.
+  assert.deepEqual([m.overviewTools(), m.toolProducts()], [[], []]);
+  const none = researched((account) => void (account.signals.tools = []));
+  assert.deepEqual([none.overviewTools(), none.toolResults('').cards.map((card) => card.findings.length)], [[], [0, 0, 0, 0]]);
 });
 
 test('the recommended outreach names one published person, with the signals it rests on', () => {
@@ -778,6 +982,90 @@ test('a second suggestion is for somebody else, and is read on its own by every 
   // An entry saved with no findings is shown with no signals under it, and breaks nothing.
   const bare = researched((account) => void (account.additionalOutreach = [{ person: 'annie', message: 'Ask Annie.', at: saved.at, runId: 'run-2' }]));
   assert.deepEqual(bare.outreaches()[1], { person: 'annie', text: 'Ask Annie.', whyNow: undefined, signals: [] });
+});
+
+test('an account shows as many recommendations as it holds, up to five, the recommended one first and the rest in the order they were ranked', () => {
+  // The agent keeps the others beside the recommended one, strongest first, in the shape it saves that
+  // one in (recommendOutreachOptions in apps/agent/lib/signals.ts).
+  const advice = (key: string, finding: string, over: object = {}) => ({ person: key, message: `Ask ${key} what the work on ${finding} is holding up.`, findings: [finding], at: '2026-12-07T10:04:56.000Z', runId: 'run-2', ...over });
+  const beside = (...entries: any[]) => (account: any) => {
+    for (const key of ['grace', 'katherine', 'mary', 'evelyn', 'jean']) account.people[key] = person(key, key[0].toUpperCase() + key.slice(1) + ' Example', 'Staff Engineer');
+    account.additionalOutreach = entries;
+  };
+  const shownFor = (...changes: ((account: any) => void)[]) => researched((account) => void changes.forEach((change) => change(account))).outreaches().map((o) => o.person);
+
+  // One, two and four, as accounts hold them today. Each shows what it holds and nothing is added.
+  assert.deepEqual(
+    [researched().outreaches().map((o) => o.person), shownFor(beside(advice('annie', 'queue'))), shownFor(beside(advice('annie', 'queue'), advice('grace', 'agents'), advice('katherine', 'java-8')))],
+    [['mae'], ['mae', 'annie'], ['mae', 'annie', 'grace', 'katherine']],
+  );
+  // Five at the most. A record that holds more shows its first five, in the order saved.
+  const six = ['annie', 'grace', 'katherine', 'mary', 'evelyn', 'jean'].map((key, i) => advice(key, ['queue', 'agents', 'java-8'][i % 3]));
+  assert.deepEqual(shownFor(beside(...six)), ['mae', 'annie', 'grace', 'katherine', 'mary']);
+  // Each keeps its own note and its own signals, and opens its own person and its own sources.
+  const s = researched(beside(...six));
+  assert.deepEqual(
+    s.outreaches().slice(1).map((o) => [o.text, o.whyNow, o.signals, s.sheetHref({ person: o.person }), o.signals.map((key) => s.sheetHref({ signal: key }))]),
+    [
+      ['Ask annie what the work on queue is holding up.', undefined, ['queue'], base + '?person=annie', [base + '?signal=queue']],
+      ['Ask grace what the work on agents is holding up.', undefined, ['agents'], base + '?person=grace', [base + '?signal=agents']],
+      ['Ask katherine what the work on java-8 is holding up.', undefined, ['java-8'], base + '?person=katherine', [base + '?signal=java-8']],
+      ['Ask mary what the work on queue is holding up.', undefined, ['queue'], base + '?person=mary', [base + '?signal=queue']],
+    ],
+  );
+  // The recommended one is the record's own and leads whatever is kept beside it.
+  assert.deepEqual([s.outreach()!.person, s.outreaches()[0]], ['mae', s.outreach()]);
+
+  // One person has one recommendation, settled on the record as the agent settles it: the recommended
+  // one for its person, and otherwise the first kept for theirs. A later entry for the same person is
+  // never shown, also when the one that counts is withheld, so the page never offers a draft the agent
+  // would write from different advice.
+  assert.deepEqual(shownFor(beside(advice('mae', 'queue'), advice('annie', 'queue'), advice('annie', 'agents'), advice('grace', 'agents'))), ['mae', 'annie', 'grace']);
+  const lapsed = (account: any) => void (account.signals.retired = [{ id: 'old', retired: { at: '2026-12-08T09:00:00.000Z', runId: 'run-3', reason: 'Ordinary work that changes nothing a rep would do.' } }]);
+  assert.deepEqual(shownFor(beside(advice('annie', 'old'), advice('annie', 'queue'), advice('grace', 'agents')), lapsed), ['mae', 'grace']);
+  const firstLapsed = (account: any) => void (account.outreach.findings = ['old']);
+  assert.deepEqual(shownFor(beside(advice('mae', 'queue'), advice('annie', 'queue')), lapsed, firstLapsed), ['annie']);
+  // Someone the research never published has none, and takes nobody's place among the five.
+  assert.deepEqual(shownFor(beside(advice('dorothy', 'queue'), ...six)), ['mae', 'annie', 'grace', 'katherine', 'mary']);
+});
+
+test('several recommendations are one block stepped by hand, and one or none has no pager', () => {
+  const read = (...parts: string[]) => readFileSync(resolve(import.meta.dirname, '..', ...parts), 'utf8');
+  const [client, records, overview, css] = [read('components', 'outreach-client.tsx'), read('components', 'records.tsx'), read('app', '[account]', '(account)', 'page.tsx'), read('app', 'outreach.css')];
+  const deck = client.slice(client.indexOf('One recommendation at a time'));
+  assert.ok(deck.length > 0 && deck.length < client.length);
+
+  // One recommendation is drawn as it always was, with no frame round it, and the pager draws nothing
+  // for fewer than two. None is the line that says so.
+  assert.match(records, /if \(!shown\.length\) return <p className="blank">/);
+  assert.match(records, /if \(shown\.length === 1\) return <Suggested o=\{shown\[0\]\} selected=\{selected\} \/>;/);
+  assert.match(deck, /if \(!deck \|\| deck\.people\.length < 2\) return null;/);
+  // The overview's block is the same panel, with the pager in its header.
+  assert.match(overview, /<OutreachBlock selected=\{mark\('person'\)\}>\s*<Panel title="Recommended outreach" kind="mail" action=\{<OutreachPager \/>\}>\s*<Outreach selected=\{mark\('person'\)\} \/>\s*<\/Panel>\s*<\/OutreachBlock>/);
+
+  // Stepped by hand: nothing turns it on a timer.
+  assert.doesNotMatch(deck, /setInterval|setTimeout|requestAnimationFrame|autoplay/i);
+  // Two named buttons that say which block they move. At the end of the list an arrow keeps its place in
+  // the tab order and says it is unavailable, so the keyboard never loses its focus to a disabled control.
+  assert.match(deck, /const label = by < 0 \? 'Previous recommendation' : 'Next recommendation';/);
+  assert.match(deck, /<button type="button" [^>]*aria-label=\{label\}[^>]*aria-controls=\{id\} aria-disabled=\{off \|\| undefined\}/);
+  assert.doesNotMatch(deck, /\sdisabled[=\s>]/);
+  // Each recommendation is named by its person and its place, the ones not showing are out of reach, and
+  // a step is said to a screen reader.
+  assert.match(deck, /role="group" aria-roledescription="carousel" aria-label="Recommended outreach"/);
+  assert.match(deck, /role="group" aria-roledescription="slide" aria-label=\{deck\.people\[at\]\.name \+ ', ' \+ deckPlace\(at, deck\.people\.length\)\} inert=\{at !== deck\.index\}/);
+  assert.match(deck, /<span className="sr" role="status">\s*\{said\}\s*<\/span>/);
+  assert.match(css, /\.outreach-slide\[inert\] \{\s*visibility: hidden;/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^@]*\.outreach-slide \{\s*transition: none;/);
+  // The block follows the person whose record is open, and which one shows is kept by person.
+  assert.match(deck, /const opened = selected && keys\.includes\(selected\) \? selected : undefined;/);
+  assert.match(deck, /const index = deckStart\(keys, shown\);/);
+
+  // Nothing ranks or heads them in words, and the popup is asked for the person each one is for.
+  assert.doesNotMatch(records + client, /Also consider/);
+  assert.match(records, /const who = \{ person: o\.person, name: p\.name as string, title: p\.title as string, portrait: <Portrait k=\{o\.person\} \/> \};/);
+  assert.match(client, /fetch\(href \+ '\?person=' \+ encodeURIComponent\(person\)/);
+  assert.match(client, /body: JSON\.stringify\(\{ person \}\)/);
 });
 
 test('a suggestion written from a finding the research has since retired is not drawn, for the recommended one or the second, and one that cites nothing still is', () => {
@@ -1445,4 +1733,44 @@ test('no page or component reaches for the sample’s data on its own', () => {
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/^\s*\/\/.*$/gm, '');
   for (const file of files.filter((file) => !file.endsWith('icons.tsx'))) assert.doesNotMatch(written(file), /Halden|Kai Brennan|priya|marcus/, relative(web, file));
+});
+
+// ---------------------------------------------------------------- One decision for the lead signal and the first contact
+test('a recommendation recorded with its comparison decides which signal leads and who is first, and an earlier record is read as it was', () => {
+  const JUNE = Date.UTC(2026, 5, 10);
+  const firstRow = (m: any, key: string) => m.people[key].rows.some((row: any) => row.label === 'First contact');
+  // As records were saved before: the research names the Java 8 deadline, the buying-group pass names
+  // Annie, and the recommendation is to Mae. Each is read where it always was.
+  const earlier = researched(() => {}, JUNE);
+  assert.deepEqual([earlier.topKey(), earlier.buyingGroup, firstRow(earlier, 'annie'), firstRow(earlier, 'mae'), earlier.outreach()?.person, earlier.account.runLog.notes.first.key], ['java-8', ['annie', 'mae'], true, false, 'mae', 'annie']);
+
+  // The same record with the recommendation recorded as the agent records it now (apps/agent/lib/store.ts):
+  // to Mae, leading with the review queue, which a source dates to the month. The Signals list leads with
+  // that finding, though the research named another, and Mae is the first contact on the people list and
+  // in the run's notes, though the buying-group pass named Annie. Nothing of either earlier choice is
+  // rewritten: `signals.top` and `recommendation` are as they were saved.
+  const decided = (lead?: string) => (account: any) => {
+    account.signals.findings[0].sources = [{ ...talk, date: '2026-06' }];
+    account.outreach.findings = ['queue', 'java-8'];
+    account.outreach.ranking = { ...(lead ? { lead } : {}), compared: [], basis: 'research' };
+  };
+  const ranked = researched(decided('queue'), JUNE);
+  assert.deepEqual([ranked.topKey(), ranked.intentKeys(), ranked.buyingGroup, firstRow(ranked, 'mae'), firstRow(ranked, 'annie'), ranked.outreach()?.person, ranked.account.runLog.notes.first.key], ['queue', ['queue', 'java-8', 'agents'], ['mae', 'annie'], true, false, 'mae', 'mae']);
+  // A recommendation that rests on no finding still says who is first, and leaves the lead to the research.
+  const noLead = researched(decided(), JUNE);
+  assert.deepEqual([noLead.topKey(), noLead.buyingGroup[0]], ['java-8', 'mae']);
+  // The lead is read on the day like any finding: one no source dates does not lead, whoever named it, and
+  // one that has run out of days gives way to the finding the research named.
+  assert.equal(researched(decided('agents'), JUNE).topKey(), 'java-8');
+  assert.equal(researched((account) => void (decided('queue')(account), (account.signals.findings[0].sources = [{ ...talk, date: '2026-03' }])), JUNE).topKey(), 'java-8');
+
+  // A recommendation the page does not draw decides neither. One written from a finding the research has
+  // since retired is withheld whole, so the research's finding leads and the buying-group pass's contact
+  // is marked again.
+  const retired = researched((account) => {
+    decided('queue')(account);
+    account.signals.retired = [{ ...account.signals.findings[0], retired: { at: '2026-06-09T10:00:00.000Z', runId: 'run-3', reason: 'No longer something a rep would raise.' } }];
+    account.signals.findings = account.signals.findings.slice(1);
+  }, JUNE);
+  assert.deepEqual([retired.outreach(), retired.topKey(), retired.buyingGroup, firstRow(retired, 'annie'), firstRow(retired, 'mae')], [null, 'java-8', ['annie', 'mae'], true, false]);
 });

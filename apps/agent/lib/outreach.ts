@@ -1,7 +1,7 @@
 // Outreach drafts and the feedback on them. The outreach specialist calls these through its tools, and
 // only when a rep asked for drafts: nothing in a research run reaches this module unless the rep asked.
 //
-// Six rules hold in code, whatever a model writes:
+// Seven rules hold in code, whatever a model writes:
 //
 //   A direction is not feedback.  What a rep asks of one draft and what a rep wants held for later drafts
 //     arrive in different fields, and the route keeps which it was (openRequest). While a request is open
@@ -17,6 +17,14 @@
 //   A number is one a cited source states.  Every figure in the copy has to be in a finding the draft
 //     cites, in the company's own facts, or in the one proof quoted, and that proof has to be in
 //     Cognition's knowledge word for word.
+//
+//   The day a source was published is a receipt, not copy.  A person writing to someone does not date
+//     their own post back to them. Copy that gives the day a cited source was published is refused, and
+//     told what was found (sourceDaysIn). A day that matters to the reader is not one of those: a day
+//     still ahead, a deadline's own day, and a day the source's passage itself names all pass. The rep
+//     asking for the date, or the reader needing it to tell which thing is meant, is said in so many
+//     words with the draft (`sourceDates`) and kept on the version. Every source keeps its date where a
+//     rep checks it: in the brief, in the references a save answers with, and on the account page.
 //
 //   The knowledge is the current one.  Cognition's knowledge is the skills and what Cognition's own pages
 //     have changed since (lib/knowledge.ts). A proof can be quoted from either. A proof that an update
@@ -46,9 +54,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { normalizeDomain, releaseId } from './domain.ts';
+import { MONTHS } from './finding-end.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, proseStatus, type CopyKind, type ProseDeps } from './prose.ts';
-import { findingTiming, latestDate, leadFinding, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
+import { findingTiming, latestDate, leadFinding, namedLead, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -108,6 +117,9 @@ export type Draft = {
   knowledge?: { snapshot: string; freshness: CurrentKnowledge['freshness']; checkedAt?: string };
   // Ids of the feedback notes it followed.
   feedback: string[];
+  // Why this copy gives the day a cited source was published, in the specialist's words: the rep asked
+  // for the date, or the reader needs it. Only on a version whose copy does give such a day.
+  sourceDates?: string;
   // What Prose did with it and how the review settled that, written with the version. See processingOf
   // for whether a rep is shown this version at all, and copyOfDraft for which text they are then shown.
   polish?: Polish;
@@ -328,6 +340,53 @@ const overLimit = (kind: CopyKind, text: string) =>
       ? `the LinkedIn note is ${text.length} characters and the limit is ${LIMITS.linkedinChars}`
       : null;
 
+// ---------------------------------------------------------------- Dates in the copy
+// Every way copy writes one calendar day: “November 2”, “Nov. 2nd”, “2 November”, “the 2nd of Nov”, and
+// the whole day as 2026-11-02. A month's name beside some other number is not that day: “November 20”
+// and “November 2026” are not November 2. “May” is a month only with its capital.
+function dayWritten(text: string, date: string): string[] {
+  const [year, month, dayOfMonth] = date.split('-');
+  const name = MONTHS[Number(month) - 1];
+  if (!name || !Number(dayOfMonth)) return [];
+  const [left, right] = ['(?<![\\p{L}\\p{N}])', '(?![\\p{L}\\p{N}])'];
+  const named = name === 'may' ? 'M(?:ay|AY)' : `(?:${name}|${name.slice(0, 3)}${name === 'september' ? 't?' : ''}\\.?)`;
+  const numbered = `0?${Number(dayOfMonth)}(?:st|nd|rd|th)?`;
+  const shapes = [`${named}\\s+(?:the\\s+)?${numbered}`, `${numbered}\\s+(?:of\\s+)?${named}`, `${year}-${month}-${dayOfMonth}`];
+  const read = text.normalize('NFKC');
+  return shapes.flatMap((shape) => [...read.matchAll(new RegExp(left + shape + right, name === 'may' ? 'gu' : 'giu'))].map((match) => match[0]));
+}
+const FULL_DAY = /^\d{4}-\d{2}-\d{2}$/;
+// The days a piece of copy gives that are only the day a cited source was published, each as the copy
+// writes it. “On November 2 you posted … and in a separate post on November 2 …” is how a record reads
+// and not how a person writes to someone about what they said, so a draft is not saved with one unless
+// the specialist says why it is there (saveDraft).
+//
+// Only a source dated to the day is read, and only for that day. Three kinds of day are not such a day
+// and are never returned, because they are what the reader acts on:
+//   a day still ahead on the day asked, which no post was published on
+//   a deadline's own day, where the finding is one and that day is its date
+//   a day a cited passage itself names, which is then what the source says and not when it said it
+// A month or a year alone, a weekday and “last week” are left to the writer.
+export function sourceDaysIn(copy: string, findings: Pick<Finding, 'kind' | 'date' | 'sources'>[], nowMs = Date.now()): string[] {
+  const published = [...new Set(findings.flatMap((finding) => finding.sources.map((source) => source.date)).filter((date): date is string => typeof date === 'string' && FULL_DAY.test(date)))];
+  const found: string[] = [];
+  for (const day of published) {
+    if (Date.parse(day + 'T00:00:00.000Z') > nowMs) continue;
+    if (findings.some((finding) => (finding.kind === 'Deadline' && finding.date === day) || finding.sources.some((source) => dayWritten(source.passage ?? '', day).length > 0))) continue;
+    found.push(...dayWritten(copy, day));
+  }
+  // Each wording once, however often the copy repeats it.
+  const seen = new Set<string>();
+  return found.filter((text) => {
+    const key = text.toLowerCase().replace(/\s+/g, ' ');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+const SOURCE_DAY = (days: string[]) =>
+  `The copy gives the day a source was published: ${days.map((day) => `“${day}”`).join(', ')}. A person does not date someone’s own post or page back to them. Say what it says and leave the day out: “your post on the build queue”, not “your post on November 2”. Two sources from one day are two things they said, never two dates. The date stays with the source in the references, where the rep checks it. A deadline, or a day still ahead, is not this and stays. If the rep asked for the date in so many words, or the reader needs the day to tell which thing is meant, save again with \`sourceDates\` and say which.`;
+
 // ---------------------------------------------------------------- The account, as a draft may use it
 const published = (account: Account) => Object.values(account.people).filter((person) => person.publishedAt);
 // A work address at the account's own domain. Any other address a lookup returned may be a personal one,
@@ -386,6 +445,9 @@ const NOT_RESEARCHED = (domain: string) => `No research is saved for ${domain}. 
 // call, made knowing that it has.
 const TIMING_GUIDE =
   'Each finding’s `timing.stands` says how it stands today. `current`: a rep can raise it as it is, until `until`. `due`: it falls due on a date still ahead, and is current until then. `aged`: the days it was judged worth raising have run out, or the date it fell due on has passed, and no later source says where it stands. `resolved`: a source says the work is finished or decided. `undated`: no source states a month or a day. For a recommendation, lead with one of its cited findings. A dated passage can support a past observation and a discovery question. Open the message on a finding that is `current` or `due` for general prospecting. Never write of an `aged`, `resolved` or `undated` finding as work going on now: at most ask whether it still stands, and say so to the rep.';
+// The dates in a brief are there to be judged by and checked against. This says what they are not.
+const DATE_GUIDE =
+  'Every finding and source here carries its date so that you can judge how it stands today and the rep can check it. That date is a receipt, not copy. Refer to what the person said or the team did by what it says, as someone who read it would: “your post on the build queue”, never “your post on November 2”. Two sources from one day are two things they said, not two dated events. Put a date in the copy only when the reader acts on it, such as a deadline or a day still ahead, or when the rep asked for it. save_draft refuses copy that gives the day a cited source was published, unless you tell it why with `sourceDates`.';
 const NOTHING_CURRENT =
   'No finding on this account is current today: each has aged past the days it was judged worth raising, is resolved, or is undated. Nothing here shows what the team is carrying now. Tell the rep the research needs a refresh before outreach. If the rep still wants a draft, write of nothing as present work, ask whether it still stands, and say in your reply which findings have aged.';
 const NOT_CURRENT = (ids: string[]) =>
@@ -517,10 +579,12 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   const recommended = standingOutreach(account, nowMs, person.key);
   if (version && version !== recommended?.version) return { ready: false as const, note: 'That recommendation changed or was withdrawn. Reopen the account before drafting.' };
   const signals = standingSignals(account);
-  const findings = orderedFindings(signals, nowMs);
+  // The finding the recommended outreach was recorded to lead with leads here too, as on the page.
+  const named = namedLead(account, nowMs);
+  const findings = orderedFindings(signals, nowMs, named);
   const linked = new Set(version ? recommended?.findings : []);
   if (linked.size) findings.sort((a, b) => Number(linked.has(b.id)) - Number(linked.has(a.id)));
-  const lead = leadFinding(signals, nowMs);
+  const lead = leadFinding(signals, nowMs, named);
   const timings = findings.map((finding) => findingTiming(finding, nowMs));
   const [drafts, notes, open] = [await draftsOf(domain, account), await notesOf(), await openOf(domain, nowMs)];
   const current = await currentKnowledge({ topics: TOPICS });
@@ -573,7 +637,8 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
     })),
     ...(linked.size && !findings.some((finding) => linked.has(finding.id)) ? { noEvidence: 'The finding cited by this recommendation is no longer available. Ask for refreshed research.' } : findings.length ? {} : { noEvidence: 'The account holds no published finding, so there is nothing to open a message with. Do not draft. Tell the rep that no evidence supports outreach yet.' }),
     // How to read each finding's `timing`, and what to tell the rep when none of them is current.
-    ...(findings.length ? { timingGuide: TIMING_GUIDE } : {}),
+    // And what the dates in it are for: judging and checking, not the copy.
+    ...(findings.length ? { timingGuide: TIMING_GUIDE, dateGuide: DATE_GUIDE } : {}),
     ...(findings.length && !timings.some(standsToday) ? { nothingCurrent: version
       ? 'The selected evidence can support a dated observation and a discovery question. Give no current urgency without a current source.'
       : NOTHING_CURRENT } : {}),
@@ -600,7 +665,7 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
 }
 
 // ---------------------------------------------------------------- Saving a draft
-export type DraftInput = { recommendationVersion?: string; person: string; email: { subject: string; body: string }; linkedin: string; findings: string[]; proof?: { quote: string }; feedback?: string[] };
+export type DraftInput = { recommendationVersion?: string; person: string; email: { subject: string; body: string }; linkedin: string; findings: string[]; proof?: { quote: string }; feedback?: string[]; sourceDates?: string };
 const PLACEHOLDER = /\{[^{}\n]{1,40}\}|\[[A-Z][^\]\n]{0,40}\]|<[a-z][a-z _-]{1,30}>/;
 
 // Checks a draft against the records, asks Prose to reword it, and saves it as the next version for that
@@ -666,6 +731,13 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   const grounds = numbers([companyText(account), person.title, ...held.filter((finding) => cited.includes(finding.id)).map(findingText), proof?.quote ?? ''].join(' '));
   const loose = numbersIn(copy).filter((figure) => !grounds.includes(figure));
   if (loose.length) throw new Error(`These figures are in the copy and in nothing it cites: ${loose.join(', ')}. Cite the finding or quote the proof that states each one, or leave it out.`);
+  // The day a cited source was published stays out of the copy, unless the specialist says why this
+  // copy has to give it. The reason is kept with the version and is never read as a fact.
+  const cites = held.filter((finding) => cited.includes(finding.id));
+  const datedWhy = line(input.sourceDates).slice(0, 200);
+  if (input.sourceDates !== undefined && datedWhy.length < 12) throw new Error('Say in one plain sentence why the copy has to give the day a source was published, or leave `sourceDates` out and the day with it.');
+  const sourceDays = sourceDaysIn(copy, cites, deps.nowMs ?? Date.now());
+  if (sourceDays.length && !datedWhy) throw new Error(SOURCE_DAY(sourceDays));
 
   const notes = (await notesOf()).filter((note) => applies(note, domain));
   const followed = [...new Set(input.feedback ?? [])];
@@ -674,7 +746,6 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
 
   // Every check has passed, so this is the copy the version will hold, and Prose is asked about it now.
   // A turn cancelled while Prose is asked stops here and saves nothing.
-  const cites = held.filter((finding) => cited.includes(finding.id));
   const polish = recordOf(await askProse({ email: email.body, linkedin }, KINDS, [person.name.split(' ')[0], account.identity.name ?? ''], deps.prose), 1);
 
   const out: { saved?: Draft } = {};
@@ -685,7 +756,7 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
       throw new Error('This request selects a recommendation. Save with the version from its brief.');
     const version = Math.max(0, ...doc.drafts.filter((draft) => draft.person === person.key).map((draft) => draft.version)) + 1;
     const basis = { snapshot: current.baseline.snapshot, freshness: current.freshness, ...(current.checked ? { checkedAt: current.checked.at } : {}) };
-    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, ...(key ? { recommendationKey: key } : {}), at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed };
+    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, ...(key ? { recommendationKey: key } : {}), at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed, ...(sourceDays.length && datedWhy ? { sourceDates: datedWhy } : {}) };
     out.saved = made;
     // Written once, with what Prose answered: the version never exists without it.
     doc.drafts = [...doc.drafts, { ...made, polish }].slice(-DRAFTS_KEPT);
@@ -1058,6 +1129,11 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
 // has to name exactly one published person. With nobody named it is whoever the account's most recent
 // draft is to, then the first contact the record recommends, then the only published person. It never
 // chooses between people: more than one match, or no pointer at all, hands back who it could be.
+//
+// A draft points at its person only while it is still that recommendation's (forStandingAdvice). One
+// written for a recommendation that has since been recorded again, for somebody else or about something
+// else, is not sent and so points at nobody: “connect with him” after the first contact has changed
+// means the person the record recommends now, not whoever an earlier draft was to.
 const folded = (value: string) => value.normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 export async function outreachContact(domain: string, wanted?: string) {
   const account = await readAccount(domain);
@@ -1075,7 +1151,8 @@ export async function outreachContact(domain: string, wanted?: string) {
     if (!matches.length) return { ready: false as const, note: `“${asked}” is not a published person at ${domain}. The published people are: ${group.map((entry) => `${entry.name} (${entry.key})`).join(', ')}.`, contacts: listed(group) };
     person = matches[0];
   } else {
-    const pointed = [(await draftsOf(domain, account)).at(-1)?.person, account.outreach?.person, account.recommendation?.person].map((key) => (key ? account.people[key] : undefined)).find((entry) => entry?.publishedAt);
+    const current = (await draftsOf(domain, account)).filter((draft) => forStandingAdvice(draft, account));
+    const pointed = [current.at(-1)?.person, account.outreach?.person, account.recommendation?.person].map((key) => (key ? account.people[key] : undefined)).find((entry) => entry?.publishedAt);
     person = pointed ?? (group.length === 1 ? group[0] : undefined);
     if (!person) return { ready: false as const, note: `Nothing on record says which person at ${domain} is meant. Ask the rep who, and name them by key: ${group.map((entry) => `${entry.name} (${entry.key})`).join(', ')}.`, contacts: listed(group) };
   }

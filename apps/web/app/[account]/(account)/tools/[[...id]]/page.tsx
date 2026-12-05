@@ -59,10 +59,11 @@ export default async function Tools({ params, searchParams }: Props) {
   }
   const { cards, loose, vendorMatches } = toolResults(q);
   // The order tools appear in on the page, so the inspector can step to its neighbours.
-  const keys = [...cards.flatMap((card) => card.findings), ...loose].map(([k]) => k);
+  const keys = [...cards.flatMap((card) => card.findings), ...loose].map((tool) => tool.key);
   // The tab is the tools themselves: each category a titled card of tiles, a tile a logo, a name and how
-  // firmly the tool is known. The count beside a category is the tools seen in it. What was seen, the
-  // sources and the open questions are one click in, in the tool's record.
+  // firmly the tool is known. A tool is one tile on the whole page, however many teams and people it was
+  // seen at, and the count beside a category is the tools in it. What was seen at each team, the sources
+  // and the open questions are one click in, in the tool's record.
   return (
     <>
       <div className="toolbar">
@@ -80,8 +81,8 @@ export default async function Tools({ params, searchParams }: Props) {
               <Panel title={card.name} n={card.findings.length || undefined} key={card.name}>
                 {card.findings.length + card.checkedVendors.length > 0 ? (
                   <ToolTiles>
-                    {card.findings.map(([k]) => (
-                      <ToolTile k={k} selected={id} keep={keep} key={k} />
+                    {card.findings.map((tool) => (
+                      <ToolTile tool={tool} selected={id} keep={keep} key={tool.key} />
                     ))}
                     {/* A product looked for in this category and not found in use sits with it, marked as that. */}
                     {card.checkedVendors.map((k: string) => (
@@ -98,8 +99,8 @@ export default async function Tools({ params, searchParams }: Props) {
         {loose.length > 0 && (
           <Panel title="Unverified" n={loose.length}>
             <ToolTiles>
-              {loose.map(([k]) => (
-                <ToolTile k={k} selected={id} keep={keep} key={k} />
+              {loose.map((tool) => (
+                <ToolTile tool={tool} selected={id} keep={keep} key={tool.key} />
               ))}
             </ToolTiles>
           </Panel>

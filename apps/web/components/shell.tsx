@@ -237,7 +237,7 @@ export function AccountHeader() {
   );
 }
 // Filters replace the current entry, so Back leaves the list instead of walking through each filter.
-// `keep` is anything else the list is narrowed by, such as one author on Posts, so a filter adds to it.
+// `keep` is anything else the list is narrowed by, so a filter adds to it.
 export function Chips({ sectionName, total, filter, q, keep }: { sectionName: string; total: string[]; filter: string; q: string; keep?: Keep }) {
   const { filters, to } = model();
   const options: [string, string, ((k: string) => boolean) | null][] = [

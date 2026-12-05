@@ -50,8 +50,15 @@ export type ResearchStart =
   | { ok: true; started: true; domain: string; run: Run; sessionId: string; mode: Run['mode']; model: string; drafts: boolean }
   // A run is already open for the account. Nothing was started, and `run` is the one at work.
   | { ok: true; started: false; domain: string; run: Run }
-  // Nothing was started. `status` is the HTTP status the research route answers with.
-  | { ok: false; domain: string; status: 429 | 502 | 503; error: string };
+  // Nothing was started. `status` is the HTTP status the research route answers with. `retryAfterSeconds`
+  // is there when the same request will be admitted by waiting: a re-evaluation is open for the account
+  // (409), and this is the longest it can stay open.
+  | { ok: false; domain: string; status: 409 | 429 | 502 | 503; error: string; retryAfterSeconds?: number };
+
+// Said to whoever asked for research while a re-evaluation of the account is open. It closes when its turn
+// ends, which is usually well inside the time given.
+const REEVALUATION_OPEN = (domain: string, minutes: number) =>
+  `The recommended outreach for ${domain} is being re-evaluated from the saved record, and research does not start while that is open. Nothing was started. Ask again when it has finished, which is within ${minutes} minute${minutes === 1 ? '' : 's'} at the latest.`;
 
 export async function startResearch(domain: string, deliver: ResearchDelivery, options: { outreach?: boolean } = {}): Promise<ResearchStart> {
   // Nothing is admitted, and no record is made, on a server that cannot finish the work.
@@ -62,10 +69,16 @@ export async function startResearch(domain: string, deliver: ResearchDelivery, o
   if (recent >= allowed)
     return { ok: false, domain, status: 429, error: `This server starts at most ${allowed} research runs in 24 hours and has started ${recent}. Try again later, or raise RESEARCH_MAX_RUNS_PER_DAY.` };
 
-  // Admission happens under the account's lock, so two requests at once start one run between them.
+  // Admission happens under the account's lock, so two requests at once start one run between them, and a
+  // request that arrives while a re-evaluation is open starts none (admitRun in lib/research.ts).
   const choice = modelChoice();
-  const { admitted, run } = await admitRun(domain, (kind) => newRun(kind, choice.mode, choice.label), STALE_MS);
-  if (!admitted) return { ok: true, started: false, domain, run };
+  const admission = await admitRun(domain, (kind) => newRun(kind, choice.mode, choice.label), STALE_MS);
+  const { run } = admission;
+  if (!admission.admitted) {
+    if (!admission.held) return { ok: true, started: false, domain, run };
+    const retryAfterSeconds = Math.max(1, Math.ceil((Date.parse(admission.held.until) - Date.now()) / 1000));
+    return { ok: false, domain, status: 409, error: REEVALUATION_OPEN(domain, Math.ceil(retryAfterSeconds / 60)), retryAfterSeconds };
+  }
   // Drafts are no part of research. They follow it only when the request says the rep asked for both,
   // which neither the account page nor the Slack card does. The scripted pass has no model to draft with.
   const drafts = options.outreach === true && choice.mode === 'agent';
