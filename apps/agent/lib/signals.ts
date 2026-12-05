@@ -15,6 +15,11 @@
 //   Reading is bounded.  Only https pages on public host names are read, through Eve's own fetch, which
 //     checks every address it is sent to. GitHub and X are asked at their own fixed hosts. A run has an
 //     allowance of reads, and nothing is read outside an open run.
+//
+// Which findings are worth publishing is the research's judgement and is not worked out here: no word in
+// a title or a passage is looked for. What the code holds about that judgement is its shape. A finding is
+// published with what it changes for a rep. One taken off the page is kept whole, with the reason, and is
+// taken off only when the run records its outcome (“Retiring a finding”, below).
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
@@ -22,7 +27,7 @@ import { normalizeDomain, sameSite } from './domain.ts';
 import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, reasonStands, span, stands, statesDate as wordsState } from './finding-end.ts';
 // Which GitHub accounts stand as the company's own. A link from the company's site is not enough alone.
 import { carriesCompanyName, companyOf, linkedAccounts, orgStanding, ownedOrgs } from './github-orgs.ts';
-import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type WhyNowBasis } from './store.ts';
+import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
 // Which held X handle stands as verified, and which saved record is withheld for resting on one that does
 // not: the rule the page reads the same record by too.
 import { independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
@@ -228,7 +233,9 @@ function ensure(account: Account): Signals {
   const run = account.run;
   if (!account.signals) account.signals = { status: 'pending', runId: run.id, startedAt: now(), findings: [], tools: [], orgs: [] };
   // A new run starts with no receipts: a source is confirmed against what this run's searches returned.
-  else if (account.signals.runId !== run.id) Object.assign(account.signals, { status: 'pending', runId: run.id, startedAt: now(), finishedAt: undefined, detail: undefined, stopReason: undefined, receipts: undefined });
+  // It starts with nothing staged either: what an earlier run meant to retire and never did is not this
+  // run's decision.
+  else if (account.signals.runId !== run.id) Object.assign(account.signals, { status: 'pending', runId: run.id, startedAt: now(), finishedAt: undefined, detail: undefined, stopReason: undefined, receipts: undefined, staged: undefined });
   return account.signals;
 }
 
@@ -837,6 +844,178 @@ function holdReason(a: Account, finding: Finding) {
   ends(span(source.date)[1] + days * DAY_MS, days);
 }
 
+// ---------------------------------------------------------------- What a finding changes for a rep
+// A finding is published because it changes what a rep does: who they contact, what they bring up, or
+// when. Whether it does is the research's judgement, made for each finding and again on each refresh of
+// one, and nothing here makes it in its place or reads a title or a passage for it. What is held is that
+// the judgement is made and kept: the tool asks for it with every finding, and it is saved beside the
+// finding as `forRep`, with whose pain or decision the matter is. One part of it can be checked against
+// the finding itself: a finding said to change who a rep contacts has to name somebody, a person or a team.
+export const REP_CHANGES = ['who', 'what', 'when'] as const;
+export type RepInput = { changes: readonly string[]; whose: string; action: string };
+const NO_BEARING =
+  'Say what this finding changes for a rep in `forRep`: `changes` names at least one of who they contact, what they bring up, or when, `whose` says whose pain or decision it is, and `action` says what the rep would do differently. A finding that changes none of the three is not a signal: leave it out, and say it in your reply when it is useful to know about the account.';
+const NOBODY_TO_CONTACT =
+  'This finding is said to change who a rep contacts, and it names nobody: no person and no team. Name who a source ties to it in `people` or `team`, or take “who” out of `forRep.changes`.';
+function bearingOf(input: RepInput | undefined | null, named: boolean): RepBearing | undefined {
+  if (input === undefined || input === null) return undefined;
+  const given = Array.isArray(input.changes) ? input.changes : [];
+  const changes = REP_CHANGES.filter((change) => given.includes(change));
+  const [whose, action] = [clean(input.whose).slice(0, 120), clean(input.action).slice(0, 240)];
+  if (!changes.length || !whose || !action) throw new Error(NO_BEARING);
+  if (changes.includes('who') && !named) throw new Error(NOBODY_TO_CONTACT);
+  return { changes, whose, action };
+}
+
+// ---------------------------------------------------------------- Retiring a finding
+// A finding comes off the page when the research judges that it does not change who a rep contacts, what
+// they bring up or when: ordinary work, the product, a tool's ordinary use, something the team itself said
+// is not a priority, something that has aged with nothing left for a rep to do about it, or the same event
+// as another finding. That is the research's call, for a finding it published a minute ago and for one an
+// earlier run left, and a refresh makes it for every finding the account holds.
+//
+// Three things are held here so that the call costs the account nothing it cannot get back:
+//
+//   It is made when the run finishes, and only then.  Retiring stages a decision on the run
+//     (`signals.staged`). The findings are moved by finishSignals, in the same write that records the
+//     outcome. A run that fails, is cancelled or ends before that leaves every finding, every link and the
+//     recommendation exactly as they were, and the next run starts with nothing staged.
+//
+//   Nothing is deleted.  A retired finding is moved whole to `signals.retired`, with the reason and, for a
+//     duplicate, the finding it was merged into. It is read by no page and no draft. The research is shown
+//     it on later runs, so what was judged once is not published again by rediscovery, and it comes back
+//     when it is published again.
+//
+//   What rested on it is settled in the same write.  A recommendation's link to a finding that was merged
+//     moves to the one it was merged into. A link to a finding retired outright is dropped. A reason to
+//     write now that rested on one moves with a merge when the surviving finding holds the same source,
+//     and otherwise ends at that moment: its words stay on the record, as they do whenever a reason ends.
+//
+// A finding whose source could not be read again in a run is not retired by that. Nothing here retires
+// anything the research did not name.
+export const RETIRED = { kept: 80, shown: 20 } as const;
+// What the open run has staged. A run that has closed, and any other run, has staged nothing.
+const stagedOf = (a: Account): StagedRetirement[] => (open(a) && a.signals?.staged?.runId === a.run.id && Array.isArray(a.signals.staged.retire) ? a.signals.staged.retire : []);
+const STAGED_NOTE =
+  'Nothing has changed on the account page yet. These are retired when finish_signals records the outcome, and not at all if the run ends before that. A retired finding is kept with its sources and your reason, and review_account lists it under `retired`. Publishing one of these again with its `id` keeps it on the page instead.';
+export type RetireInput = { id: string; reason: string; into?: string };
+// Stages findings to be retired when the run finishes. Each is named by its id, with the reason. `into`
+// names the finding it is the same event as, which stays. One that cannot be staged is said back with
+// why, and the others in the same call still are.
+export async function retireFindings(domain: string, entries: RetireInput[]) {
+  await openRun(domain);
+  const out: { staged: StagedRetirement[]; refused: { id: string; reason: string }[] } = { staged: [], refused: [] };
+  await updateAccount(domain, (a) => {
+    // Set afresh each time the change is applied, as any change that reports to its caller must be.
+    out.staged = [];
+    out.refused = [];
+    if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
+    const signals = ensure(a);
+    const held = new Set(signals.findings.map((finding) => finding.id));
+    const next = new Map(stagedOf(a).filter((entry) => held.has(entry.id)).map((entry) => [entry.id, entry]));
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const id = clean(entry?.id);
+      const reason = clean(entry?.reason).slice(0, 240);
+      const into = clean(entry?.into) || undefined;
+      const refuse = (why: string) => void out.refused.push({ id: id.slice(0, 64), reason: why });
+      const mergedHere = [...next.values()].find((other) => other.into === id);
+      if (!held.has(id)) refuse('Not a finding the account holds. Give the id review_account lists.');
+      else if (reason.length < 12) refuse('Say why it comes off the page, in a sentence. The reason is kept with the finding.');
+      else if (into === id) refuse('A finding cannot be merged into itself. Leave `into` out to retire it.');
+      else if (into && !held.has(into)) refuse(`“${into.slice(0, 64)}” is not a finding the account holds, so nothing can be merged into it. Publish the finding that stays first, then give its id in \`into\`.`);
+      else if (into && next.has(into)) refuse(`“${into}” is itself staged to be retired, so nothing can be merged into it. Publish it again to keep it, or leave \`into\` out.`);
+      else if (mergedHere) refuse(`“${mergedHere.id}” is staged to be merged into this finding. Retire “${mergedHere.id}” without \`into\` first, or keep this one.`);
+      else next.set(id, { id, reason, ...(into ? { into } : {}), at: now() });
+    }
+    signals.staged = { runId: a.run.id, retire: [...next.values()] };
+    out.staged = signals.staged.retire;
+  });
+  return {
+    staged: out.staged.map(({ id, into }) => ({ id, ...(into ? { mergedInto: into } : {}) })),
+    ...(out.refused.length ? { notStaged: out.refused } : {}),
+    note: out.staged.length ? STAGED_NOTE : 'Nothing is staged to be retired.',
+  };
+}
+// Settles one saved recommendation against the findings that have just been retired (`gone`: each id, and
+// the finding it was merged into when there is one). See the third rule above.
+function relink(a: Account, saved: Outreach, gone: Map<string, string | undefined>, held: Finding[]) {
+  const cited = Array.isArray(saved.findings) ? saved.findings : [];
+  const basis = saved.whyNowBasis;
+  if (!cited.some((id) => gone.has(id)) && !(basis && gone.has(basis.finding))) return;
+  saved.findings = [...new Set(cited.flatMap((id) => (gone.has(id) ? (gone.get(id) ? [gone.get(id)!] : []) : [id])))];
+  if (!basis || !gone.has(basis.finding)) return;
+  const survivor = held.find((finding) => finding.id === gone.get(basis.finding));
+  if (survivor && !resolved(survivor) && survivor.sources.some((source) => source.url === basis.url)) {
+    saved.whyNowBasis = { ...basis, finding: survivor.id };
+    // A reason cannot outlast the finding it now rests on.
+    if (saved === a.outreach) holdReason(a, survivor);
+    return;
+  }
+  const [was, at] = [Date.parse(basis.until), Date.now()];
+  saved.whyNowBasis = { ...basis, until: new Date(Number.isNaN(was) ? at : Math.min(was, at)).toISOString() };
+}
+// Makes the retirements the open run staged, and says which were made. Called by finishSignals inside the
+// write that records the outcome, and by nothing else.
+function retireStaged(a: Account, signals: Signals): { id: string; mergedInto?: string }[] {
+  const staged = stagedOf(a).filter((entry) => signals.findings.some((finding) => finding.id === entry.id));
+  delete signals.staged;
+  if (!staged.length) return [];
+  const leaving = new Set(staged.map((entry) => entry.id));
+  const reasons = new Map(staged.map((entry) => [entry.id, entry.reason]));
+  // Where each goes: into the finding it is the same event as, when that one stays, and otherwise nowhere.
+  const gone = new Map<string, string | undefined>(staged.map((entry) => [entry.id, entry.into && !leaving.has(entry.into) && signals.findings.some((finding) => finding.id === entry.into) ? entry.into : undefined]));
+  const at = now();
+  const archived = signals.findings
+    .filter((finding) => gone.has(finding.id))
+    .map((finding): RetiredFinding => {
+      const into = gone.get(finding.id);
+      return { ...finding, retired: { at, runId: a.run.id, reason: reasons.get(finding.id) ?? '', ...(into ? { into } : {}) } };
+    });
+  signals.findings = signals.findings.filter((finding) => !gone.has(finding.id));
+  signals.retired = [...(signals.retired ?? []).filter((finding) => !gone.has(finding.id)), ...archived].slice(-RETIRED.kept);
+  for (const saved of [a.outreach, ...(Array.isArray(a.additionalOutreach) ? a.additionalOutreach : [])]) if (saved) relink(a, saved, gone, signals.findings);
+  return archived.map((finding) => ({ id: finding.id, ...(finding.retired.into ? { mergedInto: finding.retired.into } : {}) }));
+}
+// Whether a finding about to be published is one the account retired, and whether this publish cites
+// anything the retired one did not rest on. The same three things make it the same finding as make a held
+// one the same: its id, its title, or its kind with every source cited now already among its sources.
+const sameTitle = (finding: Pick<Finding, 'title'>, title: string) => slug(finding.title) !== '' && slug(finding.title) === slug(title);
+const citesOnly = (finding: Pick<Finding, 'sources'>, cited: string[]) => cited.length > 0 && cited.every((canonical) => finding.sources.some((source) => source.canonical === canonical));
+function retiredBefore(retired: RetiredFinding[] | undefined, id: string, title: string, kind: string, cited: string[]) {
+  const finding = [...(retired ?? [])].reverse().find((entry) => entry.id === id || sameTitle(entry, title) || (entry.kind === kind && citesOnly(entry, cited)));
+  return finding ? { finding, nothingNew: citesOnly(finding, cited) } : undefined;
+}
+const RETIRED_BEFORE = (finding: RetiredFinding) =>
+  `Nothing was published. The account held this finding as “${finding.id}” and the research retired it on ${finding.retired.at.slice(0, 10)}: ${finding.retired.reason} Every source cited now is one it already rested on, so nothing shows that the judgement has changed. Finding the same page again is not a reason to publish it again: say it in your reply if it is useful context. If a source since then changes the answer, cite that source. To bring the finding back as it is, publish it with \`id: "${finding.id}"\`.`;
+const RESOLVED_ON_ARRIVAL =
+  'Nothing was published. The account does not hold this finding, and something that was already finished, shipped, cancelled or decided when you first read about it is not a signal: there is nothing left for a rep to raise. Say it in your reply when it is useful to know about the account. To close a finding the account does hold, publish it with that finding’s `id`.';
+const SAME_EVENT =
+  'The account holds these as findings of their own, and each shares a source or a named person with this one. Sharing one does not make two findings the same. But if one of them is the same event, project or decision as this, it is one finding: keep the one with the fuller picture, cite the sources of both that matter there, and retire the other with retire_findings and `into`.';
+const ALSO_A_TOOL =
+  'A source of this finding is also the evidence for these agentic tool records. That a team uses a tool, and what the tool did in one pull request, is recorded there and is not a signal. This stands as a finding only if a source says something is changing or being decided that changes who a rep contacts, what they bring up or when. If it is the tool at work, retire it with retire_findings.';
+const ALSO_A_FINDING =
+  'The account holds these findings, and each rests on a source this tool record rests on. The tool’s use is now recorded here, where it belongs. Look at each finding again: if all it says is that the tool is in use, or what the tool did in one pull request, retire it with retire_findings. Keep it only if a source says something is changing or being decided that changes who a rep contacts, what they bring up or when.';
+// The findings and the tools the account holds that share a source with a finding just saved, and the
+// findings that name a person it names. It is a prompt for the research's own judgement at the moment it
+// publishes and decides nothing: what was published stays published. A record that is withheld, and a
+// finding staged to be retired, are not named.
+function relatedTo(a: Account, signals: Signals, saved: Finding) {
+  const pages = new Set(saved.sources.map((source) => source.canonical));
+  const who = new Set(saved.people.map((person) => person.key ?? slug(person.name)));
+  const leaving = new Set(stagedOf(a).map((entry) => entry.id));
+  const withheld = withheldRecords(signals, heldHandles(a), a.people);
+  const findings = signals.findings.flatMap((finding) => {
+    if (finding.id === saved.id || leaving.has(finding.id) || withheld.findings.includes(finding.id)) return [];
+    const page = finding.sources.some((source) => pages.has(source.canonical));
+    const person = finding.people.some((entry) => who.has(entry.key ?? slug(entry.name)));
+    return page || person ? [{ id: finding.id, title: finding.title, shares: page && person ? 'a source and a person' : page ? 'a source' : 'a person' }] : [];
+  });
+  const tools = signals.tools
+    .filter((tool) => !withheld.tools.includes(tool.id) && tool.sources.some((source) => pages.has(source.canonical)))
+    .map((tool) => ({ id: tool.id, name: tool.name, team: tool.team, adoption: tool.adoption }));
+  return { findings, tools };
+}
+
 // ---------------------------------------------------------------- Findings
 export type FindingInput = {
   id?: string;
@@ -848,6 +1027,7 @@ export type FindingInput = {
   date?: string;
   state?: Finding['state'];
   usefulDays?: number;
+  forRep?: RepInput;
   people?: PersonInput[];
   team?: string;
   sources: SourceInput[];
@@ -857,11 +1037,28 @@ export type FindingInput = {
 // of the same kind. Sources read again keep the finding's first date and add this run's confirmation.
 // How long the finding is worth raising is saved as it was given with this publish: published again
 // without a number, it has none. One recorded as resolved stays resolved until a publish says it is open.
+//
+// What the finding changes for a rep is saved as it was given with this publish too (`forRep`, above), and
+// is judged again each time. Two things about what the account held before are checked. A finding it
+// does not hold cannot arrive resolved: what was over when it was first read leaves a rep nothing to
+// raise. And a finding the research retired is not published again from the same sources by finding the
+// page again: it comes back with a source it did not have, or when its id is given on purpose. Publishing
+// a finding that is staged to be retired keeps it.
 export async function publishFinding(domain: string, input: FindingInput, deps: SignalDeps) {
   const state = input.state === 'open' || input.state === 'resolved' ? input.state : undefined;
   // A resolved finding is worth raising for no time at all, so it keeps no window.
   const usefulDays = state === 'resolved' ? undefined : usefulDaysOf(input.usefulDays);
+  const forRep = bearingOf(input.forRep, (input.people ?? []).some((person) => clean(person?.name)) || Boolean(clean(input.team)));
   const account = await openRun(domain);
+  const wanted = slug(input.id || input.title).slice(0, 64);
+  // Checked before any page is read, on the addresses as they were given.
+  const citedNow = (Array.isArray(input.sources) ? input.sources : []).flatMap((source) => {
+    const checked = publicUrl(source?.url);
+    return checked.ok ? [canonicalUrl(checked.url)] : [];
+  });
+  const inHand = (account.signals?.findings ?? []).some((finding) => finding.id === wanted || sameTitle(finding, input.title) || (finding.kind === clean(input.kind) && citesOnly(finding, citedNow)));
+  const before = inHand ? undefined : retiredBefore(account.signals?.retired, wanted, input.title, clean(input.kind), citedNow);
+  if (before?.nothingNew && !(clean(input.id) && wanted === before.finding.id)) throw new Error(RETIRED_BEFORE(before.finding));
   const done = await startStep(domain, `Check the sources for “${clean(input.title).slice(0, 70)}”`, 'Public sources');
   let checked: Awaited<ReturnType<typeof confirmSources>>;
   try {
@@ -879,17 +1076,22 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
   if (kept.every((source) => SELLING.includes(source.relation))) throw new Error('Nothing was published. ' + NOT_ADOPTION + ' Cite a source in the company’s own engineering voice, or leave this out.');
   const date = sourceDate(input.date, Date.now() + 366 * 864e5);
   // Set afresh each time the change is applied, as any change that reports to its caller must be.
-  const out: { saved?: Finding; merged?: boolean; unnamed?: boolean } = {};
+  const out: { saved?: Finding; merged?: boolean; unnamed?: boolean; restored?: RetiredFinding['retired']; kept?: boolean; related?: ReturnType<typeof relatedTo> } = {};
   await updateAccount(domain, (a) => {
     if (!open(a) || a.run.id !== account.run.id) throw new Error('The run this finding was researched in has ended.');
     const signals = ensure(a);
-    const id = slug(input.id || input.title).slice(0, 64);
+    const id = wanted;
     const cited = new Set(kept.map((source) => source.canonical));
     const known =
       signals.findings.find((finding) => finding.id === id) ??
       signals.findings.find((finding) => slug(finding.title) === slug(input.title)) ??
       signals.findings.find((finding) => finding.kind === clean(input.kind) && [...cited].every((canonical) => finding.sources.some((source) => source.canonical === canonical)));
+    // One the account retired comes back under the id it had, with the day it was first found. It is
+    // written from the sources cited now: what it rested on before is not carried back with it.
+    const back = known ? undefined : ((signals.retired ?? []).find((finding) => finding.id === id) ?? (signals.retired ?? []).find((finding) => sameTitle(finding, input.title)));
+    if (!known && !back && state === 'resolved') throw new Error(RESOLVED_ON_ARRIVAL);
     out.merged = Boolean(known);
+    out.restored = back?.retired;
     const at = now();
     const sources = mergeSources(carriedSources(a, known?.sources), kept);
     const people = peopleFor(a, input.people);
@@ -898,7 +1100,7 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
     // publish says it is open. The days are never carried over, so each publish judges them again.
     const standing = state ?? (known && resolved(known) ? ('resolved' as const) : undefined);
     const saved: Finding = withEnd({
-      id: known?.id ?? id,
+      id: known?.id ?? back?.id ?? id,
       title: clean(input.title).slice(0, 140),
       summary: clean(input.summary).slice(0, 420),
       unknown: clean(input.unknown).slice(0, 240) || undefined,
@@ -907,22 +1109,33 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
       date,
       ...(standing ? { state: standing } : {}),
       ...(usefulDays && standing !== 'resolved' ? { usefulDays } : {}),
+      // Judged with this publish, like the days: it is not carried over from an earlier one.
+      ...(forRep ? { forRep } : {}),
       people: out.unnamed ? [] : people,
       team: clean(input.team).slice(0, 80) || undefined,
       sources,
-      recordedAt: known?.recordedAt ?? at,
+      recordedAt: known?.recordedAt ?? back?.recordedAt ?? at,
       confirmedAt: at,
       runId: a.run.id,
     });
     signals.findings = [...signals.findings.filter((finding) => finding !== known), saved];
+    if (back) signals.retired = (signals.retired ?? []).filter((finding) => finding !== back);
+    // Publishing a finding is the later word on it: one staged to be retired in this run is kept.
+    const staged = stagedOf(a);
+    out.kept = staged.some((entry) => entry.id === saved.id);
+    if (out.kept) signals.staged = { runId: a.run.id, retire: staged.filter((entry) => entry.id !== saved.id) };
     // A reason to write now already saved on this finding is held to what the finding now says.
     holdReason(a, saved);
     out.saved = saved;
+    out.related = relatedTo(a, signals, saved);
   });
+  const related = out.related ?? { findings: [], tools: [] };
   return {
     published: true,
     id: out.saved!.id,
     ...(out.merged ? { updated: 'The account already held this finding. It was updated, not added again.' } : {}),
+    ...(out.restored ? { restored: `The research retired this finding on ${out.restored.at.slice(0, 10)}: ${out.restored.reason} It is published again, from the sources cited now.` } : {}),
+    ...(out.kept ? { keptOnPage: 'This finding was staged to be retired in this run. Publishing it again keeps it.' } : {}),
     sources: out.saved!.sources.length,
     // How the finding now stands in time, worked out from what was saved, so the judgement can be seen
     // against the dates the server confirmed and corrected in the same pass.
@@ -930,6 +1143,9 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
     ...(dropped.length ? { leftOut: dropped } : {}),
     ...(adjusted.length ? { adjusted } : {}),
     ...(out.unnamed ? { peopleLeftOut: NAMES_NOBODY } : {}),
+    // What else the account holds that this may be the same event as, or the ordinary use of a tool.
+    ...(related.findings.length ? { sameEvent: { findings: related.findings, note: SAME_EVENT } } : {}),
+    ...(related.tools.length ? { alsoATool: { tools: related.tools, note: ALSO_A_TOOL } } : {}),
   };
 }
 
@@ -979,7 +1195,7 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
         adjusted.map((entry) => ` ${entry.url}: ${entry.reason}`).join(''),
     );
   }
-  const out: { saved?: AgenticTool; unnamed?: boolean } = {};
+  const out: { saved?: AgenticTool; unnamed?: boolean; findings?: { id: string; title: string }[] } = {};
   await updateAccount(domain, (a) => {
     if (!open(a) || a.run.id !== account.run.id) throw new Error('The run this tool was researched in has ended.');
     const signals = ensure(a);
@@ -1006,6 +1222,15 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
     };
     signals.tools = [...signals.tools.filter((tool) => tool !== known), saved];
     out.saved = saved;
+    // The findings that rest on a source this tool rests on, for the research to look at again: the same
+    // prompt publish_finding gives, from the other side. One that is withheld or already staged to be
+    // retired is not named.
+    const pages = new Set(saved.sources.map((source) => source.canonical));
+    const leaving = new Set(stagedOf(a).map((entry) => entry.id));
+    const withheld = withheldRecords(signals, heldHandles(a), a.people).findings;
+    out.findings = signals.findings
+      .filter((finding) => !leaving.has(finding.id) && !withheld.includes(finding.id) && finding.sources.some((source) => pages.has(source.canonical)))
+      .map((finding) => ({ id: finding.id, title: finding.title }));
   });
   const saved = out.saved!;
   return {
@@ -1017,6 +1242,7 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
     ...(dropped.length ? { leftOut: dropped } : {}),
     ...(adjusted.length ? { adjusted } : {}),
     ...(out.unnamed ? { peopleLeftOut: NAMES_NOBODY } : {}),
+    ...(out.findings?.length ? { alsoAFinding: { findings: out.findings, note: ALSO_A_FINDING } } : {}),
   };
 }
 
@@ -1032,6 +1258,8 @@ export const standingSignals = (account: Account): Signals | undefined => readab
 export const withheldSignals = (account: Account) => withheldRecords(account.signals, heldHandles(account), account.people);
 const WITHHELD =
   'These are saved and are not shown, recommended or drafted from. Each cites a post on X as somebody’s own words on a handle that only a provider’s profile ties to them, which nothing independent confirms. They come back by themselves once check_x_candidates confirms the handle. Until then do not cite or restate them. A finding published again from sources that stand is saved without that post.';
+const RETIRED_NOTE =
+  'These are not published. The research judged that each does not change who a rep contacts, what they bring up or when, or that it is the same event as the finding it was merged into, and `reason` says which. They are kept as what is known about the account: they can shape what a rep asks, never as what the team is doing now, and never when the reason says the team set the matter aside. None can be cited, named the strongest or rested on for a reason to write now. One comes back only by being published again: with a source it did not have, or with its `id`.';
 const OUTREACH_WITHHELD =
   'A recommendation was saved for this account and is withheld. It rests on a finding that is itself withheld: one that cites a post on X as somebody’s own words on a handle that only a provider’s profile ties to them. Do not use it or restate it. A research run records a current one.';
 
@@ -1058,26 +1286,47 @@ export function orderedFindings(signals?: Signals, nowMs = Date.now()): Finding[
   return [...(lead ? [lead] : []), ...byDate(rest.filter((finding) => stands(finding, nowMs))), ...byDate(rest.filter((finding) => !stands(finding, nowMs) && !resolved(finding))), ...byDate(rest.filter(resolved))];
 }
 export type SignalsOutcome = { top?: string; stopReason: string };
+const NOT_JUDGED =
+  'The account held these before this run, and this run neither published them again nor retired them, so they are on the page as an earlier run left them. Put each to the same test as something found today. One that still changes who a rep contacts, what they bring up or when is published again with its `id`. One that does not is retired with retire_findings, and so is one that is the same event as another, with `into`. Leave one only because its source could not be read or searched in this run, and name it in your reply as not checked. Then call finish_signals again.';
 // Records how the signals research ended. It looks nothing up. The finding named is the research's choice
 // and is saved as given. Whether it leads is read on each later day (leadFinding), so the answer says when
 // the one named has already run out of days and another leads in its place.
+//
+// This is also the one moment findings come off the page: what the run staged to retire is retired in the
+// same write (“Retiring a finding”, above), so the outcome and the page it describes are saved together or
+// not at all. A run with no findings left, or none to begin with, is recorded like any other: nothing
+// leads, and that is a complete outcome. On a refresh the answer names what the account held that the run
+// passed no judgement on, so no finding stays on the page only because nobody looked at it again.
 export async function finishSignals(domain: string, outcome: SignalsOutcome, nowMs = Date.now()) {
+  // Set afresh each time the change is applied, as any change that reports to its caller must be.
+  const out: { retired: { id: string; mergedInto?: string }[] } = { retired: [] };
   const account = await updateAccount(domain, (a) => {
+    out.retired = [];
     if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
     const signals = ensure(a);
     const named = outcome.top ? signals.findings.find((finding) => finding.id === outcome.top) : undefined;
     if (outcome.top && !named) throw new Error(`“${outcome.top}” is not a published finding. Give the id publish_finding returned, or leave it out.`);
+    if (named && stagedOf(a).some((entry) => entry.id === named.id)) throw new Error(`“${outcome.top}” is staged to be retired in this run, so it is not what a rep should raise first. Publish it again to keep it, or name a finding that stays.`);
     if (named && resolved(named)) throw new Error(`“${outcome.top}” is recorded as resolved, so it is not what a rep should raise first. Name a finding that is still open, or leave it out.`);
     if (named && withheldRecords(signals, heldHandles(a), a.people).findings.includes(named.id))
       throw new Error(`“${outcome.top}” is withheld: it cites a post on X as somebody’s own words on a handle nothing independent ties to them, so it is not what a rep should raise. Name a finding review_account lists, or leave it out.`);
-    Object.assign(signals, { status: 'available', finishedAt: now(), top: outcome.top ?? signals.top, stopReason: clean(outcome.stopReason).slice(0, 400), detail: undefined });
+    out.retired = retireStaged(a, signals);
+    // The finding an earlier pass named goes on being named only while the account still holds it.
+    const top = outcome.top ?? (signals.findings.some((finding) => finding.id === signals.top) ? signals.top : undefined);
+    Object.assign(signals, { status: 'available', finishedAt: now(), top, stopReason: clean(outcome.stopReason).slice(0, 400), detail: undefined });
   });
-  const lead = leadFinding(standingSignals(account), nowMs);
+  const standing = standingSignals(account);
+  const lead = leadFinding(standing, nowMs);
   const named = outcome.top ? account.signals?.findings.find((finding) => finding.id === outcome.top) : undefined;
   const why = named && findingTiming(named, nowMs).stands === 'undated' ? 'has no source that states a month or a day, so nothing shows it is current, and it' : 'is past the days it was judged worth raising, or the day it fell due, so it';
+  // What an earlier run left that this one passed no judgement on. A withheld finding is not listed to the
+  // research, so it is not asked about here.
+  const notJudged = (standing?.findings ?? []).filter((finding) => finding.confirmedAt < account.run.startedAt).map((finding) => finding.id);
   return {
     recorded: true,
     ...signalsReadback(account, nowMs),
+    ...(out.retired.length ? { retiredNow: out.retired } : {}),
+    ...(notJudged.length ? { notJudgedInThisRun: { findings: notJudged, note: NOT_JUDGED } } : {}),
     ...(named && lead !== named ? { topNote: `“${named.id}” ${why} does not lead the page. ${lead ? `“${lead.id}” leads, as the best of what still stands.` : 'Nothing the account holds still stands, so nothing leads.'} A later dated source that shows it open makes it current again.` } : {}),
   };
 }
@@ -1092,6 +1341,12 @@ export function signalsReadback(account: Account, nowMs = Date.now()) {
   if (!signals) return { status: 'not_run' as const, findings: [], tools: [], githubOrganisations: [], allowance, note: 'No signals research has been recorded for this account.' };
   const inRun = (at: string) => at >= account.run.startedAt;
   const lead = leadFinding(signals, nowMs);
+  const retiring = new Map(stagedOf(account).map((entry) => [entry.id, entry]));
+  // What the research took off the page, the latest first. One that rested on a post attributed on a
+  // provider's word is not handed on here either.
+  const kept = signals.retired ?? [];
+  const unread = withheldRecords({ findings: kept, tools: [] }, heldHandles(account), account.people).findings;
+  const retired = kept.filter((finding) => !unread.includes(finding.id)).reverse();
   return {
     status: signals.runId === account.run.id ? signals.status : ('from_an_earlier_run' as const),
     findings: orderedFindings(signals, nowMs).map((finding) => ({
@@ -1104,6 +1359,11 @@ export function signalsReadback(account: Account, nowMs = Date.now()) {
       // How it stands today: still within the time it was judged worth raising, aged past it, due on a
       // day still ahead, resolved, or resting on nothing that states a month or a day (findingTiming).
       timing: findingTiming(finding, nowMs),
+      // What the research judged it changes for a rep, and whose pain or decision it is. Absent on a
+      // finding published before that was asked, which no run has judged by it yet.
+      ...(finding.forRep ? { forRep: finding.forRep } : {}),
+      // Staged in this run to come off the page when the research finishes.
+      ...(retiring.has(finding.id) ? { retiring: { reason: retiring.get(finding.id)!.reason, ...(retiring.get(finding.id)!.into ? { mergedInto: retiring.get(finding.id)!.into } : {}) } } : {}),
       people: finding.people.map((person) => person.key ?? person.name),
       team: finding.team,
       // With the passage, so a reason to write now can be rested on the one source whose words say it.
@@ -1124,11 +1384,33 @@ export function signalsReadback(account: Account, nowMs = Date.now()) {
     githubOrganisations: signals.orgs.map((org) => ({ name: org.name, confirmed: Boolean(orgStanding(org, companyOf(account))) })),
     allowance,
     ...(signals.stopReason ? { stopReason: signals.stopReason } : {}),
+    ...(retired.length
+      ? {
+          retired: {
+            findings: retired.slice(0, RETIRED.shown).map((finding) => ({
+              id: finding.id,
+              title: finding.title,
+              summary: finding.summary,
+              kind: finding.kind,
+              date: findingDate(finding) || undefined,
+              people: finding.people.map((person) => person.key ?? person.name),
+              retiredOn: finding.retired.at.slice(0, 10),
+              reason: finding.retired.reason,
+              ...(finding.retired.into ? { mergedInto: finding.retired.into } : {}),
+              sources: finding.sources.map((source) => source.url),
+            })),
+            ...(retired.length > RETIRED.shown ? { earlier: retired.length - RETIRED.shown } : {}),
+            note: RETIRED_NOTE,
+          },
+        }
+      : {}),
     ...(withheld.findings.length || withheld.tools.length ? { withheld: { ...withheld, note: WITHHELD } } : {}),
   };
 }
 // A run that ends while the signals research is still open leaves what it published and says it stopped.
+// What it had staged to retire and never retired is dropped with it: every finding stays where it was.
 export function settleSignals(account: Account, detail: string) {
+  if (account.signals?.staged) delete account.signals.staged;
   if (account.signals?.status !== 'pending') return;
   const held = account.signals.findings.length + account.signals.tools.length > 0;
   Object.assign(account.signals, { status: held ? 'available' : 'error', finishedAt: now(), detail });
