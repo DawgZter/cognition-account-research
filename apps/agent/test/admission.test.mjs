@@ -101,7 +101,7 @@ test('research asked for during a re-evaluation starts nothing and says when to 
   // while research is open, with how long at most until the same request is admitted.
   const refused = await startResearch(domain, account.deliver);
   assert.deepEqual([refused.ok, refused.status, refused.domain, account.delivered.length], [false, 409, domain, 0]);
-  assert.match(refused.error, /^The recommended outreach for weighed\.example is being re-evaluated from the saved record, and research started now would take that turn over part-way\. Nothing was started\. Ask again when it has finished, which is within 15 minutes at the latest\.$/);
+  assert.match(refused.error, /^The recommended outreach for weighed\.example is being re-evaluated from the saved record, and research does not start while that is open\. Nothing was started\. Ask again when it has finished, which is within 15 minutes at the latest\.$/);
   assert.ok(refused.retryAfterSeconds > 14 * 60 && refused.retryAfterSeconds <= 15 * 60, String(refused.retryAfterSeconds));
   // Several at once are each refused, and the record is as the re-evaluation left it.
   const together = await Promise.all(Array.from({ length: 6 }, () => startResearch(domain, account.deliver)));
