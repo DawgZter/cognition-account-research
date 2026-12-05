@@ -43,7 +43,7 @@ const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const signals = await import('../lib/signals.ts');
 const { signalTools } = await import('../lib/signal-tools.ts');
-const { outreachBrief } = await import('../lib/outreach.ts');
+const { outreachBrief, writeDraft } = await import('../lib/outreach.ts');
 
 // ---------------------------------------------------------------- Three invented companies' public pages
 // Dates are counted from the day the tests run, so a day still to come stays to come.
@@ -646,10 +646,36 @@ test('how long a finding is worth raising is judged for that finding: sources of
   // to write now is withheld with the rest.
   const brief = await outreachBrief(D);
   assert.deepEqual([brief.findings.map((entry) => [entry.id, entry.timing.stands, entry.strongest]), brief.recommended.whyNow, brief.nothingCurrent], [order, moved, undefined]);
-  assert.match(brief.timingGuide, /Open the message on a finding that is `current` or `due`/);
+  // Prose writes the message, so Prose is the one told which finding it opens on, and the specialist that
+  // checks the text is told that it was.
+  assert.match(brief.timingGuide, /Prose is told the same of each finding in its brief, and is told to open the message on a finding that is `current` or `due` where the brief holds one/);
+  assert.match(brief.timingGuide, /a text that writes of an `aged`, `resolved` or `undated` finding as work going on now is one to correct or reject/);
   const muchLater = await outreachBrief(D, undefined, Date.now() + 200 * 864e5);
   assert.deepEqual([muchLater.findings.map((entry) => entry.timing.stands), muchLater.recommended.whyNow, typeof muchLater.recommended.whyNowWithheld], [['aged', 'aged', 'resolved'], undefined, 'string']);
   assert.match(muchLater.nothingCurrent, /needs a refresh before outreach/);
+
+  // What Prose is sent on each of those days, read off the request itself. Prose is a stand-in that does
+  // not answer, so nothing is written or saved: the brief is all that is held here. It gives each finding
+  // as it stands on the day, in the order the page lists them, tells the writer to open on one that is
+  // current, and carries the reason to write now only while that stands.
+  const DEVIN = 'Devin is the autonomous software engineer that Cognition operates for engineering teams.';
+  const sent = [];
+  const prose = { env: { PROSE_API_KEY: 'test-key' }, http: async (_url, init) => (sent.push(JSON.parse(init.body).messages[1].content), new Response('no', { status: 503 })) };
+  const ask = (nowMs) => writeDraft(D, { person: 'nadia-brandt', capabilities: [DEVIN] }, { knowledge: [{ source: 'cognition-messaging', text: DEVIN }], prose, nowMs });
+  const stands = (text) => [...text.matchAll(/How it stands today: (current|aged|resolved|undated|it falls due)/g)].map((found) => found[1]);
+  assert.deepEqual([(await ask()).written, sent.length], [false, 2]);
+  assert.deepEqual(stands(sent[0]), order.map(([, standing]) => standing));
+  assert.match(sent[0], /Open the message on a finding that is current or still falls due, where there is one\. A finding that is aged, resolved or undated is not work going on now: it can support what was said or done, and a question about where that stands today\./);
+  assert.doesNotMatch(sent[0], /No finding here is current today/);
+  assert.ok(sent[0].includes('A reason to write now, which still stands today: ' + moved));
+  // Two hundred days on, with nothing researched in between, the same brief says that nothing is current
+  // and hands on no reason to write now.
+  sent.length = 0;
+  assert.equal((await ask(Date.now() + 200 * 864e5)).written, false);
+  assert.deepEqual(stands(sent[0]), ['aged', 'aged', 'resolved']);
+  assert.match(sent[0], /No finding here is current today\. Write of nothing as work going on now, and give no reason why this is the moment: say what was said or done, and ask whether it still stands\./);
+  assert.ok(!sent[0].includes(moved) && !sent[0].includes('A reason to write now'));
+  assert.deepEqual((await outreachBrief(D)).lastDraft, undefined);
 });
 
 // ---------------------------------------------------------------- A fifth invented company: what a rep sees on return

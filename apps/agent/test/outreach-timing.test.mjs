@@ -5,8 +5,9 @@
 // provider and no clock is read: the account is written straight to a temporary store, and every read
 // names its day.
 //
-// What is held is what the brief and save_draft say. They advise and refuse nothing: whether a rep still
-// wants a message about work that has aged is the rep's call. No test can show that a model heeds it.
+// What is held is what the brief and the review's answer say. They advise and refuse nothing: whether a
+// rep still wants a message about work that has aged is the rep's call. No test can show that a model
+// heeds it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -48,14 +49,23 @@ const brief = (nowMs) => outreach.outreachBrief(domain, undefined, nowMs);
 const standing = (read) => Object.fromEntries(read.findings.map((entry) => [entry.id, entry.timing.stands]));
 // The finding marked as the one that leads on the day read. At most one is.
 const leading = (read) => read.findings.filter((entry) => entry.strongest).map((entry) => entry.id);
-// Copy with no figure in it, so nothing but the timing bears on what save_draft answers.
-const draft = (cited) => ({
-  person: 'nadia-brandt',
-  email: { subject: 'Moving off the old queue', body: 'Nadia, your engineering pages say most consumers are still on the old queue.\n\nWould it help to compare notes on how other platform teams hand that kind of move to an agent?' },
+// A version as every version is made: Prose writes it from a brief of the findings named, and the review
+// approves it, citing those findings. Prose is a stand-in, and its copy has no figure in it and makes no
+// claim about Devin, so nothing but the timing bears on what the review answers.
+const WHAT = 'Devin is the autonomous software engineer that Cognition operates for engineering teams.';
+const knowledge = [{ source: 'cognition-messaging', snapshot: '2026-12-08', text: WHAT }];
+const COPY = {
+  email: 'Moving off the old queue\n\nNadia, your engineering pages say most consumers are still on the old queue.\n\nWould it help to compare notes on how other platform teams hand that kind of move to an agent?',
   linkedin: 'Nadia, your note on moving consumers off the old queue stood out. Would value connecting.',
-  findings: cited,
-});
-const save = (cited, nowMs) => outreach.saveDraft(domain, draft(cited), { knowledge: [], nowMs });
+};
+const prose = { env: { PROSE_API_KEY: 'test-key' }, http: async (_url, init) => Response.json({ choices: [{ message: { content: /LinkedIn/.test(JSON.parse(init.body).messages[0].content) ? COPY.linkedin : COPY.email } }] }) };
+const CHECKED = 'Each statement is the engineering pages’ own, and is attributed to them.';
+const save = async (cited, nowMs) => {
+  const written = await outreach.writeDraft(domain, { person: 'nadia-brandt', capabilities: [WHAT], findings: cited }, { knowledge, prose, nowMs });
+  assert.equal(written.written, true, written.detail);
+  const reviewed = await outreach.reviewDraft(domain, 'nadia-brandt', { findings: cited, email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED } }, nowMs, written.id);
+  return { ...written, ...reviewed };
+};
 
 test('a brief says how each finding stands on the day it is read, and each ages at the pace it was given', async () => {
   await research.admitRun(domain, (kind) => store.newRun(kind, 'agent', 'test model'), 900_000);
@@ -80,7 +90,7 @@ test('a brief says how each finding stands on the day it is read, and each ages 
     cutover: { stands: 'due', until: '2027-01-16T00:00:00.000Z' },
   });
   assert.deepEqual([first.recommended.whyNow, first.recommended.whyNowBasis, first.nothingCurrent], [reason, saved.whyNowBasis, undefined]);
-  assert.match(first.timingGuide, /Never write of an `aged`, `resolved` or `undated` finding as work going on now/);
+  assert.match(first.timingGuide, /a text that writes of an `aged`, `resolved` or `undated` finding as work going on now is one to correct or reject/);
   // The finding the research named leads while it stands, and the resolved one is read last.
   assert.deepEqual([first.findings[0].id, leading(first), first.findings.at(-1).id], ['follow-up', ['follow-up'], 'closed']);
 
@@ -107,7 +117,7 @@ test('a brief says how each finding stands on the day it is read, and each ages 
   assert.deepEqual([leading(last), last.findings.map((entry) => entry.id)], [[], ['cutover', 'follow-up', 'legacy', 'move', 'closed']]);
 });
 
-test('a draft whose cited findings have all aged or been resolved is saved, and says so for the rep', async () => {
+test('a draft whose cited findings have all aged or been resolved is written and reviewed, and says so for the rep', async () => {
   // While what it cites is current, the answer says nothing about timing.
   const current = await save(['follow-up'], DEC_1);
   assert.deepEqual([current.saved, current.id, current.timingNote], [true, 'nadia-brandt-v1', undefined]);

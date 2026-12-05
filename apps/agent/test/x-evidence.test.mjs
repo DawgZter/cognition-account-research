@@ -47,7 +47,8 @@ const signals = await import('../lib/signals.ts');
 const { signalTools } = await import('../lib/signal-tools.ts');
 const { searchAccountPosts, X_POST_SOURCE } = await import('../lib/x-signals.ts');
 const { xTools } = await import('../lib/x-tools.ts');
-const { outreachBrief } = await import('../lib/outreach.ts');
+const { outreachBrief, writeDraft } = await import('../lib/outreach.ts');
+const { proseRequest } = await import('../lib/prose.ts');
 
 // ---------------------------------------------------------------- An invented account
 const domain = 'relay.example.com';
@@ -389,6 +390,37 @@ test('every post a search returns ends as a tool, a finding, one more source on 
   assert.match(done.keptPosts.note, /nothing the account holds cites any of these, so no page shows them\. Having been kept is not a reason to publish one\./);
   const brief = await outreachBrief(domain, DANA.key);
   assert.deepEqual(brief.tools.map((entry) => [entry.id, entry.scope]).sort(), read.map(([id, scope]) => [id, scope]));
+
+  // ------------------------------------------------ What the writer of a message is handed
+  // Prose writes the message, so the line is held in what Prose is sent. It is a stand-in here that does
+  // not answer, so nothing is written or saved, and the brief is read off the request. To Dana, her own
+  // use of each tool is hers alone, at the level her words carried, beside the team's record. To Omar
+  // none of her own use is in the brief at all: one person's use is written of only to them, so a
+  // message to a colleague cannot hold it. Her posts on the findings stay hers in both.
+  const whatDevinIs = 'Devin is the autonomous software engineer that Cognition operates for engineering teams.';
+  const briefSentFor = async (who) => {
+    const requests = [];
+    const http = async (_url, init) => (requests.push(JSON.parse(init.body).messages[1].content), new Response('no', { status: 503 }));
+    const answer = await writeDraft(domain, { person: who.key, capabilities: [whatDevinIs] }, { knowledge: [{ source: 'cognition-messaging', text: whatDevinIs }], prose: { env: { PROSE_API_KEY: 'test-key' }, http } });
+    assert.deepEqual([answer.written, answer.processing, requests.length], [false, 'failed', 2], who.name);
+    return requests[0];
+  };
+  const toolLinesOf = (sentBrief) => sentBrief.split('\n').filter((entry) => entry.startsWith('- ') && entry.includes('How far the sources go: '));
+  const teamLinesOf = (sentBrief) => toolLinesOf(sentBrief).filter((entry) => !entry.includes('One person’s own use'));
+  const [danaBrief, omarBrief] = [await briefSentFor(DANA), await briefSentFor(OMAR)];
+  const danaOwnLines = toolLinesOf(danaBrief).filter((entry) => entry.includes('One person’s own use, Dana Whitfield: theirs alone.'));
+  assert.deepEqual([toolLinesOf(danaBrief).length, danaOwnLines.map((entry) => entry.slice(2, entry.indexOf(' ('))).sort()], [6, ['Brightloop', 'Codewright', 'Lantern', 'Pilotfish', 'Tessel']]);
+  const levelSaid = (name) => /How far the sources go: ([^.]+)\./.exec(danaOwnLines.find((entry) => entry.startsWith(`- ${name} (`)))[1];
+  assert.deepEqual(['Lantern', 'Pilotfish', 'Tessel', 'Brightloop'].map(levelSaid), ['in use, by a first-party source', 'being assessed, not adopted', 'tried and dropped, or ruled out', 'named, with no statement of use']);
+  assert.ok(danaBrief.includes('A tool marked as one person’s own is theirs alone: write of it only as theirs, to them, and never as what their team or the company uses.'));
+  const teamLine = teamLinesOf(danaBrief);
+  assert.deepEqual([teamLine.length, teamLine[0].startsWith('- Lantern (') && teamLine[0].includes('). Team: Platform. How far the sources go: in use, by a first-party source.')], [1, true]);
+  assert.deepEqual([toolLinesOf(omarBrief), omarBrief.includes('One person’s own use')], [teamLine, false]);
+  // Whose words a post is goes with it, to whoever the message is for.
+  const herWords = 'one employee’s own words, which are theirs and not the company’s. Written by Dana Whitfield, who is ';
+  assert.ok(danaBrief.includes(herWords + 'the person you are writing to.') && !danaBrief.includes(herWords + 'not the person you are writing to.'));
+  assert.ok(omarBrief.includes(herWords + 'not the person you are writing to.') && !omarBrief.includes(herWords + 'the person you are writing to.'));
+  assert.deepEqual((await outreachBrief(domain, DANA.key)).lastDraft, undefined);
 });
 
 test('what rests on a person’s handle is withheld while the handle is only a candidate, kept posts and personal records included, and nothing is deleted for it', async () => {
@@ -471,7 +503,17 @@ test('the specialist is told to settle every post, to keep one person’s use ap
   assert.match(root, /it is never a reason to say they want help, are unhappy with a tool or are looking to buy/);
   assert.match(root, /the page has one list of signals and no list of posts beside it/);
   assert.match(root, /`review_account` may list `signals\.keptPosts`: posts an earlier run kept for a person’s page, which no page shows now/);
-  assert.match(text('../agent/subagents/outreach/instructions.md'), /A tool the brief marks `scope: "personal"` is one named person’s own use/);
+  // The specialist that checks a message reads one person's use as that person's, and reads no intent
+  // into a post. So does the writer: Prose is told the same in the instruction every request carries.
+  const drafting = text('../agent/subagents/outreach/instructions.md');
+  assert.match(drafting, /A tool the brief marks `scope: "personal"` is one named person’s own use\. It is in the brief only of that person, and is written of only as theirs, to them, and never as what their team or the company uses/);
+  assert.match(drafting, /A tool marked `scope: "personal"` is that person’s own use, written of only as theirs/);
+  assert.match(drafting, /A text does not say that someone asked for help, is unhappy with a tool or a vendor, or is looking for another, unless a passage says so in its own words/);
+  for (const kind of ['email', 'linkedin']) {
+    const told = proseRequest('Brief.', { kind, forms: { email: 'first', linkedin: 'note' }, lengths: { subjectWords: 6, emailWords: 120, linkedinChars: 300 } }).messages[0].content;
+    assert.match(told, /What one person wrote is theirs and not their team’s or their company’s/);
+    assert.match(told, /Never write that someone asked for help, is unhappy with a tool or is looking for another unless a passage says so in its own words/);
+  }
 
   // Nothing here knows an account, a person, a product or a post: what to look for comes from the run.
   for (const source of [guide, root, text('../lib/signal-tools.ts'), text('../lib/x-tools.ts'), text('../lib/signals.ts'), text('../lib/x-signals.ts'), text('../lib/x-search.ts')])

@@ -41,15 +41,30 @@ const move = {
   confirmedAt: at,
   runId: 'run',
 };
-// Copy with no figure in it and no proof, so nothing but the request bears on what is saved.
-const draft = (over = {}) => ({
-  person: 'nadia-brandt',
-  email: { subject: 'Moving off the old queue', body: 'Nadia, your engineering pages say most consumers are still on the old queue.\n\nWould it help to compare notes on how other platform teams hand that kind of move to an agent?' },
-  linkedin: 'Nadia, your note on moving consumers off the old queue stood out. Would value connecting.',
-  findings: ['move'],
-  ...over,
+// A version as every version is made: Prose writes it from the server's brief, and the review approves
+// it. Prose is a stand-in that answers with copy to whoever the brief says it is to. The copy has no
+// figure in it and makes no claim about Devin, so nothing but the request bears on what is saved.
+const WHAT = 'Devin is the autonomous software engineer that Cognition operates for engineering teams.';
+const knowledge = [{ source: 'cognition-messaging', snapshot: '2026-12-08', text: WHAT }];
+const copyTo = (name) => ({
+  email: `Moving off the old queue\n\n${name}, your engineering pages say most consumers are still on the old queue.\n\nWould it help to compare notes on how other platform teams hand that kind of move to an agent?`,
+  linkedin: `${name}, your note on moving consumers off the old queue stood out. Would value connecting.`,
 });
-const save = (over) => outreach.saveDraft(domain, draft(over), { knowledge: [] });
+const prose = {
+  env: { PROSE_API_KEY: 'test-key' },
+  http: async (_url, init) => {
+    const [told, brief] = JSON.parse(init.body).messages.map((message) => message.content);
+    const copy = copyTo(/WHO IT IS TO\n(\p{L}+)/u.exec(brief)[1]);
+    return Response.json({ choices: [{ message: { content: /LinkedIn/.test(told) ? copy.linkedin : copy.email } }] });
+  },
+};
+const CHECKED = 'Each statement is the engineering pages’ own, and is attributed to them.';
+const save = async ({ person = 'nadia-brandt', nowMs } = {}) => {
+  const written = await outreach.writeDraft(domain, { person, capabilities: [WHAT] }, { knowledge, prose, nowMs });
+  assert.equal(written.written, true, written.detail);
+  const reviewed = await outreach.reviewDraft(domain, person, { findings: ['move'], email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED } }, nowMs, written.id);
+  return { ...written, ...reviewed };
+};
 const read = (nowMs) => outreach.outreachReadback(domain, nowMs);
 // How each request stands, the latest first, as a caller of the route reads it.
 const standing = async (nowMs) => (await read(nowMs)).requests.map((request) => [request.id, request.kind, request.status, request.drafts]);
@@ -78,7 +93,7 @@ test('a direction posted with a request for drafts is never kept as feedback, an
   // What the specialist did first, live: record_feedback with the rep's words. It is refused, in any
   // wording, for either scope, and whether or not it names the person whose earlier draft exists.
   await assert.rejects(outreach.recordFeedback(domain, { text: NOTE, scope: 'account' }), /^Error: Not kept\. The rep asked for a draft here and gave no feedback, so nothing in this request is feedback\./);
-  await assert.rejects(outreach.recordFeedback(domain, { text: 'Keep emails short, and always try Prose.', scope: 'everywhere', person: 'nadia-brandt' }), /follow it in the copy .* keep nothing, and go on to read the brief and draft\.$/);
+  await assert.rejects(outreach.recordFeedback(domain, { text: 'Keep emails short, and always try Prose.', scope: 'everywhere', person: 'nadia-brandt' }), /the server hands it to Prose as posted, so keep nothing, and go on to read the brief and have the draft written\.$/);
   // Nothing was written: no note for this account or any other, and no feedback document at all.
   assert.deepEqual([(await read()).feedback, existsSync(join(storeDir, 'outreach', 'feedback.json'))], [[], false]);
 
@@ -142,12 +157,14 @@ test('feedback the rep posted as feedback is kept and followed, also when it joi
   const asked = await outreach.openRequest(domain, { kind: 'feedback', words });
   assert.deepEqual([asked.id, asked.kind, asked.words], ['request-4', 'feedback', words]);
   const brief = await outreach.outreachBrief(domain);
-  assert.deepEqual(brief.asked.map((entry) => [entry.kind, entry.words, entry.read]), [['feedback', words, 'The rep gave this as feedback on a draft. Keep it with record_feedback in exactly these words, then redraft. Nothing else the rep said is feedback.']]);
+  assert.deepEqual(brief.asked.map((entry) => [entry.kind, entry.words, entry.read]), [['feedback', words, 'The rep gave this as feedback on a draft. Keep it with record_feedback in exactly these words, then have the draft written again with `revise`. Nothing else the rep said is feedback.']]);
 
   const note = await outreach.recordFeedback(domain, { text: words, scope: 'account', person: 'nadia-brandt' });
   assert.deepEqual(note, { recorded: true, id: 'note-2', appliesTo: 'this account', about: 'nadia-brandt-v3' });
-  const next = await save({ feedback: ['note-2'] });
-  assert.deepEqual([next.id, next.feedbackFollowed], ['nadia-brandt-v4', [{ id: 'note-2', text: words }]]);
+  // Every note that applies is in the brief Prose writes from, and the version lists them: nothing is
+  // passed on by a model.
+  const next = await save();
+  assert.deepEqual([next.id, next.feedbackGiven, next.feedback], ['nadia-brandt-v4', [{ id: 'note-1', text: 'Sign off with a first name only.' }, { id: 'note-2', text: words }], ['note-1', 'note-2']]);
   await outreach.closeRequests(domain, ['request-4'], { outcome: 'completed', reply: 'To Nadia Brandt.' });
   assert.deepEqual((await standing())[0], ['request-4', 'feedback', 'drafted', ['nadia-brandt-v4']]);
 
@@ -169,7 +186,7 @@ test('feedback the rep posted as feedback is kept and followed, also when it joi
 
   // The feedback itself is kept, whatever quotes, case or stops it is passed with, and as the rep posted it.
   assert.deepEqual(await outreach.recordFeedback(domain, { text: '“no exclamation marks”', scope: 'account' }), { recorded: true, id: 'note-3', appliesTo: 'this account', about: undefined });
-  assert.equal((await save({ feedback: ['note-2', 'note-3'] })).id, 'nadia-brandt-v5');
+  assert.equal((await save()).id, 'nadia-brandt-v5');
   const closed = await outreach.closeRequests(domain, [first.id, second.id], { outcome: 'completed' });
   assert.deepEqual(closed.map((request) => [request.id, request.status, request.drafts]), [['request-5', 'drafted', ['nadia-brandt-v5']], ['request-6', 'drafted', ['nadia-brandt-v5']]]);
   // The notes kept are the two the rep gave as feedback and the one given another way. No direction is among them.
@@ -193,7 +210,7 @@ test('feedback posted on one person’s draft is kept for that person, and a req
   // A version saved for somebody else while it is open is not listed as its own.
   assert.equal((await save()).id, 'nadia-brandt-v6');
   assert.deepEqual((await standing())[0], ['request-7', 'feedback', 'open', []]);
-  assert.equal((await save({ person: 'omar-reyes', feedback: ['note-4'] })).id, 'omar-reyes-v2');
+  assert.equal((await save({ person: 'omar-reyes' })).id, 'omar-reyes-v2');
   await outreach.closeRequests(domain, ['request-7'], { outcome: 'completed' });
   assert.deepEqual((await standing())[0], ['request-7', 'feedback', 'drafted', ['omar-reyes-v2']]);
 });
@@ -220,7 +237,7 @@ test('a turn that fails, or never reports its end, leaves no caller waiting and 
   // version saved later is not counted as its own.
   assert.equal((await outreach.outreachBrief(domain, undefined, later)).asked, undefined);
   assert.equal((await outreach.recordFeedback(domain, { text: 'Use British spelling.', scope: 'account' }, later)).id, 'note-5');
-  assert.equal((await outreach.saveDraft(domain, draft(), { knowledge: [], nowMs: later })).id, 'nadia-brandt-v7');
+  assert.equal((await save({ nowMs: later })).id, 'nadia-brandt-v7');
   assert.deepEqual((await standing(later))[0][3], []);
   // The record was not rewritten on read, and an end that does arrive late is still recorded.
   assert.equal((await read()).requests[0].status, 'open');
@@ -369,11 +386,17 @@ test('the route decides which a request is from the field used, and the agents a
   // goes with the message and back to the caller, and every way the turn can end closes it.
   const channel = text('channels', 'outreach.ts');
   assert.match(channel, /const kind = feedback \? 'feedback' : 'draft';/);
-  assert.match(channel, /const asked = claim\?\.request \?\? \(await openRequest\(domain, \{ kind, recommendationKey: key, person: person \|\| undefined, words: feedback \|\| note \|\| undefined \}\)\);/);
+  // Earlier messages the caller pasted are recorded with the request, in the same write as its words, so
+  // the server has them before the turn starts and hands them to Prose whatever a model passes on.
+  assert.match(channel, /const asked = claim\?\.request \?\? \(await openRequest\(domain, \{ kind, recommendationKey: key, person: person \|\| undefined, words: feedback \|\| note \|\| undefined, correspondence: correspondence \|\| undefined \}\)\);/);
   assert.ok(channel.indexOf('await openRequest(domain') < channel.indexOf('.send(message'), 'the request is recorded before the turn can start');
-  // A named person with no note and no feedback is claimed in one write. Whoever joins is answered with
-  // the request to wait on before any message is sent, and is handed no session of its own.
-  assert.match(channel, /const claim = person && !note && !feedback \? await claimDraftRequest\(domain, person, Date.now\(\), key\) : undefined;/);
+  assert.match(channel, /const correspondence = typeof body\?\.correspondence === 'string' \? body\.correspondence\.slice\(0, CORRESPONDENCE_KEPT\)\.trim\(\) : '';/);
+  // The message that starts the turn says only that they are there: the words themselves are not in it.
+  assert.match(channel, /outreachRequest\(domain, \{ recommendationVersion: version, person: person \|\| undefined, note: note \|\| undefined, feedback: feedback \|\| undefined, correspondence: Boolean\(correspondence\) \}\)/);
+  // A named person with no note, no feedback and no earlier messages is claimed in one write. Whoever
+  // joins is answered with the request to wait on before any message is sent, and is handed no session of
+  // its own. A request that carries anything of the caller's own is never joined to another's.
+  assert.match(channel, /const claim = person && !note && !feedback && !correspondence \? await claimDraftRequest\(domain, person, Date.now\(\), key\) : undefined;/);
   assert.match(channel, /if \(claim\?\.joined\) return json\(\{ ok: true, domain, kind, request: claim\.request\.id, joined: true, read: '\/eve\/v1\/outreach\?domain=' \+ domain \}, 202\);/);
   assert.ok(channel.indexOf('await claimDraftRequest(domain') < channel.indexOf('if (claim?.joined) return json(') && channel.indexOf('if (claim?.joined) return json(') < channel.indexOf('.send(message'), 'a caller that joins starts no turn');
   assert.match(channel, /\.send\(message, \{ auth: null, state: \{ requests: \[asked\.id\] \} \}\)/);
@@ -395,7 +418,7 @@ test('the route decides which a request is from the field used, and the agents a
   assert.match(guide, /Never call `record_feedback` with a direction/);
   assert.match(guide, /When nothing says which it is, treat it as a direction/);
   assert.match(guide, /When the message says the rep gave feedback, or the brief’s `asked` does, call `record_feedback` with their words first/);
-  assert.match(guide, /When you save no draft, say so in the first sentence/);
+  assert.match(guide, /When there is no draft, say so in the first sentence/);
   // The tools say the same where the specialist reads them.
   assert.match(outreachTools.record_feedback.description, /is a direction for that one draft and is never kept here, however it is worded and whether or not an earlier draft exists/);
   assert.match(outreachTools.record_feedback.description, /this is refused while the rep’s request is for a draft and carries no feedback/);

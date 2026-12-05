@@ -159,7 +159,7 @@ test('a tool in ordinary use is a tool and not a finding, and what the company s
   await research.settleRun(domain, 'completed');
 });
 
-test('the specialist is told what makes a signal, what does not, and which one leads', () => {
+test('the specialist is told what makes a signal, what does not, and which one leads', async () => {
   const read = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
   const guide = read('../agent/subagents/signals/instructions.md');
   // The test of a finding comes before the rules for publishing one.
@@ -209,8 +209,29 @@ test('the specialist is told what makes a signal, what does not, and which one l
   assert.match(root, /a reason can stand for fewer days than its finding and never for more/);
   assert.match(root, /When you are unsure, choose the shorter/);
   assert.match(root, new RegExp(`and ${signals.USEFUL_DAYS.unjudged} days where \`timing\` says \`unjudged\``));
-  // And whoever drafts later is told to open on what is current on that day.
-  assert.match(read('../agent/subagents/outreach/instructions.md'), /Open on a finding that is `current` or `due`/);
+  // And whoever writes later is told to open on what is current on that day. Prose writes the message, so
+  // it is told where it is told everything else: in the brief the server makes, beside how each finding
+  // stands. A finding that has aged is given as something that was said or done, and never as work going
+  // on now. Only a recommendation the rep chose leads with its own finding, also where that has aged.
+  const { proseBrief } = await import('../lib/prose-brief.ts');
+  const found = (title, stands) => ({ title, people: [], stands, summary: title + '.', sources: [] });
+  const briefed = (over = {}) => proseBrief({ today: '2026-12-09', recipient: { name: 'A Reader', title: 'Engineer' }, company: {}, group: [], findings: [found('Still open', 'current'), found('Long past', 'aged')], tools: [], capabilities: [], asked: [], preferences: [], ...over }, 24_000).text;
+  const PAST = 'A finding that is aged, resolved or undated is not work going on now: it can support what was said or done, and a question about where that stands today.';
+  assert.ok(briefed().includes('Open the message on a finding that is current or still falls due, where there is one. ' + PAST));
+  assert.match(briefed(), /1\. Still open\n\s+How it stands today: current\. It can be raised as it stands\./);
+  assert.match(briefed(), /2\. Long past\n\s+How it stands today: aged\. .* It is not work going on now: at most ask whether it still stands\./);
+  assert.doesNotMatch(briefed(), /No finding here is current today/);
+  // With nothing current left, the writer is told that too, and to give no reason why this is the moment.
+  assert.match(briefed({ findings: [found('Long past', 'aged'), found('Closed', 'resolved'), found('No date', 'undated')] }), /No finding here is current today\. Write of nothing as work going on now, and give no reason why this is the moment/);
+  const chosen = briefed({ recommended: { message: 'Raise the long past one.', selected: true } });
+  assert.ok(chosen.includes('These are the findings the recommendation above was recorded on, so the message opens on one of them, also where it has aged. ' + PAST));
+  assert.doesNotMatch(chosen, /Open the message on a finding that is current/);
+  // A recommendation the rep did not choose is context, and the rule for what leads is as it was.
+  assert.ok(briefed({ recommended: { message: 'Raise the long past one.' } }).includes('Open the message on a finding that is current or still falls due, where there is one.'));
+  // The specialist that checks the text is told what the writer was told, and holds the text to how a finding stands.
+  const drafting = read('../agent/subagents/outreach/instructions.md');
+  assert.match(drafting, /Prose is told to open on a finding that is `current` or `due` where the brief holds one\. For a recommendation the rep chose, one of the findings it cites leads, also where it has aged/);
+  assert.match(drafting, /A finding whose `stands` is `aged`, `resolved` or `undated` is not written of as work going on now: at most the text asks whether it still stands/);
   // These are tests of judgement, not a list of things to find. No company, product or person is named.
   for (const text of [guide, read('../agent/subagents/signals/subagents/scout/instructions.md')]) assert.doesNotMatch(text, /\bZed\b|GPUI|DeltaDB|\bDelta\b|Scandurra/);
 });
