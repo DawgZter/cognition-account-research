@@ -122,16 +122,18 @@ test('the others are recorded beside the first by a tool of their own, in the or
   id.oncall = (await published('oncall', { title: 'The on-call rota moved to two-week shifts', summary: 'The engineering pages say the on-call rota moved to two-week shifts so that nobody carries the pager through a release.', kind: 'Engineering work', strength: 'weak', state: 'open', usefulDays: 30, team: 'Platform', forRep: forRep('The platform team', 'Ask how the two-week shifts are working out.'), sources: [cite(ONCALL, page.oncall, 'The engineering pages say the rota moved to two-week shifts.', { date: day(-62) })] })).id;
   assert.deepEqual(stands, { compared: 'current', links: 'current', queue: 'current', oncall: 'aged' });
 
-  // What the tool takes: the account and a list. Each entry is a person, a note, an optional reason and
-  // the findings it rests on, which it cannot leave out. There is no field for a subject line or a body,
-  // and none of the first recommendation's own.
+  // What the tool takes: the account and a list. Each entry is a person, a note, an optional reason, and
+  // what it rests on: the findings, or the addresses of posts that person wrote. Which of the two it has
+  // is the server's to hold, since only the record says whose a post is (outreach-posts.test.mjs), so an
+  // entry with neither parses and is refused below. There is no field for a subject line or a body, and
+  // none of the first recommendation's comparison.
   const option = outreachOptionsTool.inputSchema.shape.options.element;
-  assert.deepEqual([Object.keys(outreachOptionsTool.inputSchema.shape), Object.keys(option.shape), signals.OUTREACH_OPTIONS_MOST], [['domain', 'options'], ['person', 'message', 'whyNow', 'findings'], 4]);
+  assert.deepEqual([Object.keys(outreachOptionsTool.inputSchema.shape), Object.keys(option.shape), signals.OUTREACH_OPTIONS_MOST], [['domain', 'options'], ['person', 'message', 'whyNow', 'posts', 'findings'], 4]);
   const parses = (options) => outreachOptionsTool.inputSchema.safeParse({ domain: D, options }).success;
   const owen = { person: OWEN, message: note.owen, findings: [id.links] };
   assert.deepEqual(
     [parses([]), parses([owen]), parses([{ ...owen, findings: [] }]), parses([{ person: OWEN, message: note.owen }]), parses([{ ...owen, message: 'Ask Owen.' }]), parses(Array.from({ length: 5 }, () => owen)), parses(undefined)],
-    [true, true, false, false, false, false, false],
+    [true, true, true, true, false, false, false],
   );
 
   // Held in code: the first comes first. With none recorded in this run there is nothing to keep others

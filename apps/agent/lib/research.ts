@@ -15,7 +15,7 @@ import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle, scriptedContext } from './roles.ts';
 import { placeLead, SEMANTIC_MAX_RESULTS, SEMANTIC_SOURCE, semanticLeads, semanticQuery, semanticSearchAllowance } from './semantic-people.ts';
-import { firstContact, rankingReadback, REEVALUATION_OPEN_MS, reevaluating, settleSignals, signalsReadback, standingOptions, standingOutreach } from './signals.ts';
+import { firstContact, ownPostsReadback, rankingReadback, REEVALUATION_OPEN_MS, reevaluating, settleSignals, signalsReadback, standingOptions, standingOutreach } from './signals.ts';
 import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run, type SemanticLead } from './store.ts';
 import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgRetry, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { groupOnX } from './x-coverage.ts';
@@ -1327,6 +1327,9 @@ export async function reviewAccount(domain: string) {
   // a rep may be shown it, and otherwise the first contact the buying-group pass named (firstContact in
   // lib/signals.ts). The page and the Slack card read the same.
   const first = firstContact(account)?.person;
+  // What each published person wrote that the record holds as their own words, for linking beside a
+  // recommendation for that person (ownPosts in lib/signals.ts). Absent when it holds none.
+  const ownPosts = ownPostsReadback(account);
   const order = (person: Person) => {
     const at = contactOrder.indexOf(person.buyingRole?.label ?? '');
     return person.key === first ? -1 : at < 0 ? contactOrder.length : at;
@@ -1412,6 +1415,7 @@ export async function reviewAccount(domain: string) {
     // findings a rep can raise today and what the record shows of each. It is what recommend_outreach's
     // `lead` is chosen from, and what the saved decision is read back by.
     ranking: rankingReadback(account),
+    ...(ownPosts ? { ownPosts } : {}),
     outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
     outstanding: open ? outstanding : [],
     ...(open

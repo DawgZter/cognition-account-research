@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { DomainForm } from '../components/live-client.tsx';
 import { Icon, Mark, Panel } from '../components/parts.tsx';
 import { AppShell } from '../components/shell.tsx';
+import { logoClient } from '../lib/domain.ts';
 import { markOf } from '../lib/live-model.ts';
 import { agentProblem, askAgent, buyingGroup, dayTime, displayName, hosted, HOSTED_NOTE, isActive, listLive, liveBase, plural, runState } from '../lib/live.ts';
 import { sample } from '../lib/model.ts';
@@ -33,7 +34,7 @@ export default async function Home() {
         <div className="wrap body entry">
           <div className="entry-start" id="research">
             <h1>{snapshot ? 'Open an account' : 'Research an account'}</h1>
-            <DomainForm autoFocus saved={snapshot} example={snapshot ? accounts[0]?.domain : undefined} />
+            <DomainForm autoFocus saved={snapshot} example={snapshot ? accounts[0]?.domain : undefined} logoClient={logoClient()} />
             {snapshot ? (
               <p className="entry-agent">
                 <i className="dot hollow" />

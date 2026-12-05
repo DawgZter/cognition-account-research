@@ -27,10 +27,10 @@ import { normalizeDomain, sameSite } from './domain.ts';
 import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, ownWords as ownWordsOf, ranked, rankedLead, reasonStands, retiredSupport, span, stands, standsUntil, statesDate as wordsState } from './finding-end.ts';
 // Which GitHub accounts stand as the company's own. A link from the company's site is not enough alone.
 import { carriesCompanyName, companyOf, linkedAccounts, orgStanding, ownedOrgs } from './github-orgs.ts';
-import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type PersonPost, type PostLeftOut, type RankedFinding, type Ranking, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
+import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type OutreachPost, type PersonPost, type PostLeftOut, type RankedFinding, type Ranking, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
 // Which held X handle stands as verified, and which saved record is withheld for resting on one that does
 // not: the rule the page reads the same record by too.
-import { independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
+import { independent, linkedPostStands, outreachPostWithheld, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
 // The shape of an X handle on the record. Only the type is taken, so nothing of that module runs here.
 import type { XHandleRecord } from './x-signals.ts';
 
@@ -253,6 +253,10 @@ function ensure(account: Account): Signals {
 //   - `author` and `date` are the provider's fields, left out when it gave none
 // The model then cites the item by that address and quotes from that text, and publish_finding or
 // publish_tool confirms the passage against the receipt. Nothing a model writes can create a receipt.
+// What a receipt of a post on X names as its provider: the words are the ones X's own embed service
+// returned for the post a search of X handed on (lib/x-signals.ts, which hands this name on as its own).
+// It is kept here because a receipt is read back here, and this module takes nothing from that one.
+export const X_POST_SOURCE = 'X';
 const SIGN_IN_HOSTS = ['linkedin.com'];
 const needsSignIn = (url: URL) => SIGN_IN_HOSTS.some((host) => hostOf(url) === host || hostOf(url).endsWith('.' + host));
 const RECEIPTS_KEPT = 150;
@@ -431,10 +435,31 @@ function correctSaved(a: Account, stale: Stale): boolean {
     if (!held) Object.assign(a.outreach, { whyNow: undefined, whyNowBasis: undefined });
   }
   // A post an earlier run kept for a person's page (`signals.posts`) was kept only as their own words, so
-  // one the check refused goes. No recommendation rests on a kept post, so this touches none.
-  const posts = (signals.posts ?? []).filter((post) => !stale.withdrawn.has(post.source.canonical) && !stale.outside.has(post.source.canonical));
+  // one the check refused goes.
+  const refused = (canonical: string) => stale.withdrawn.has(canonical) || stale.outside.has(canonical);
+  const posts = (signals.posts ?? []).filter((post) => !refused(post.source.canonical));
   if (signals.posts && posts.length !== signals.posts.length) {
     signals.posts = posts;
+    changed = true;
+  }
+  // A search's receipt under an address X has just said is another account's is no record of whose words
+  // the post is, so it does not stay to be linked from (ownPosts, below).
+  const receipts = (signals.receipts ?? []).filter((receipt) => !stale.withdrawn.has(receipt.canonical));
+  if (signals.receipts && receipts.length !== signals.receipts.length) {
+    signals.receipts = receipts;
+    changed = true;
+  }
+  // A recommendation that links a post the check has just refused as that person's was written from words
+  // that are not theirs. Its note is not kept without the link: it is taken down whole, the first one and
+  // any kept beside it alike, and the account agent records one again from what stands.
+  const disowned = (saved: Outreach | undefined) => Boolean(saved?.posts?.some((post) => refused(post.canonical)));
+  if (disowned(a.outreach)) {
+    delete a.outreach;
+    changed = true;
+  }
+  if (a.additionalOutreach?.some(disowned)) {
+    a.additionalOutreach = a.additionalOutreach.filter((saved) => !disowned(saved));
+    if (!a.additionalOutreach.length) delete a.additionalOutreach;
     changed = true;
   }
   return changed;
@@ -1413,6 +1438,77 @@ const RETIRED_NOTE =
   'These are not published. The research judged that each does not change who a rep contacts, what they bring up or when, or that it is the same event as the finding it was merged into, and `reason` says which. They are kept as what is known about the account: they can shape what a rep asks, never as what the team is doing now, and never when the reason says the team set the matter aside. None can be cited, named the strongest or rested on for a reason to write now. One comes back only by being published again: with a source it did not have, or with its `id`.';
 const OUTREACH_WITHHELD =
   'A recommendation was saved for this account and is withheld. It rests on a finding that is itself withheld: one that cites a post on X as somebody’s own words on a handle that only a provider’s profile ties to them. Do not use it or restate it. A research run records a current one.';
+const OUTREACH_POST_WITHHELD =
+  'A recommendation was saved for this account and is withheld. It links a post on X as the recommended person’s own words, on a handle that nothing independent ties to them today. Its sentences were written from that post, so do not use it or restate it. It is read again as it was saved once check_x_candidates confirms the handle, and a research run records a current one.';
+
+// ---------------------------------------------------------------- A person's own posts, for a recommendation
+// What one published person wrote in their own words, as the record holds it on the day asked. These are
+// the only posts a recommendation may link (postsFor, below), and review_account lists them for the
+// account agent to choose from (ownPostsReadback). Nothing is published for this and no list of posts is
+// kept for it: each is read from where the record already holds it, confirmed.
+//
+//   a source of a finding or a tool   an employee's own statement the record joins to that person, on X or
+//                                     as a provider returned it, with the passage it was confirmed by
+//   a post a search of X returned     a receipt of the signals research that names X as its provider: X's
+//                                     own words for the post, under a handle verified for that person,
+//                                     saved under their name
+//   a post an earlier run kept        for that person's page, while the account still holds it. No run
+//                                     adds one, and an account that never held one loses nothing by that
+//
+// Each is held to the rule a saved link is read by (linkedPostStands in lib/x-authorship.ts), so nothing
+// is offered that would then be withheld: a post on a handle that is a candidate, that is held for
+// somebody else or that the record does not hold is nobody's here. A post with no day stated is left
+// out. Each post is listed once, by its address, the latest first. Whether one explains a recommendation
+// is the account agent's judgement. This says only whose words it is.
+const POST_WORDS = 600;
+export type OwnPost = OutreachPost & { from: 'finding' | 'tool' | 'search' | 'kept' };
+export function ownPosts(account: Account, key: string): OwnPost[] {
+  const person = account.people?.[key];
+  if (!person?.publishedAt) return [];
+  const signals = standingSignals(account);
+  const author = { name: person.name, key };
+  const found: OwnPost[] = [];
+  const add = (from: OwnPost['from'], url: string, canonical: string, date: string | undefined, words: string) => {
+    const passage = clean(words).slice(0, POST_WORDS);
+    if (!date || !passage || found.some((post) => post.canonical === canonical)) return;
+    const post: OutreachPost = { url, canonical, date, passage, author };
+    if (linkedPostStands(post, key, heldHandles(account), account.people)) found.push({ ...post, from });
+  };
+  const theirs = (source: SignalSource) => source.relation === 'employee_statement' && source.author?.key === key && (source.publisher === 'X' || source.checked === 'provider');
+  for (const finding of signals?.findings ?? []) for (const source of finding.sources) if (theirs(source)) add('finding', source.url, source.canonical, source.date, source.passage);
+  for (const tool of signals?.tools ?? []) for (const source of tool.sources) if (theirs(source)) add('tool', source.url, source.canonical, source.date, source.passage);
+  for (const receipt of signals?.receipts ?? []) {
+    const handle = receipt.canonical.match(/^x\.com\/([A-Za-z0-9_]{1,15})\/status\//)?.[1];
+    const whose = handle ? xAuthor(account, handle) : undefined;
+    // It is the search of X's own receipt, the handle is theirs today, and the search saved the post
+    // under their name when it returned it. Another provider's result for the same address is not X's
+    // word for whose post it is, whatever name it carries.
+    if (receipt.provider === X_POST_SOURCE && whose?.link === 'person' && whose.author.key === key && sameName(receipt.author?.name ?? '', person.name)) add('search', receipt.url, receipt.canonical, receipt.date, receipt.text);
+  }
+  for (const post of standingPosts(account)) if (post.person.key === key && theirs(post.source)) add('kept', post.source.url, post.source.canonical, post.source.date, post.source.passage);
+  return found.sort((a, b) => b.date.localeCompare(a.date));
+}
+// The same for everyone published, as review_account hands it to the account agent: who wrote what, with
+// each post's address, day and first words. Absent when nobody's post is held.
+const OWN_POSTS_SHOWN = 8;
+const OWN_POSTS_NOTE =
+  'Posts each published person wrote, verified as their own words: a source of a finding or a tool (`finding`, `tool`), a post a search of X returned under a handle verified for them (`search`), or one an earlier run kept (`kept`). recommend_outreach and recommend_outreach_options take the address of one in `posts`, for the person who wrote it and nobody else, when it explains why they are the one to write to or where your question comes from. Being listed is not a reason to link one, and most recommendations link none. A post says what they wrote and nothing more: never that they want help, are unhappy with a tool or are looking to buy.';
+export function ownPostsReadback(account: Account) {
+  const people = Object.values(account.people ?? {})
+    .filter((person) => person.publishedAt)
+    .map((person) => ({ person, posts: ownPosts(account, person.key) }))
+    .filter((entry) => entry.posts.length);
+  if (!people.length) return undefined;
+  return {
+    people: people.map(({ person, posts }) => ({
+      person: person.key,
+      name: person.name,
+      posts: posts.slice(0, OWN_POSTS_SHOWN).map((post) => ({ url: post.url, date: post.date, from: post.from, passage: post.passage.slice(0, 280) })),
+      ...(posts.length > OWN_POSTS_SHOWN ? { earlier: posts.length - OWN_POSTS_SHOWN } : {}),
+    })),
+    note: OWN_POSTS_NOTE,
+  };
+}
 
 // ---------------------------------------------------------------- Outcome and readback
 const findingDate = (finding: Finding) => finding.date ?? latestDate(finding.sources) ?? '';
@@ -1743,6 +1839,13 @@ const REASON_WITHHELD =
 // cites: no message, no reason to write now, and no version to draft from. It is handed on again if the
 // finding is published again, and it is replaced when the account agent records one. A recommendation
 // that cites nothing is never withheld by this.
+//
+// A post the recommendation links withholds it the same way. Each was saved with the recommendation from
+// the record's own verified copy, and the note was written from it as the person's own words. So when one
+// no longer stands as theirs, because the handle it is on is a candidate today, is held for somebody else
+// or is not held at all, nothing of the recommendation is handed on (outreachPostWithheld in
+// lib/x-authorship.ts, which the page reads by too). It is read again as it was saved once the handle
+// stands again. While every one stands, each is handed on as saved: its address, day, words and author.
 const SUPPORT_RETIRED =
   'A recommendation was saved for this person and is withheld. It was written from a finding the research has since taken off the page (`retiredFindings`), so its sentences and any reason to write now no longer rest on what the account publishes, also where it cites other findings that still stand. Do not use it, restate it or draft from it. Nothing of it was deleted. Record a recommendation again from what is published now, or say that none stands.';
 // The findings the account has retired and does not publish, by id.
@@ -1757,7 +1860,16 @@ export function savedOutreach(account: Account, person?: string) {
 }
 
 // The web popup matches these exact record contents. Republishing identical copy keeps its drafts.
-export const recommendationKey = (r: Outreach) => JSON.stringify([r.person, r.message, r.findings, r.whyNow ?? '', r.whyNowBasis?.until ?? '']);
+// The posts a recommendation links are what a draft for it is written from too (outreachBrief in
+// lib/outreach.ts), so they are part of it: the addresses sources are compared by, sorted, as one more
+// entry at the end. The order they were linked in changes nothing, and a different set is a different
+// recommendation, whose drafts are not this one's. A recommendation that links none has the key it always
+// had, with no such entry, so nothing saved before a post could be linked is orphaned. The page works the
+// same key out for itself (recommendationKey in apps/web/lib/outreach.ts), and the two have to agree.
+export const recommendationKey = (r: Outreach) => {
+  const posts = (Array.isArray(r.posts) ? r.posts : []).map((post) => post.canonical).sort();
+  return JSON.stringify([r.person, r.message, r.findings, r.whyNow ?? '', r.whyNowBasis?.until ?? '', ...(posts.length ? [posts] : [])]);
+};
 // A tool call can pin the version it read without carrying raw copy or an expired reason into the prompt.
 export const recommendationVersion = (key: string) => createHash('sha256').update(key).digest('hex');
 
@@ -1767,18 +1879,23 @@ type StandingOutreach = Pick<Outreach, 'person' | 'findings'> & Partial<Pick<Out
   whyNowWithheld?: string;
   // The findings it was written from that have been retired since, when that is why it is withheld.
   retiredFindings?: string[];
+  // The posts of the recommended person's own that it links, as they were saved with it: where each is,
+  // the day it was written, its own words and whose they are.
+  posts?: { url: string; date: string; passage: string; author: string }[];
 };
 export function standingOutreach(account: Account, nowMs = Date.now(), person?: string): StandingOutreach | undefined {
   const saved = savedOutreach(account, person);
   if (!saved) return undefined;
   const withheld = withheldSignals(account);
   if (outreachWithheld(saved, withheld)) return { person: saved.person, messageWithheld: OUTREACH_WITHHELD, findings: saved.findings.filter((id) => !withheld.findings.includes(id)) };
+  if (outreachPostWithheld(saved, heldHandles(account), account.people)) return { person: saved.person, messageWithheld: OUTREACH_POST_WITHHELD, findings: saved.findings ?? [] };
   const lost = retiredSupport(saved, account.signals?.findings, account.signals?.retired);
   if (lost.length) return { person: saved.person, messageWithheld: SUPPORT_RETIRED, retiredFindings: lost, findings: (saved.findings ?? []).filter((id) => !lost.includes(id)) };
   const basis = saved.whyNowBasis;
   const closed = Boolean(basis && account.signals?.findings.some((finding) => finding.id === basis.finding && resolved(finding)));
   const stands = Boolean(saved.whyNow && reasonStands(basis, nowMs) && !closed);
-  return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
+  const posts = (saved.posts ?? []).map((post) => ({ url: post.url, date: post.date, passage: post.passage, author: post.author.name }));
+  return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings, ...(posts.length ? { posts } : {}) };
 }
 // The recommendations kept beside the first one, as a reader may use them on the day it reads, in the
 // order kept. One person has one recommendation, and which saved entry that is, is settled on the record
@@ -1972,7 +2089,33 @@ function rankingFor(a: Account, cited: string[], person: string, input: LeadInpu
 // the date of an event its passage states. A bare sentence, as an earlier form of the tool took it, names
 // no source and is refused.
 export type WhyNowInput = { reason: string; finding: string; source: string; usefulDays?: number; event?: string };
-export type OutreachInput = { person: string; message: string; whyNow?: WhyNowInput | string; findings?: string[]; lead?: LeadInput };
+export type OutreachInput = { person: string; message: string; whyNow?: WhyNowInput | string; findings?: string[]; lead?: LeadInput; posts?: string[] };
+// How many of the person's posts one recommendation links. It is a note with the few posts that explain it.
+export const POSTS_LINKED = 3;
+const NOT_THEIR_OWN = (name: string, refused: string[]) =>
+  `Not posts the record holds as ${name}’s own words: ${refused.join(', ')}. A recommendation links only what its own person wrote, as review_account lists it for them under \`ownPosts\`: a source of a published finding or tool that is their own post, or a post a search of X returned under a handle verified for them. Give each by its address as listed there. Somebody else’s post is not linked to this person: cite the finding it is a source of, or recommend its author. An address the record does not hold, or holds on a handle that is not verified for them, is not linked at all. Leave \`posts\` out when none of theirs explains the recommendation, which is the usual case.`;
+// The posts a recommendation links, from the addresses given: each has to be one of that person's own
+// posts as the record holds them today, and is saved whole from the record's copy of it and never from
+// the caller's word. One that is not refuses the whole call, so a note is never recorded beside a link it
+// did not get.
+function postsFor(account: Account, person: { key: string; name: string }, given: string[] | undefined): OutreachPost[] {
+  const asked = [...new Set((Array.isArray(given) ? given : []).map((entry) => clean(entry)).filter(Boolean))];
+  if (!asked.length) return [];
+  const theirs = ownPosts(account, person.key);
+  const linked: OutreachPost[] = [];
+  const refused: string[] = [];
+  for (const entry of asked) {
+    const address = publicUrl(entry);
+    const held = address.ok ? theirs.find((post) => post.canonical === canonicalUrl(address.url)) : undefined;
+    if (!held) refused.push(entry.slice(0, 120));
+    else if (!linked.some((post) => post.canonical === held.canonical)) linked.push({ url: held.url, canonical: held.canonical, date: held.date, passage: held.passage, author: held.author });
+  }
+  if (refused.length) throw new Error(NOT_THEIR_OWN(person.name, refused));
+  return linked.slice(0, POSTS_LINKED);
+}
+// Whether a linked post is recent enough to be what a recommendation rests on by itself: dated, to the
+// month or the day, within the three months a source's date carries anything (presentBasis, above).
+const recentPost = (post: OutreachPost, nowMs: number) => post.date.length >= 7 && span(post.date)[1] + USEFUL_DAYS.most * DAY_MS > nowMs;
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[\p{Lu}“"‘'(])/u).filter(Boolean).length;
 function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, nowMs: number): WhyNowBasis {
   const named = typeof why === 'string' ? undefined : why;
@@ -1995,6 +2138,12 @@ function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, n
 // saved with the recommendation, and the answer says which finding leads. It is recorded inside an open
 // research run, or inside a re-evaluation of the saved record, which opens no run and lets nothing else
 // be done but recording the others beside it (“Other recommendations”, below).
+//
+// It can link posts the recommended person wrote, when those explain the recommendation. Which posts do is
+// the agent's to judge. Whose words a linked post is, is checked here (postsFor), in a run and in a
+// re-evaluation alike, since both read the saved record. A re-evaluation that names the same person and
+// says nothing of posts keeps the links saved with the recommendation it replaces, while they stand: it
+// decides which finding leads, and loses no evidence by not repeating it. An empty list takes them off.
 //
 // Whose turn is recording decides which of the two it is, and that is never the model's to say. `turnFor`
 // is the id the turn's own message carried: a research run's, or a re-evaluation's. The research channel
@@ -2049,10 +2198,19 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
     if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
     const basis = whyNow ? basisFor(held, cited.slice(0, 4), input.whyNow!, nowMs) : undefined;
     const ranking = rankingFor(a, cited.slice(0, 4), person.key, input.lead, inRun ? 'research' : 'reevaluation', nowMs);
-    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), at: now(), runId: turn, ranking };
+    const kept = !inRun && a.outreach?.person === person.key ? (a.outreach.posts ?? []).filter((post) => linkedPostStands(post, person.key, heldHandles(a), a.people)) : [];
+    const posts = input.posts !== undefined ? postsFor(a, person, input.posts) : kept;
+    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), ...(posts.length ? { posts } : {}), at: now(), runId: turn, ranking };
     if (!inRun) a.reevaluation = { ...a.reevaluation!, recordedAt: now() };
   });
-  return { recorded: true, person: out.saved!.person, findings: out.saved!.findings, ...(out.saved!.whyNowBasis ? { whyNowRestsOn: out.saved!.whyNowBasis } : {}), ...(out.saved!.ranking?.lead ? { leads: out.saved!.ranking.lead } : {}) };
+  return {
+    recorded: true,
+    person: out.saved!.person,
+    findings: out.saved!.findings,
+    ...(out.saved!.whyNowBasis ? { whyNowRestsOn: out.saved!.whyNowBasis } : {}),
+    ...(out.saved!.ranking?.lead ? { leads: out.saved!.ranking.lead } : {}),
+    ...(out.saved!.posts ? { posts: out.saved!.posts.map((post) => post.url) } : {}),
+  };
 }
 
 // ---------------------------------------------------------------- Other recommendations
@@ -2062,7 +2220,10 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
 // these are recorded only beside one made in the same run, and never for its person.
 //
 // Each is held to what the first is, and to two things more, because nothing is lost by having none. It
-// cites at least one published finding a rep can raise today, and it is for somebody no other one is for.
+// rests on evidence a rep can raise today, and it is for somebody no other one is for. The evidence is a
+// published finding that stands, or a post that person wrote themselves in the last three months, linked
+// as the first one's posts are (postsFor): what somebody said about their own work is a reason to write
+// to them whether or not a finding was published from it. A post is linked only for its own author.
 // Whether two of them are different conversations is the account agent's judgement, and the code looks
 // for no word in a note. A call replaces the whole list, so the order given is the order kept, and a call
 // with none keeps none. One refused refuses the call, and the list is left as it was. Each is saved in the
@@ -2084,15 +2245,28 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
 // Nothing is made up to fill the list on either path. Every entry is the account agent's own, checked
 // against the record as it stands in the step that saves, and a list that is not recorded again stays as
 // it was saved and is read by the rules above (standingOptions).
+//
+// The posts each links.  In a research run each entry links what its call names, checked as its person's
+// own against what that run holds (postsFor), and nothing is carried over. A re-evaluation is the first
+// one's rule again (recommendOutreach, above): an entry for a person the list already held, which says
+// nothing of posts, keeps the links saved with the entry it replaces, while each still stands as that
+// person's (linkedPostStands). It has to, to lose no evidence: a refresh replaces what the last search of
+// X returned, so a link saved before it can stand on the record and no longer be one the call could name
+// again. An entry that rested on such a post alone would otherwise be refused or recorded bare, with
+// nothing looked up to say the post had changed. Named posts are checked as in a run, and an empty list
+// takes the links off. The links follow the person inside the list only: somebody who was first before
+// and is one of the others now brings none with them, as the new first brings none from the list.
 export const OUTREACH_OPTIONS_MOST = 4;
-export type OutreachOptionInput = Pick<OutreachInput, 'person' | 'message' | 'whyNow' | 'findings'>;
+export type OutreachOptionInput = Pick<OutreachInput, 'person' | 'message' | 'whyNow' | 'findings' | 'posts'>;
 const FIRST_OWED =
   'The first recommendation has not been recorded in this run. Record it with recommend_outreach, then call this again: the others are kept beside it and never in its place. With nobody to recommend first there are no others, and an empty list says so.';
 const FIRST_OWED_AGAIN =
   'The first recommendation has not been recorded in this re-evaluation. Record it with recommend_outreach, then call this again: the others are decided beside the first one this turn records, and never in its place. Nothing was recorded or cleared, and the account keeps the others it held.';
 const NOT_GROUNDED =
-  'It cites no published finding a rep can raise today. Each of these rests on at least one finding whose `timing` is `current` or `due`, cited by the id review_account lists. An aged, undated or resolved finding is background, and a title alone is what the buying group already shows.';
-function optionFor(a: Account, first: Outreach, taken: Outreach[], input: OutreachOptionInput, nowMs: number, turn: string): Outreach {
+  'It cites no published finding a rep can raise today, and links no post this person wrote in the last three months. Each of these rests on at least one finding whose `timing` is `current` or `due`, cited by the id review_account lists, or on a verified post of that person’s own, given by its address in `posts` as review_account lists it under `ownPosts`. An aged, undated or resolved finding is background, and a title alone is what the buying group already shows.';
+// `turn` is the run or the re-evaluation the entry is saved under. `earlier` is the list the account held
+// when a re-evaluation's turn records, and is empty in a research run (see “The posts each links”, above).
+function optionFor(a: Account, first: Outreach, taken: Outreach[], input: OutreachOptionInput, nowMs: number, turn: string, earlier: Outreach[]): Outreach {
   const person = a.people[input.person];
   if (!person?.publishedAt) throw new Error('They are not a published person. Name someone review_account lists in the buying group, by their key.');
   if (person.key === first.person) throw new Error('They are who the first recommendation is for. Each of the others is for somebody else.');
@@ -2110,9 +2284,13 @@ function optionFor(a: Account, first: Outreach, taken: Outreach[], input: Outrea
   const unknown = cited.filter((id) => !held.some((finding) => finding.id === id));
   if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
   const findings = cited.slice(0, 4);
-  if (!findings.some((id) => standsToday(findingTiming(held.find((finding) => finding.id === id)!, nowMs)))) throw new Error(NOT_GROUNDED);
+  // The links saved with the recommendation the list held for this person, while each still stands as
+  // theirs. Only a re-evaluation hands a list over, and only what is said of posts decides between them.
+  const kept = (earlier.find((entry) => entry?.person === person.key)?.posts ?? []).filter((post) => linkedPostStands(post, person.key, heldHandles(a), a.people));
+  const posts = input.posts !== undefined ? postsFor(a, person, input.posts) : kept;
+  if (!findings.some((id) => standsToday(findingTiming(held.find((finding) => finding.id === id)!, nowMs))) && !posts.some((post) => recentPost(post, nowMs))) throw new Error(NOT_GROUNDED);
   const basis = whyNow ? basisFor(held, findings, input.whyNow!, nowMs) : undefined;
-  return { person: person.key, message, whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings, at: now(), runId: turn };
+  return { person: person.key, message, whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings, ...(posts.length ? { posts } : {}), at: now(), runId: turn };
 }
 export async function recommendOutreachOptions(domain: string, input: { options?: OutreachOptionInput[] }, nowMs = Date.now(), by: RecordedBy = {}) {
   const asked = Array.isArray(input.options) ? input.options : [];
@@ -2133,10 +2311,13 @@ export async function recommendOutreachOptions(domain: string, input: { options?
       delete a.additionalOutreach;
     } else {
       if (!first) throw new Error(FIRST_OWED);
+      // What the account holds beside the first as this call finds it, for the links a re-evaluation
+      // keeps. Nothing is carried over inside a research run, which links from what it holds itself.
+      const earlier = !inRun && Array.isArray(a.additionalOutreach) ? a.additionalOutreach : [];
       const saved: Outreach[] = [];
       for (const option of asked) {
         try {
-          saved.push(optionFor(a, first, saved, option, nowMs, turn));
+          saved.push(optionFor(a, first, saved, option, nowMs, turn, earlier));
         } catch (error) {
           const why = error instanceof Error ? error.message : String(error);
           throw new Error(`Nothing was recorded, because the one for “${clean(option?.person).slice(0, 64)}” was refused. ${why} Correct it or leave it out, and call this again with every one you keep.`);
@@ -2151,7 +2332,7 @@ export async function recommendOutreachOptions(domain: string, input: { options?
   return {
     recorded: true,
     ...(out.first ? { first: out.first } : {}),
-    options: out.saved.map((entry) => ({ person: entry.person, findings: entry.findings, ...(entry.whyNowBasis ? { whyNowRestsOn: entry.whyNowBasis } : {}) })),
+    options: out.saved.map((entry) => ({ person: entry.person, findings: entry.findings, ...(entry.whyNowBasis ? { whyNowRestsOn: entry.whyNowBasis } : {}), ...(entry.posts ? { posts: entry.posts.map((post) => post.url) } : {}) })),
     note: out.saved.length
       ? `The page shows ${out.saved.length + 1} recommendations: the first one, then these in this order.`
       : 'No other recommendation is kept. The page shows the first one alone.',
