@@ -221,13 +221,20 @@ test('they are recorded inside a research run, and a refresh keeps the earlier o
   await assert.rejects(others(D, { options: [{ person: MIRA, message: note.mira, findings: [id.queue] }] }), /The first recommendation has not been recorded in this run/);
   assert.deepEqual((await kept()).map((entry) => entry.person), [OWEN]);
 
-  // The refresh records its first, for Owen this time, and then its others. Owen is the first now, so he
-  // is not kept beside himself.
-  await recommend(D, { person: OWEN, message: note.owen, findings: [id.links] });
-  await assert.rejects(others(D, { options: [owen] }), /They are who the first recommendation is for/);
+  // An unfinished follow-up alone cannot displace Priya's firsthand finding.
+  await assert.rejects(recommend(D, owen), /first-hand account/);
+  const mira = { person: MIRA, message: note.mira, findings: [id.queue] };
+  await recommend(D, {
+    ...mira,
+    lead: {
+      finding: id.queue,
+      setAside: [{ finding: id.compared, ground: 'team_blocker', source: QUEUE, because: queueReason }],
+    },
+  });
+  await assert.rejects(others(D, { options: [mira] }), /They are who the first recommendation is for/);
   await others(D, { options: [{ person: PRIYA, message: note.priya, findings: [id.compared] }] });
   const account = await readAccount(D);
-  assert.deepEqual([account.outreach.person, account.additionalOutreach.map((entry) => [entry.person, entry.runId])], [OWEN, [[PRIYA, run]]]);
+  assert.deepEqual([account.outreach.person, account.additionalOutreach.map((entry) => [entry.person, entry.runId])], [MIRA, [[PRIYA, run]]]);
   await close(D);
 });
 
