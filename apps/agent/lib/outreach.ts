@@ -544,8 +544,11 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
       strongest: finding === lead || undefined,
       sources: finding.sources.map((source) => ({ url: source.url, date: source.date, publisher: source.publisher, author: source.author?.name, passage: source.passage })),
     })),
-    tools: (signals?.tools ?? []).map(({ id, name, category, team, adoption, use, people, sources }) => ({
-      id, name, category, team, adoption, use,
+    tools: (signals?.tools ?? []).map(({ id, name, category, scope, team, adoption, use, people, sources }) => ({
+      id, name, category,
+      // Present on one person's own use of a tool, which says nothing about their team or the company.
+      ...(scope ? { scope } : {}),
+      team, adoption, use,
       people: people?.map((entry) => entry.key ?? entry.name) ?? [],
       sources: sources.map(({ url, relation, date, passage }) => ({ url, relation, date, passage })),
     })),
