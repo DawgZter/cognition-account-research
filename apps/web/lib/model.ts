@@ -231,6 +231,43 @@ export function createModel(data: Dataset) {
     if (s.author && (s.source === 'X' || s.source === 'LinkedIn')) return people[s.author].name + ' on ' + s.source;
     return s.source;
   }
+  // The page a source was read from, where the record holds its address. The sample's sources are saved
+  // snapshots, and a record can be saved without an address that may be made a link. Such a source has
+  // only its own record to open: no address is ever made up for it from its path.
+  const sourceUrl = (k: string): string | undefined => {
+    const url = has(evidence, k) ? evidence[k].url : undefined;
+    return typeof url === 'string' && /^https:\/\/\S+$/.test(url) ? url : undefined;
+  };
+  // Where “Open source” leads for one source: straight to the page it was read from, which opens in a
+  // new tab, or, with no such page on record, to the source's own record at `record`, where it always
+  // led. A record that rests on several sources opens the first, the one its excerpt quotes, and never
+  // another source's page in its place. The rest are listed on the record, each with its own.
+  const sourceOpen = (k: string, record: string): { href: string; external: boolean } => {
+    const url = sourceUrl(k);
+    return url ? { href: url, external: true } : { href: record, external: false };
+  };
+  // The account a post on X is on. Its own address names it (x.com/<account>/status/<id>), and that is
+  // the account X shows the post on. An address that names none (x.com/i/status/…), a profile and a
+  // saved snapshot fall back to the handle the account holds for the author, and then to none.
+  const X_POST = /^x\.com\/([A-Za-z0-9_]{1,15})\/status\/\d+/i;
+  function sourceHandle(k: string): string | undefined {
+    if (sourceKind(k) !== 'x') return undefined;
+    const s = evidence[k];
+    const named = X_POST.exec(String(s.path ?? ''))?.[1];
+    if (named && named.toLowerCase() !== 'i') return '@' + named;
+    return (s.author && has(people, s.author) && people[s.author].handle) || undefined;
+  }
+  // Where a source was published, as the Source row of a record says it: whether its mark is drawn, and
+  // the words beside it. X's mark is its name, so the name is not written again beside it: the row is
+  // the mark and the account the post is on. With no account to give there is no mark, and the row is
+  // the word alone. Every other source reads as it did, its mark and its name.
+  function sourceWhere(k: string): { icon: boolean; text: string } {
+    const s = evidence[k];
+    if (sourceKind(k) !== 'x') return { icon: true, text: s.source };
+    const rest = String(s.source).replace(/^X\b[\s·:-]*/u, '');
+    const text = [rest && rest[0].toUpperCase() + rest.slice(1), sourceHandle(k)].filter(Boolean).join(' · ');
+    return text ? { icon: true, text } : { icon: false, text: 'X' };
+  }
   // Ages count back from the snapshot date. The sample never reads the clock.
   const today = parseDate(account.snapshot).time;
   const daysAgo = (text: string) => Math.round((today - parseDate(text).time) / 864e5);
@@ -641,6 +678,10 @@ export function createModel(data: Dataset) {
     to,
     sourceKind,
     sourceName,
+    sourceUrl,
+    sourceOpen,
+    sourceHandle,
+    sourceWhere,
     daysAgo,
     age,
     reportsOf,

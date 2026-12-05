@@ -530,6 +530,79 @@ test('signals are listed strongest first and then by date, each with every sourc
   assert.deepEqual(s.tabs, tabs);
 });
 
+test('“Open source” leads to the page a source was read from, a source saved without one opens its own record, and X is named once', () => {
+  const s = researched();
+  const at = (model: any, path: string) => Object.keys(model.evidence).find((k) => model.evidence[k].path === path)!;
+  const [page, post] = [at(s, 'northwind.example/engineering/java-8'), at(s, 'x.com/maej/status/18')];
+  // Where the button leads on the Signals tab when the source has only its record: the source layered on the signal.
+  const record = (k: string) => s.to('intent', 'java-8', { evidence: k });
+  // A post on X opens the post itself, in a new tab, and not the record of it in between.
+  assert.deepEqual([s.sourceUrl(post), s.sourceOpen(post, record(post))], ['https://x.com/maej/status/18', { href: 'https://x.com/maej/status/18', external: true }]);
+  // A signal that rests on several sources opens the first, the one its excerpt quotes. The other is
+  // still its own record, with its own page.
+  assert.deepEqual(s.signals['java-8'].evidence, [page, post]);
+  assert.deepEqual(s.sourceOpen(s.signals['java-8'].evidence[0], record(page)), { href: 'https://northwind.example/engineering/java-8', external: true });
+
+  // A record saved without an address that may be made a link has no page to open. The button leads to
+  // the source's own record, and never to another source's page in its place or to an address made up
+  // from the path.
+  for (const url of ['javascript:alert(1)', 'http://northwind.example/engineering/java-8', '', undefined]) {
+    const old = researched((account) => void (account.signals.findings[1].sources[0] = { ...blog, url }));
+    const first = old.signals['java-8'].evidence[0];
+    assert.deepEqual([old.evidence[first].path, old.sourceUrl(first), old.sourceOpen(first, record(first))], ['northwind.example/engineering/java-8', undefined, { href: record(first), external: false }], String(url));
+    assert.equal(old.sourceUrl(old.signals['java-8'].evidence[1]), 'https://x.com/maej/status/18');
+  }
+
+  // X is named once on a Source row: its mark, and the account the post is on, which the post's own
+  // address names. Every other source reads as its mark and its name.
+  assert.deepEqual([s.sourceWhere(post), s.sourceHandle(post)], [{ icon: true, text: '@maej' }, '@maej']);
+  assert.deepEqual([s.sourceWhere(page), s.sourceWhere(at(s, 'github.com/northwind/platform/blob/HEAD/AGENTS.md')), s.sourceHandle(page)], [{ icon: true, text: 'northwind.example' }, { icon: true, text: 'GitHub' }, undefined]);
+  // An address that names no account gives none. The row is then the word alone, with no mark beside it,
+  // unless the account holds a verified handle for the author.
+  const unnamed = (account: any) => void (account.signals.findings[1].sources[1] = { ...xPost, url: 'https://x.com/i/status/18', canonical: 'x.com/i/status/18' });
+  const bare = researched(unnamed);
+  assert.deepEqual([bare.sourceWhere(at(bare, 'x.com/i/status/18')), bare.sourceUrl(at(bare, 'x.com/i/status/18'))], [{ icon: false, text: 'X' }, 'https://x.com/i/status/18']);
+  const held = researched((account) => {
+    unnamed(account);
+    account.x = { handles: [{ handle: 'maej', owner: 'person', person: 'Mae Jemison', evidence: maeTied, verifiedAt: '2026-12-07T10:04:00.000Z', runId: 'run-2' }], searches: [] };
+  });
+  assert.deepEqual(held.sourceWhere(at(held, 'x.com/i/status/18')), { icon: true, text: '@maej' });
+});
+
+test('every source a signal cites opens its own page from the signal’s sheet, the second citation as the first, on the overview and on Signals', () => {
+  // As seen live: one signal that rests on two posts by the same person from the same day. The second
+  // could only be reached through its record.
+  const second = cited('https://x.com/maej/status/19', 'X', 'Reviewing what the agent writes still takes us longer than writing it.', { relation: 'employee_statement', date: '2026-06-05', author: { name: 'Mae Jemison', key: 'mae' }, supports: 'Mae Jemison says review is the slow part.' });
+  const twoPosts = (change: (account: any) => void = () => {}) =>
+    researched((account) => {
+      account.signals.findings[1].sources = [xPost, second];
+      change(account);
+    });
+  const at = (model: any, path: string) => Object.keys(model.evidence).find((k) => model.evidence[k].path === path)!;
+  // Where a source's row or card on the signal's sheet led before, and still leads for a source with no
+  // page: the source layered on the signal on the overview, the post layered on it there, and the source
+  // layered on the signal on the Signals tab.
+  const records = (model: any, k: string): string[] => [model.sheetHref({ signal: 'java-8', evidence: k }), model.sheetHref({ signal: 'java-8', post: k }), model.to('intent', 'java-8', { evidence: k })];
+
+  const s = twoPosts();
+  const [one, two] = [at(s, 'x.com/maej/status/18'), at(s, 'x.com/maej/status/19')];
+  // The second post is a source of the signal and the post its Related view lists.
+  assert.deepEqual([s.signals['java-8'].evidence, s.relatedPosts('java-8')], [[one, two], [two]]);
+  // Each opens its own post, whichever row or card it is opened from, and never the other's.
+  for (const record of records(s, one)) assert.deepEqual(s.sourceOpen(one, record), { href: 'https://x.com/maej/status/18', external: true });
+  for (const record of records(s, two)) assert.deepEqual(s.sourceOpen(two, record), { href: 'https://x.com/maej/status/19', external: true });
+
+  // A second citation saved with no address that may be made a link opens where it did. The first still
+  // opens its own page, and neither is given the other's.
+  for (const url of ['', undefined, 'javascript:alert(1)']) {
+    const old = twoPosts((account) => void (account.signals.findings[1].sources[1] = { ...second, url }));
+    const [kept, saved] = [at(old, 'x.com/maej/status/18'), at(old, 'x.com/maej/status/19')];
+    assert.deepEqual(old.relatedPosts('java-8'), [saved], String(url));
+    for (const record of records(old, saved)) assert.deepEqual(old.sourceOpen(saved, record), { href: record, external: false }, String(url));
+    for (const record of records(old, kept)) assert.deepEqual(old.sourceOpen(kept, record), { href: 'https://x.com/maej/status/18', external: true }, String(url));
+  }
+});
+
 test('one person’s own use of a tool is drawn as theirs and never as a team’s, and what they posted is on their page', () => {
   const post = (id: string, date: string, passage: string, over: object = {}) =>
     cited(`https://x.com/maej/status/${id}`, 'X', passage, { relation: 'employee_statement', date, author: { name: 'Mae Jemison', key: 'mae' }, supports: 'What Mae Jemison says about her own work.', ...over });

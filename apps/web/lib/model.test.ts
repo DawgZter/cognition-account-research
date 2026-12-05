@@ -121,6 +121,22 @@ test('Intent leads with the strongest signal and lists five others, latest date 
   for (const key of signalKeys()) assert.ok(sourceName(signals[key].evidence[0]));
 });
 
+test('“Open source” on a snapshot opens its own record, and a Source row names X once', () => {
+  const { sourceHandle, sourceKind, sourceOpen, sourceUrl, sourceWhere } = sample;
+  // Every source of the sample is a saved snapshot with no page behind it. None is given an address made
+  // from its path, so the button leads to the source's own record, as it always did.
+  for (const key of Object.keys(evidence)) assert.equal(sourceUrl(key), undefined, key);
+  const first = signals[topKey()].evidence[0];
+  const record = sheetHref({ signal: topKey(), evidence: first });
+  assert.deepEqual(sourceOpen(first, record), { href: record, external: false });
+  // X's mark is its name, so the row is the mark and the account, and what else the source is called.
+  assert.deepEqual([sourceWhere('dates'), sourceWhere('x-marcus'), sourceHandle('review')], [{ icon: true, text: '@priyaraman' }, { icon: true, text: 'Profile · @marcusoye' }, '@tomasarrieta']);
+  // No row draws X's mark and then writes X beside it.
+  for (const key of Object.keys(evidence)) assert.ok(!(sourceKind(key) === 'x' && sourceWhere(key).icon && /^X\b/.test(sourceWhere(key).text)), key);
+  // Every other source reads as it did: its mark and its name.
+  assert.deepEqual([sourceWhere('blog'), sourceWhere('metric'), sourceWhere('queue'), sourceHandle('metric')], [{ icon: true, text: 'Engineering blog' }, { icon: true, text: 'LinkedIn' }, { icon: true, text: 'GitHub' }, undefined]);
+});
+
 test('ages count back from the snapshot, never from the clock', () => {
   assert.equal(account.snapshot, '3 Dec 2026');
   assert.equal(age('27 Nov 2026'), '6 days');
