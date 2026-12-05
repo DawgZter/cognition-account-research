@@ -347,7 +347,9 @@ export type StagedRetirement = { id: string; reason: string; into?: string; at: 
 // team. `adoption` then says how far that person's own words go: in_use, evaluating (trying it out),
 // mentioned or declined. It never says a team uses the tool, and every reader keeps the two apart. A
 // record at a team has no `scope`, as every record saved before the mark was kept has none.
+export type ProductSite = { domain: string; url: string; passage: string };
 export type AgenticTool = {
+  productSite?: ProductSite;
   id: string;
   name: string;
   vendor?: string;

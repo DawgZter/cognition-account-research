@@ -419,6 +419,7 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       name: tool.name,
       // Who makes it, when the record says. It helps name the product for its logo and is shown under Vendor.
       vendor: tool.vendor,
+      productDomain: tool.productSite?.domain,
       category: tool.category,
       signal: label,
       status: label,

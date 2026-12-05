@@ -588,3 +588,33 @@ test('the tools take what the page shows: a quoted passage, a stated date, a tea
   assert.deepEqual(Object.keys(signalTools.recommend_outreach.inputSchema.shape), ['domain', 'person', 'message', 'whyNow', 'findings', 'lead', 'posts']);
   assert.equal(signalTools.recommend_outreach.inputSchema.safeParse({ domain: 'example.com', person: 'ada-lovelace', message: 'x'.repeat(361) }).success, false);
 });
+
+test('a product homepage enriches the mark independently of adoption and is reusable only for the same product and vendor', async () => {
+  const site = { url: 'https://quill-agent.dev/', passage: 'Quill automates maintenance for software teams.' };
+  web.set(site.url, '# Quill\n' + site.passage + '\nBuilt by Snowfinch Labs.');
+  const use = 'Our platform engineers use Quill to maintain build scripts.';
+  const publish = async (domain, options) => {
+    await start(domain);
+    const url = 'https://' + domain + '/engineering/builds';
+    web.set(url, use);
+    await signals.publishTool(domain, {
+      name: 'Quill', vendor: 'Snowfinch Labs', team: 'Platform', category: 'Coding agent',
+      adoption: 'in_use', use, sources: [source(url, use, { supports: use })], ...options,
+    }, deps);
+    const [saved] = (await readAccount(domain)).signals.tools;
+    assert.deepEqual(saved.sources.map((source) => source.url), [url]);
+    return saved.productSite;
+  };
+  const verified = { ...site, domain: 'quill-agent.dev' };
+  assert.deepEqual(await publish('quill-first.example', { productSite: site }), verified);
+  assert.deepEqual(await publish('quill-next.example', {}), verified);
+  assert.equal(reads.filter((url) => url === site.url).length, 1);
+  assert.equal(await publish('quill-namesake.example', { vendor: 'Another vendor' }), undefined);
+  assert.equal(await publish('quill-wrong-site.example', { vendor: 'Quill Books', productSite: site }), undefined);
+  assert.equal(await publish('quill-ambiguous.example', { productSite: null }), undefined);
+  assert.equal(await publish('quill-misquote.example', { productSite: { ...site, passage: 'Quill invented the entire platform.' } }), undefined);
+  const other = { ...site, url: 'https://other-quill.dev/' };
+  web.set(other.url, web.get(site.url));
+  assert.equal((await publish('quill-conflict.example', { productSite: other })).domain, 'other-quill.dev');
+  assert.equal(await publish('quill-no-guess.example', {}), undefined);
+});
