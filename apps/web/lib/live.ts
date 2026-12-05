@@ -83,7 +83,9 @@ export type SignalPerson = { name: string; key?: string };
 export type Finding = { id: string; title: string; summary: string; unknown?: string; kind: string; strength: 'strong' | 'moderate' | 'weak'; date?: string; state?: 'open' | 'resolved'; usefulDays?: number; currentUntil?: string; people: SignalPerson[]; team?: string; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
 // One tool at one team. `adoption` is as far as its sources go: in_use, pilot, evaluating, mentioned, reported or declined.
 export type AgenticTool = { id: string; name: string; vendor?: string; category: string; team: string; adoption: string; use: string; people: SignalPerson[]; questions: string[]; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
-export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; tools: AgenticTool[]; top?: string; stopReason?: string };
+// `retired` are findings the research took off the page and kept, with why. None is drawn. They are read
+// for one thing: a recommendation written from one is no longer shown (retiredSupport in lib/finding-end.ts).
+export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; retired?: { id: string }[]; tools: AgenticTool[]; top?: string; stopReason?: string };
 // Who to write to and what about, as the account agent put it together. `findings` are the ones it rests on.
 // `whyNowBasis` is the one source the reason was recorded on, and `until` the moment that basis runs to:
 // `days` after the source's date, a number chosen for that reason, or the end of the `event` it states.
