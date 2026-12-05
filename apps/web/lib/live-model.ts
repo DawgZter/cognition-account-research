@@ -57,8 +57,10 @@ import { logoUrl } from './tool-logos.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
-  // Logo Link returns Chainguard’s wordmark. Use the square icon from www.chainguard.dev/favicon.ico.
-  if (/^(www\.)?chainguard\.dev$/i.test(account.domain)) return { logo: '/chainguard-icon.png' };
+  // Use the sites’ own favicons where Logo Link supplies a wordmark.
+  const domain = account.domain.toLowerCase().replace(/^www\./, '');
+  if (domain === 'chainguard.dev') return { logo: '/chainguard-icon.png' };
+  if (domain === 'turso.tech') return { logo: '/turso-icon.png' };
   const logo = logoUrl(account.domain);
   return logo ? { logo } : { letter: initials(displayName(account)).slice(0, 1) };
 }
