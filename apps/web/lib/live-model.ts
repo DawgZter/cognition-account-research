@@ -56,8 +56,9 @@ import { plainOutcome, withoutSetup } from './run-copy.ts';
 import { logoUrl } from './tool-logos.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
-// The Logo Link service needs a public client id (lib/tool-logos.ts). Without one the account shows its monogram.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
+  // Logo Link returns Chainguard’s wordmark. Use the square icon from www.chainguard.dev/favicon.ico.
+  if (/^(www\.)?chainguard\.dev$/i.test(account.domain)) return { logo: '/chainguard-icon.png' };
   const logo = logoUrl(account.domain);
   return logo ? { logo } : { letter: initials(displayName(account)).slice(0, 1) };
 }
