@@ -27,7 +27,7 @@ Stop the servers with Ctrl+C. If an Eve server is already running for this check
 
 ## Research and draft for a real account
 
-Stop the fixture server. Set a [model credential](apps/agent/README.md#settings) in your shell and sign in to Deepline. To produce copy a rep can use, also set `PROSE_API_KEY`: Prose writes every draft. The outreach specialist checks what Prose wrote against the account evidence before releasing it. The CLI installed by `npm run setup` can be used directly. On a machine that already has a Deepline sign-in, skip the registration command.
+Stop the fixture server. Set a [model credential](apps/agent/README.md#settings) in your shell and sign in to Deepline. To produce copy a rep can use, also set `PROSE_API_KEY`. Prose writes the email and LinkedIn message from the account brief. The rep can read the saved text immediately and approve delivery separately. The CLI installed by `npm run setup` can be used directly. On a machine that already has a Deepline sign-in, skip the registration command.
 
 ```zsh
 ./apps/agent/node_modules/.bin/deepline auth register
