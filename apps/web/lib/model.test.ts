@@ -767,3 +767,19 @@ test('the others kept beside the recommended one are each for somebody else, wit
     delete account.additionalOutreach;
   }
 });
+
+test('resolved tool identities drive Logo Link and distinguish legacy Hermes observations by vendor', () => {
+  assert.equal(toolDomain('Hermes', 'Nous Research'), 'hermesagent.com');
+  assert.equal(toolDomain('Hermes'), undefined);
+  assert.equal(toolDomain('Hermes', 'Unrelated'), undefined);
+  const previous = process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
+  try {
+    process.env.NEXT_PUBLIC_LOGO_CLIENT_ID = 'test-client';
+    const mark = markFor('Quill', 'Snowfinch Labs', 'quill-agent.dev');
+    assert.equal(new URL(mark.logo!).searchParams.get('domain'), 'quill-agent.dev');
+    assert.deepEqual(markFor('Quill', undefined, 'https://invalid.example/path'), { letter: 'Q' });
+  } finally {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
+    else process.env.NEXT_PUBLIC_LOGO_CLIENT_ID = previous;
+  }
+});

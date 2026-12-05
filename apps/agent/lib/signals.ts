@@ -29,7 +29,7 @@ import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf,
 import { carriesCompanyName, companyOf, linkedAccounts, orgStanding, ownedOrgs } from './github-orgs.ts';
 // What a draft asked for from one signal is bound to: the rule the page works the same key out by.
 import { signalDraftKey } from './signal-draft.ts';
-import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type OutreachPost, type PersonPost, type PostLeftOut, type RankedFinding, type Ranking, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
+import { now, readDocument, updateDocument, type ProductSite, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type OutreachPost, type PersonPost, type PostLeftOut, type RankedFinding, type Ranking, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
 // Which held X handle stands as verified, and which saved record is withheld for resting on one that does
 // not: the rule the page reads the same record by too.
 import { independent, linkedPostStands, outreachPostWithheld, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
@@ -1225,6 +1225,7 @@ export async function publishFinding(domain: string, input: FindingInput, deps: 
 
 // ---------------------------------------------------------------- Agentic tools
 export type ToolInput = {
+  productSite?: { url: string; passage: string } | null;
   name: string;
   vendor?: string;
   category: (typeof TOOL_CATEGORIES)[number];
@@ -1236,6 +1237,42 @@ export type ToolInput = {
   questions?: string[];
   sources: SourceInput[];
 };
+// Only a named vendor and product together can reuse a branding decision across accounts.
+async function productIdentity(account: Account, name: string, vendor: string | undefined, candidate: ToolInput['productSite'], deps: SignalDeps): Promise<{ site?: ProductSite; note?: string }> {
+  if (candidate === null) return {};
+  const pair = JSON.stringify([name.toLowerCase(), vendor?.toLowerCase()]);
+  const key = vendor ? 'tool-identities/' + createHash('sha256').update(pair).digest('hex') : undefined;
+  try {
+    if (!candidate) {
+      const matches = key ? await readDocument<ProductSite[]>(key) : null;
+      return matches?.length === 1 ? { site: matches[0] } : {};
+    }
+
+    const checked = publicUrl(candidate.url);
+    if (!checked.ok || checked.url.pathname !== '/' || checked.url.search || checked.url.hash) return { note: 'Use the official product homepage.' };
+    const domain = checked.url.hostname.toLowerCase().replace(/^www\./, '');
+    if (/(^|\.)(github\.com|x\.com|twitter\.com|linkedin\.com|npmjs\.com|pypi\.org|youtube\.com|reddit\.com)$/.test(domain)) return { note: 'Use the product homepage linked by the source.' };
+    const page = await readPage(account, checked.url, deps);
+    const passage = clean(candidate.passage);
+    if (!holdsPassage(page.text, passage) || !(' ' + wordsOf(passage) + ' ').includes(' ' + wordsOf(name) + ' ')) return { note: 'The homepage did not confirm the supplied product quote.' };
+
+    if (vendor && !(' ' + wordsOf(page.text) + ' ').includes(' ' + wordsOf(vendor) + ' ')) return { note: 'The homepage did not confirm the named vendor.' };
+    const site = { domain, url: checked.url.href, passage };
+    // Keep competing matches separate. A later account with only the name and vendor must resolve those again.
+    if (key) {
+      try {
+        await updateDocument<ProductSite[]>(key, (sites) => sites?.some((entry) => entry.domain === domain) ? false : [...(sites ?? []), site]);
+      } catch {
+        return { site, note: 'The verified site was saved on this observation only.' };
+      }
+    }
+    return { site };
+  } catch (error) {
+    if (deps.signal?.aborted) throw error;
+    return { note: 'The product identity lookup was unavailable.' };
+  }
+}
+
 // One person's own use of a tool is a fact about that person, and is kept apart from what a team does.
 // It rests on their own words and on nothing else, so the levels that are a team's or a third party's do
 // not apply to it: a pilot is a team's bounded trial, and "reported" is what a vendor or the press says.
@@ -1297,6 +1334,8 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
         adjusted.map((entry) => ` ${entry.url}: ${entry.reason}`).join('') +
         ' Cite their own post, or record what these sources do show at the team they name, with `scope` left out.',
     );
+  const vendor = clean(input.vendor).slice(0, 60) || undefined;
+  const identity = await productIdentity(account, name, vendor, input.productSite, deps);
   const out: { saved?: AgenticTool; unnamed?: boolean; updated?: boolean; findings?: { id: string; title: string }[] } = {};
   await updateAccount(domain, (a) => {
     if (!open(a) || a.run.id !== account.run.id) throw new Error('The run this tool was researched in has ended.');
@@ -1312,7 +1351,8 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
     const saved: AgenticTool = {
       id,
       name,
-      vendor: clean(input.vendor).slice(0, 60) || undefined,
+      vendor,
+      productSite: identity.site ?? (known?.vendor === vendor && known?.name === name && input.productSite !== null ? known?.productSite : undefined),
       category: input.category,
       ...(owner ? { scope: 'personal' as const } : {}),
       team,
@@ -1341,6 +1381,7 @@ export async function publishTool(domain: string, input: ToolInput, deps: Signal
   return {
     published: true,
     id: saved.id,
+    ...(identity.note ? { productSiteNote: identity.note } : {}),
     ...(saved.scope ? { scope: saved.scope, person: saved.people[0]?.key ?? saved.people[0]?.name } : {}),
     team: saved.team,
     adoption: saved.adoption,

@@ -65,6 +65,8 @@ Within the engineering and people lanes, check whether the account is already a 
 
 Record each distinct product the evidence supports. A logo, partner listing or integration alone is a lead. A vendor study or vendor-hosted testimonial naming a person and internal workflow supports `reported`. A separately published employee account of using the tool or attributable activity in a confirmed repository can support `in_use` for that workflow only. Preserve the cited team, date and remaining questions. A setup file supports at most `mentioned`. A cloud session and a review are separate actions. Neither establishes the other.
 
+For each unfamiliar agentic tool, identify the product behind the name in the account's own words. Look for a link in the post or repository, or search the name together with the vendor and what the person used it for. Follow the official project to its homepage and read it. Pass the homepage and an identifying quote to `publish_tool.productSite`. If two products fit, or it is an internal tool, set the site to null. A product homepage establishes identity only. Keep the account's evidence of use in `sources`.
+
 ## Search tools you may have
 
 Some servers give you more ways to search than others. Look at your own tool list: use each of these when you have it, and when you do not, do that lane with `web_search` and `read_source` and say in your reply what you could not search. A tool that answers `unavailable`, `error` or `not_searched` has told you nothing about the company. Only an answer that the search ran and found nothing is a finding of nothing.

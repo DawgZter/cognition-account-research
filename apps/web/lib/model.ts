@@ -638,7 +638,7 @@ export function createModel(data: Dataset) {
   const coveredCategories = () => categories.filter((c) => confirmedTools().some(([, t]) => t.category === c.name)).length;
   // A tool is shown by its mark, its name and how firmly it is known. Everything else is in its record.
   // The mark is the product's logo, or the first letter of its name (lib/tool-logos.ts).
-  const toolMark = (k: string): ToolMark => markFor(toolsUsed[k].name, toolsUsed[k].vendor);
+  const toolMark = (k: string): ToolMark => markFor(toolsUsed[k].name, toolsUsed[k].vendor, toolsUsed[k].productDomain);
   const vendorMark = (k: string): ToolMark => markFor(vendors[k].name);
   // Every observation of the product a record belongs to, in the tab's order, the record itself among them.
   const toolObservations = (k: string): string[] =>

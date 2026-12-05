@@ -1,10 +1,10 @@
 // The mark an agentic tool is shown with: its product's logo, or the first letter of its name.
 //
 // A logo is asked of the Logo Link service by domain, and a tool is recorded by the name its source gives
-// it ("Claude Code", "Cursor Bugbot"), so the name has to be read as a product first. Only a name this file
-// knows gets a logo. Any other tool keeps its letter: a letter is never wrong, and somebody else's logo is.
+// it ("Claude Code", "Cursor Bugbot"). Prefer the researched product domain. For older records,
+// use the known product or vendor when it can be identified.
 // This is product knowledge, the same for every account. Nothing here is about one account.
-import { logoClient, logoLink } from './domain.ts';
+import { logoClient, logoLink, normalizeDomain } from './domain.ts';
 
 // The Logo Link service needs a public client id. Without one nothing has a logo, and every mark is a letter.
 export function logoUrl(domain: string): string | undefined {
@@ -114,14 +114,18 @@ function match(entries: typeof products, text?: string): string | undefined {
 }
 // The domain of the product a tool's name is: the product itself, then the company its name carries, then
 // the vendor its record states. Undefined for a name this file does not know.
-export const toolDomain = (name: string, vendor?: string): string | undefined => match(products, name) ?? match(companies, name) ?? match(products, vendor) ?? match(companies, vendor);
+export function toolDomain(name: string, vendor?: string): string | undefined {
+  // The project's own repository names this homepage. Older observations have just the name and vendor.
+  if (/^hermes(?: agent)?$/.test(fold(name).trim()) && fold(vendor ?? '').trim() === 'nous research') return 'hermesagent.com';
+  return match(products, name) ?? match(companies, name) ?? match(products, vendor) ?? match(companies, vendor);
+}
 
 // What a tool is drawn with. The letter is always there: it stands in while no logo is configured, for a
 // tool this file does not know, and in the browser when the logo does not load.
 export type ToolMark = { logo?: string; letter: string };
-export function toolMark(name: string, vendor?: string): ToolMark {
+export function toolMark(name: string, vendor?: string, productDomain?: string): ToolMark {
   const letter = (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase();
-  const domain = toolDomain(name, vendor);
+  const domain = productDomain && normalizeDomain(productDomain) === productDomain ? productDomain : toolDomain(name, vendor);
   const logo = domain ? logoUrl(domain) : undefined;
   return logo ? { logo, letter } : { letter };
 }
