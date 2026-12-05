@@ -280,7 +280,8 @@ test('a draft written from a signal is that signal’s only while the signal rea
   const before = signals.standingSignalDraft(await store.readAccount(domain), HARNESS, GRACE);
   const from = { finding: HARNESS, version: before.version };
   await outreach.claimDraftRequest(domain, GRACE, today, before.key);
-  const written = await save(domain, { findingVersion: before.version });
+  const written = await outreach.saveDraft(domain, copy({ findingVersion: before.version }), { knowledge: [], nowMs: today, prose: echo() });
+  assert.equal((await outreach.outreachReadback(domain)).drafts[0].copy.body, written.copy.body);
 
   // A refresh confirms the finding as it was: the same key, and the version stands.
   await store.updateAccount(domain, (account) => {
@@ -307,6 +308,9 @@ test('a draft written from a signal is that signal’s only while the signal rea
   await assert.rejects(outreach.reviewPolish(domain, GRACE, {}, today, written.id), /The signal this copy was written from changed or was withdrawn/);
   const stale = await outreach.latestDraft(domain, GRACE);
   assert.deepEqual([stale.ready, /^The latest draft to Grace Hopper is not sent\. It was written from a signal that has since changed or been withdrawn\./.test(stale.note)], [false, true]);
+  const [historical] = (await outreach.outreachReadback(domain)).drafts;
+  assert.deepEqual([historical.id, historical.copy], [written.id, undefined]);
+  assert.match(historical.replaced, /signal/);
   // The signal as it reads now starts from nothing: no earlier copy is handed to its brief.
   const next = await outreach.outreachBrief(domain, GRACE, today, undefined, { finding: HARNESS, version: after.version });
   assert.deepEqual([next.ready, next.lastDraft, next.findings[0].sources[0].passage], [true, undefined, 'We built an internal harness for the agent pilot, and have since retired it.']);
@@ -347,8 +351,9 @@ test('a recommendation that links a verified post and a draft from the signal th
   // One version is saved for each, under its own key.
   await outreach.claimDraftRequest(domain, GRACE, today, adviceKey);
   await outreach.claimDraftRequest(domain, GRACE, today, bound.key);
-  const forAdvice = await save(domain, { recommendationVersion: advice.version, findings: [JAVA], email: { subject: 'The remaining Java 8 services', body: 'Grace, your engineering blog says every Java 8 service is being retired this year. How are the remaining services staffed?' }, linkedin: 'Grace, your engineering blog says every Java 8 service is being retired this year. How are the remaining ones staffed?' });
-  const forSignal = await save(domain, { findingVersion: bound.version });
+  const saveReviewed = (input) => outreach.saveDraft(domain, copy(input), { knowledge: [], nowMs: today, prose: echo() });
+  const forAdvice = await saveReviewed({ recommendationVersion: advice.version, findings: [JAVA], email: { subject: 'The remaining Java 8 services', body: 'Grace, your engineering blog says every Java 8 service is being retired this year. How are the remaining services staffed?' }, linkedin: 'Grace, your engineering blog says every Java 8 service is being retired this year. How are the remaining ones staffed?' });
+  const forSignal = await saveReviewed({ findingVersion: bound.version });
   assert.deepEqual(saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey]), [[forAdvice.id, adviceKey], [forSignal.id, bound.key]]);
   const last = async () => [(await outreach.outreachBrief(domain, GRACE, today, signals.standingOutreach(await store.readAccount(domain), today, GRACE)?.version)).lastDraft?.id, (await outreach.outreachBrief(domain, GRACE, today, undefined, from)).lastDraft?.id];
   assert.deepEqual(await last(), [forAdvice.id, forSignal.id]);
@@ -359,6 +364,10 @@ test('a recommendation that links a verified post and a draft from the signal th
   assert.notEqual(signals.recommendationKey(signals.savedOutreach(await store.readAccount(domain), GRACE)), adviceKey);
   assert.equal((await outreach.outreachBrief(domain, GRACE, today, advice.version)).ready, false);
   assert.deepEqual(await last(), [undefined, forSignal.id]);
+  const [stillCurrent, replaced] = (await outreach.outreachReadback(domain)).drafts;
+  assert.equal(stillCurrent.id, forSignal.id);
+  assert.equal(stillCurrent.copy.body, forSignal.copy.body);
+  assert.deepEqual([replaced.id, replaced.copy], [forAdvice.id, undefined]);
   await link([linked]);
   assert.deepEqual(await last(), [forAdvice.id, forSignal.id]);
 

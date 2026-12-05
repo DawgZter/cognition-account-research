@@ -375,6 +375,31 @@ test('only a draft that has been through Prose and the agent’s review is put i
   await none(/Prose was asked and did not answer/);
 });
 
+test('a recommendation without a findings list keeps its draft key and loses sendable copy when withdrawn', async () => {
+  const domain = 'legacy-advice.example';
+  await researched(domain);
+  const advice = { person: DRAFT.person, message: 'Ask Ada about the Java services.', at, runId: 'run' };
+  await store.updateAccount(domain, (account) => { account.additionalOutreach = [null, { person: advice.person }, advice]; });
+  const own = await save(domain);
+  const selected = (await outreach.outreachBrief(domain, advice.person)).recommended;
+  assert.deepEqual(selected.findings, []);
+  const written = await save(domain, { recommendationVersion: selected.version });
+  const history = async () => (await outreach.outreachReadback(domain)).drafts;
+  const [current] = await history();
+  assert.equal(current.recommendationKey, JSON.stringify([advice.person, advice.message, null, '', '']));
+  assert.equal(current.copy.body, BODY);
+
+  const mail = gmail();
+  const deps = { settings: settings(), mailbox: mail.mailbox };
+  const offer = await offered({ domain, channel: 'email', person: advice.person, draft: written.id }, deps);
+  await store.updateAccount(domain, (account) => { delete account.additionalOutreach; });
+  const [replaced, unscoped] = await history();
+  assert.deepEqual([replaced.id, replaced.copy, unscoped.id, unscoped.copy.body], [written.id, undefined, own.id, BODY]);
+  assert.match(replaced.replaced, /recommendation/);
+  assert.equal((await actOnOffer(offer.id, press(), deps)).kind, 'closed');
+  assert.deepEqual(mail.writes(), []);
+});
+
 test('a version saved before Prose processed every draft is not sent until it has been through, and a review already made of it closes at the press', async () => {
   // A review of the latest version, made while that version was read as ready.
   const domain = 'before-prose.example';

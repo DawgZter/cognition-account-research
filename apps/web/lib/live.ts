@@ -105,6 +105,9 @@ export type Signals = { status: 'pending' | 'available' | 'error'; runId: string
 // person's (lib/x-authorship.ts). Absent on a recommendation that links none, as every one saved before did.
 export type OutreachPost = { url: string; canonical: string; date: string; passage: string; author: { name: string; key: string } };
 export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string }; findings: string[]; posts?: OutreachPost[]; at: string; runId: string; ranking?: { lead?: string } };
+export function savedOptions(account: LiveAccount): Outreach[] {
+  return (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : []).filter((entry) => typeof entry?.person === 'string' && typeof entry.message === 'string');
+}
 export type LiveAccount = {
   schema: number;
   domain: string;
