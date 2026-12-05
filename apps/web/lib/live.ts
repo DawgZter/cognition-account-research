@@ -92,8 +92,10 @@ export type PersonPost = { id: string; person: { name: string; key: string }; so
 // What a provider returned for one public item in the latest run that searched: the item's own address,
 // its own words, and the author and day the provider gave (apps/agent/lib/store.ts). The server writes
 // one from the provider's response, never from anything a model wrote, and takes one out again when the
-// post turns out to be on another account. The page reads one thing of them: the posts a search of X
-// returned, for account search (xPosts in lib/live-model.ts). `provider` is "X" on those.
+// post turns out to be on another account. The page reads them for account search and nothing else: the
+// posts a search of X returned (xPosts in lib/live-model.ts, `provider` is "X" on those), and the job
+// posts and the LinkedIn posts and comments a search of Crustdata's index returned, as sources with no
+// author (lib/source-receipts.ts).
 export type SourceReceipt = { url: string; canonical: string; provider: string; kind?: string; text: string; author?: { name: string; role?: string }; date?: string; at: string; runId: string };
 // `retired` are findings the research took off the page and kept, with why. None is drawn. They are read
 // for one thing: a recommendation written from one is no longer shown (retiredSupport in lib/finding-end.ts).

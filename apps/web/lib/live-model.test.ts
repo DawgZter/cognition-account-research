@@ -9,6 +9,7 @@ import test from 'node:test';
 delete process.env.GTM_HOSTED_SNAPSHOT;
 delete process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
 const { fromLive } = await import('./live-model.ts');
+const { sourceReceipts } = await import('./source-receipts.ts');
 const { createModel, found, sample, tabs } = await import('./model.ts');
 const { plainOutcome, withoutSetup } = await import('./run-copy.ts');
 const { SNIPPET, searchOrder, shownDetail, snippet } = await import('./search.ts');
@@ -945,7 +946,8 @@ test('account search finds every source by its passage and every post a search o
 
   // ---- What stays out. A post on a handle that is only a candidate, one by somebody never published,
   // one on an account the record does not hold, one saved under another name, one whose address names
-  // no account, and another provider's result. The research's note on a post it left out, the search
+  // no account, and another provider's result held under an address its own link does not name (what that
+  // provider's receipts are found by is the next test). The research's note on a post it left out, the search
   // model's sentence, a post only the saved search still names, a retired finding and a withheld one.
   const drawn = JSON.stringify(index);
   for (const [name, words] of Object.entries(hidden)) assert.ok(!drawn.includes(words), name);
@@ -970,6 +972,164 @@ test('account search finds every source by its passage and every post a search o
   assert.equal(rows.length, 151);
   assert.ok(many.searchIndex().every((entry) => [...entry.details, ...(entry.more ?? [])].every((text) => text.length <= 1200)));
   assert.deepEqual(find('post 149 about', many.searchIndex()).length, 1);
+});
+
+test('account search finds what a provider captured of a job post or a LinkedIn post, cited or not, as a source that is nobody’s', () => {
+  const JUNE = Date.UTC(2026, 5, 10);
+  // A receipt as the agent's searches of the index save one (receiptOf in apps/agent/lib/crust-signals.ts,
+  // through saveReceipts in apps/agent/lib/signals.ts): the item's own address, that address in the form
+  // sources are compared by, what the item is, its own words and its day. A post or a comment also carries
+  // the name and the role the index gave for its author, and a job post carries neither.
+  const captured = (url: string, kind: string, text: string, date: string, over: object = {}) => ({ url, canonical: url.replace(/^https:\/\/(www\.)?/, ''), provider: 'Crustdata, through Deepline', kind, text, date, at: '2026-12-07T10:02:40.000Z', runId: 'run-2', ...over });
+  // A job description longer than one line of the index holds. What it is searched for sits past that line.
+  const ROLE = 'Senior Reliability Engineer. ' + 'You will own the on-call tooling for the fleet scheduler and keep its runbooks current. '.repeat(16) + 'You will measure failure scenarios across the fleet and report on them every week.';
+  const WAREHOUSE = 'Staff Data Engineer. You will rebuild the telemetry warehouse that the routing team reads every morning.';
+  const FARM = 'We finally moved the nightly regression farm onto spot capacity, and the bill fell by a third.';
+  const MIRROR = 'Same here: our canary rollouts stall whenever the artifact mirror lags behind.';
+  // A job post a finding cites one sentence of, and what the index returned for the same address.
+  const PASSAGE = 'You will evaluate coding agents for the platform group.';
+  const LISTING = 'Platform Engineer, Developer Tools. ' + PASSAGE + ' The team keeps a ledger of flaky deploys and reviews it on Thursdays.';
+  const citedJob = cited('https://jobs.ashbyhq.com/northwind/2a2a', 'jobs.ashbyhq.com', PASSAGE, { relation: 'job_posting', date: '2026-05-20', title: 'Platform Engineer, Developer Tools', supports: 'A job post says the role evaluates coding agents.' });
+  const [ASHBY, GREENHOUSE, MIRRORED, POST, COMMENT] = [
+    'https://jobs.ashbyhq.com/northwind/5b1c0d7e-0f8a-4f0e-9d53-2a7c4f1e8b10',
+    'https://boards.greenhouse.io/northwind/jobs/4412?gh_jid=4412',
+    'https://www.linkedin.com/jobs/view/4100200300',
+    'https://www.linkedin.com/posts/platform-notes-activity-7300000000000000001-AbCd',
+    'https://www.linkedin.com/feed/update/activity-7300000000000000002/comment-7300000000000000009',
+  ];
+  // What the record also holds and no search may find. Each is worded so that finding it would show.
+  const hidden = {
+    otherProvider: 'A listing another provider returned for the depot team.',
+    notAnItem: 'mae@northwind.example, mobile 0113 496 0000, matched on a profile lookup.',
+    offLinkedin: 'A post the index placed on a site that is not LinkedIn.',
+    onX: 'A post on X that the index returned and X did not.',
+    otherAddress: 'Held under an address its own link does not open.',
+    insecure: 'A listing at an address that is not https.',
+  };
+  const receipts = [
+    captured(ASHBY, 'job', ROLE, '2026-06-03'),
+    captured(GREENHOUSE, 'job', WAREHOUSE, '2026-06-02'),
+    // The same listing at a second address, word for word.
+    captured(MIRRORED, 'job', ROLE, '2026-06-01'),
+    // Under the name of a published person, and under the name of nobody the account holds.
+    captured(POST, 'post', FARM, '2026-06-04', { author: { name: 'Mae Jemison', role: 'VP of Engineering' } }),
+    captured(COMMENT, 'comment', MIRROR, '2026-05-30', { author: { name: 'Someone Else', role: 'Recruiter at Another Company' } }),
+    captured(citedJob.url, 'job', LISTING, '2026-05-20'),
+    captured('https://jobs.ashbyhq.com/northwind/9c9c', 'job', hidden.otherProvider, '2026-06-02', { provider: 'Another provider' }),
+    captured('https://www.linkedin.com/in/mae', 'profile', hidden.notAnItem, '2026-06-02', { author: { name: 'Mae Jemison' } }),
+    captured('https://forum.example.org/posts/77', 'post', hidden.offLinkedin, '2026-06-02'),
+    captured('https://x.com/maej/status/90', 'post', hidden.onX, '2026-06-02', { author: { name: 'Mae Jemison' } }),
+    captured('https://jobs.ashbyhq.com/northwind/7d7d', 'job', hidden.otherAddress, '2026-06-02', { canonical: 'jobs.ashbyhq.com/northwind/0000' }),
+    captured('http://jobs.ashbyhq.com/northwind/6e6e', 'job', hidden.insecure, '2026-06-02', { canonical: 'jobs.ashbyhq.com/northwind/6e6e' }),
+    captured('https://jobs.ashbyhq.com/northwind/5f5f', 'job', '   ', '2026-06-02'),
+  ];
+  // The record with a finding that cites the job post, and the step of the run that searched for it.
+  const withCaptured = (change: (account: any) => void = () => {}) =>
+    researched((account) => {
+      account.signals.findings.push({ id: 'hiring', title: 'A job post asks for someone to evaluate coding agents', summary: 'The platform group is hiring an engineer whose work includes evaluating coding agents.', kind: 'Tooling', strength: 'weak', people: [], team: 'Platform', sources: [citedJob], ...stamp });
+      account.run.steps.push({ at: '2026-12-07T10:02:35.000Z', label: 'Search the company’s job posts for “failure scenarios”', status: 'done', detail: '3 sources', source: 'Job posts' });
+      change(account);
+    }, JUNE);
+  const bare = withCaptured();
+  const s = withCaptured((account) => void (account.signals.receipts = structuredClone(receipts)));
+
+  // ---- What is read of the record: the items this provider's searches save, each once, the latest
+  // first, with its address, its words and its day. No name and no role is read of any.
+  assert.deepEqual(
+    sourceReceipts({ signals: { receipts } } as any).map((item: any) => [item.kind, item.publisher, item.url, Object.keys(item).sort().join()]),
+    [
+      ['post', 'LinkedIn', POST, 'canonical,date,kind,publisher,text,url'],
+      ['job', 'jobs.ashbyhq.com', ASHBY, 'canonical,date,kind,publisher,text,url'],
+      ['job', 'boards.greenhouse.io', GREENHOUSE, 'canonical,date,kind,publisher,text,url'],
+      ['job', 'LinkedIn', MIRRORED, 'canonical,date,kind,publisher,text,url'],
+      ['comment', 'LinkedIn', COMMENT, 'canonical,date,kind,publisher,text,url'],
+      ['job', 'jobs.ashbyhq.com', citedJob.url, 'canonical,date,kind,publisher,text,url'],
+    ],
+  );
+  assert.deepEqual([sourceReceipts(structuredClone(record)), sourceReceipts({ signals: { receipts: [...receipts, ...receipts] } } as any).length], [[], 6]);
+
+  const at = (path: string) => Object.keys(s.evidence).find((k) => s.evidence[k].path === path);
+  const [ashby, greenhouse, post, comment, listing] = [ASHBY, GREENHOUSE, POST, COMMENT, citedJob.url].map((url) => at(url.replace(/^https:\/\/(www\.)?/, ''))) as string[];
+  assert.ok([ashby, greenhouse, post, comment, listing].every(Boolean));
+  const uncited = [post, ashby, greenhouse, comment];
+  const index = s.searchIndex();
+  const sources = (model: typeof s) => model.searchIndex().filter((entry) => entry.scope === 'sources');
+  const order = s.searchScopes.map(([scope]) => scope);
+  const find = (term: string) => searchOrder(index, term, order).map((entry) => entry.scope + ':' + entry.key);
+  const hit = (key: string) => index.find((entry) => entry.scope === 'sources' && entry.key === key)!;
+
+  // ---- Each one nothing cites is a source of its own, after the sources the account already held, the
+  // latest first. It is named for what it is, with where and when it was published, Enter opens its
+  // record and “Open source” the page itself.
+  assert.deepEqual(sources(s).map((entry) => entry.key), [...sources(bare).map((entry) => entry.key), ...uncited]);
+  assert.deepEqual(uncited.map((k) => [hit(k).title, hit(k).meta, hit(k).href, hit(k).source]), [
+    ['LinkedIn post', 'LinkedIn · 4 Jun 2026', `${base}?evidence=${post}`, POST],
+    ['Job post', 'jobs.ashbyhq.com · 3 Jun 2026', `${base}?evidence=${ashby}`, ASHBY],
+    ['Job post', 'boards.greenhouse.io · 2 Jun 2026', `${base}?evidence=${greenhouse}`, GREENHOUSE],
+    ['LinkedIn comment', 'LinkedIn · 30 May 2026', `${base}?evidence=${comment}`, COMMENT],
+  ]);
+  // The record it opens: where it is, what it is called, the page, the day, the words as they were
+  // captured, and what kind of item they are of. It has no author and no byline.
+  const opened = (k: string) => [s.evidence[k].source, s.evidence[k].label, s.evidence[k].url, s.evidence[k].date, s.evidence[k].type, s.evidence[k].quote, s.evidence[k].context, s.evidence[k].receipt, s.evidence[k].author, s.evidence[k].byline];
+  assert.deepEqual(opened(ashby), ['jobs.ashbyhq.com', 'Job post', ASHBY, '3 Jun 2026', 'Job post', ROLE, '', 'job', undefined, undefined]);
+  assert.deepEqual(opened(greenhouse), ['boards.greenhouse.io', 'Job post', GREENHOUSE, '2 Jun 2026', 'Job post', WAREHOUSE, '', 'job', undefined, undefined]);
+  assert.deepEqual(opened(post), ['LinkedIn', 'LinkedIn post', POST, '4 Jun 2026', 'Post', FARM, '', 'post', undefined, undefined]);
+  assert.deepEqual(opened(comment), ['LinkedIn', 'LinkedIn comment', COMMENT, '30 May 2026', 'Comment', MIRROR, '', 'comment', undefined, undefined]);
+
+  // ---- Found by their words, whatever the case typed, also by words past the first line of a long one.
+  assert.deepEqual(find('measure failure scenarios'), ['sources:' + ashby]);
+  assert.deepEqual(find(' TELEMETRY warehouse '), ['sources:' + greenhouse]);
+  assert.deepEqual(find('regression farm'), ['sources:' + post]);
+  assert.deepEqual(find('artifact mirror'), ['sources:' + comment]);
+  assert.ok(snippet(shownDetail(hit(ashby), 'measure failure scenarios')!, 'measure failure scenarios').includes('measure failure scenarios'));
+  // All of a long text is carried, in lines no longer than any other, and words typed together are
+  // together in one of them wherever a line ends.
+  const lines = [...hit(ashby).details, ...(hit(ashby).more ?? [])];
+  assert.ok(ROLE.length > 1200 && lines.length === 2 && lines.every((line) => line.length <= 1200));
+  for (let from = 0; from + 60 <= ROLE.length; from += 13) assert.ok(lines.some((line) => line.includes(ROLE.slice(from, from + 60))), String(from));
+  // A short one is one line, and is not carried twice.
+  assert.deepEqual([hit(post).details, hit(post).more], [[FARM], undefined]);
+
+  // ---- The job post a finding cites is one row and one record. Its excerpt is still the passage cited
+  // and it still opens on the signal that cites it, under the name the citation gave it. It is found by
+  // the rest of the words the provider captured too.
+  assert.deepEqual(find('ledger of flaky deploys'), ['sources:' + listing]);
+  const { more, ...row } = hit(listing);
+  assert.deepEqual([row, more], [sources(bare).find((entry) => entry.key === listing), [LISTING]]);
+  assert.deepEqual([hit(listing).title, hit(listing).details, hit(listing).href, shownDetail(hit(listing), '')], ['Platform Engineer, Developer Tools', [PASSAGE, citedJob.supports], `${base}?signal=hiring&evidence=${listing}`, PASSAGE]);
+  assert.deepEqual([s.evidence[listing].quote, s.evidence[listing].whole, s.evidence[listing].receipt, bare.evidence[listing].whole, bare.evidence[listing].receipt], [PASSAGE, LISTING, 'job', undefined, undefined]);
+  assert.equal(Object.keys(s.evidence).filter((k) => s.evidence[k].path === 'jobs.ashbyhq.com/northwind/2a2a').length, 1);
+
+  // ---- The same words at a second address are one source, not two: the listing is found once.
+  assert.equal(at('linkedin.com/jobs/view/4100200300'), undefined);
+  assert.equal(index.filter((entry) => JSON.stringify(entry).includes('measure failure scenarios')).length, 1);
+
+  // ---- Nobody is credited. A post saved under a published person's name is not found as hers, is not
+  // on her record and is not among the posts. A name the account does not hold reaches nothing at all.
+  assert.doesNotMatch(JSON.stringify([index.filter((entry) => uncited.includes(entry.key)), uncited.map((k) => s.evidence[k])]), /Mae Jemison|VP of Engineering|Someone Else|Recruiter/);
+  assert.doesNotMatch(JSON.stringify([index, s.evidence]), /Someone Else|Recruiter at Another Company/);
+  assert.ok(!find('mae jemison').some((id) => uncited.some((k) => id === 'sources:' + k)));
+  // Being found makes none of them anything else. Everything the account showed before is as it was.
+  assert.deepEqual(index.filter((entry) => entry.scope !== 'sources'), bare.searchIndex().filter((entry) => entry.scope !== 'sources'));
+  assert.deepEqual([s.posts, s.heldPosts, s.signalKeys(), s.personSignals('mae'), s.unsupported('posts')], [bare.posts, bare.heldPosts, bare.signalKeys(), bare.personSignals('mae'), bare.unsupported('posts')]);
+  for (const held of [...Object.values(s.signals), ...Object.values(s.toolsUsed)] as any[]) assert.ok(!uncited.some((k) => held.evidence.includes(k)));
+  assert.deepEqual(uncited.map((k) => [s.hasRecord('posts', k), s.postHome(k)]), uncited.map(() => [false, undefined]));
+  assert.ok(!Object.values(bare.evidence).some((source: any) => source.receipt));
+
+  // ---- What stays out. Another provider's result, an entry that is no public item, a post the index
+  // placed off LinkedIn or on X, a link that is not the address held, an address that is not https and an
+  // item with no words. No lookup of a person's contact and no step of the run is searched either.
+  const drawn = JSON.stringify([index, s.evidence]);
+  for (const [name, words] of Object.entries(hidden)) assert.ok(!drawn.includes(words), name);
+  assert.doesNotMatch(drawn, /@northwind\.example|496 0000|Search the company’s job posts|northwind\/(9c9c|7d7d|0000|6e6e|5f5f)|forum\.example\.org|status\/90/);
+  assert.deepEqual(['linkedin.com/in/mae', 'x.com/maej/status/90', 'forum.example.org/posts/77', 'jobs.ashbyhq.com/northwind/5f5f'].map(at), [undefined, undefined, undefined, undefined]);
+
+  // ---- A capture longer than a receipt holds is read no further than one, and no text in the index
+  // outgrows its allowance.
+  const long = withCaptured((account) => void (account.signals.receipts = [captured('https://jobs.ashbyhq.com/northwind/1b1b', 'job', 'depot '.repeat(2000), '2026-06-02')]));
+  const big = sources(long).find((entry) => long.evidence[entry.key].path === 'jobs.ashbyhq.com/northwind/1b1b')!;
+  const carried = [...big.details, ...(big.more ?? [])];
+  assert.ok(long.evidence[big.key].quote.length <= 4000 && carried.length <= 4 && carried.every((line) => line.length <= 1200));
 });
 
 test('agentic tools are one record per tool and team, labelled by how far their sources go', () => {

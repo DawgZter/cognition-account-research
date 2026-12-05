@@ -52,6 +52,8 @@ import {
 // carried by what it was recorded on: the agent's own rule, word for word.
 import { leadOf, ranked, rankedLead, reasonStands, retiredSupport } from './finding-end.ts';
 import { holderKey, independent, outreachPostWithheld, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
+// The job posts and the LinkedIn posts and comments a search of the provider's index returned, for account search.
+import { sourceReceipts, type CapturedSource } from './source-receipts.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
 import { domainLogo, logoClient } from './domain.ts';
@@ -630,6 +632,58 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     })
     .map(shownOutreach)
     .filter((entry): entry is NonNullable<ReturnType<typeof shownOutreach>> => entry !== null);
+
+  // ---------------------------------------------------------------- Other sources a search returned
+  // What the run's searches of the provider's index returned (sourceReceipts in lib/source-receipts.ts),
+  // for account search: a job post of the company's, and a LinkedIn post or comment. They are read after
+  // everything above, and change none of it.
+  //
+  // One the account already holds as a source keeps that one record: its excerpt stays the passage it is
+  // cited for, and its name and its author stay what the citation gave it. It gains the words the provider
+  // captured (`whole`), which search finds it by, and `receipt` says what kind of item they are of. A
+  // comment answers somebody else, whose words the account does not hold, and is marked as a reply is.
+  //
+  // One nothing cites becomes a source of its own: the captured words, the address they open and the day,
+  // named for what it is. It has no author. The name a receipt carries is not read, since nothing on the
+  // record ties it to a person here, so a post is nobody's and a job post is the page it is on. The same
+  // words captured at a second address, as a listing posted twice is, are one source: the first of them,
+  // and a cited one before any other. Such a source is part of nothing else. No signal or tool rests on
+  // it, it is not among the posts, and it is on no page or list. It is there to be found and opened.
+  const captured = sourceReceipts(account);
+  const capturedNames: Record<CapturedSource['kind'], { label: string; type: string }> = {
+    job: { label: 'Job post', type: relationWords.job_posting },
+    post: { label: 'LinkedIn post', type: 'Post' },
+    comment: { label: 'LinkedIn comment', type: 'Comment' },
+  };
+  const citedAs = (item: CapturedSource) => postDates.get(item.canonical)?.key ?? citedAt.get(item.canonical);
+  const wordsOf = (item: CapturedSource) => item.kind + '|' + item.text.replace(/\s+/g, ' ').toLowerCase();
+  const wordsHeld = new Set<string>();
+  for (const item of captured) {
+    const known = citedAs(item);
+    if (!known) continue;
+    wordsHeld.add(wordsOf(item));
+    if (evidence[known].whole === undefined) Object.assign(evidence[known], { whole: item.text, receipt: item.kind }, item.kind === 'comment' ? { reply: true } : {});
+  }
+  for (const item of captured) {
+    const key = 'src-' + hash(item.canonical + '|' + item.text);
+    if (citedAs(item) || wordsHeld.has(wordsOf(item)) || evidence[key]) continue;
+    wordsHeld.add(wordsOf(item));
+    const when = stated(item.date, '', readDay);
+    evidence[key] = {
+      source: item.publisher,
+      label: capturedNames[item.kind].label,
+      path: item.canonical,
+      url: item.url,
+      date: when.date,
+      when: when.when,
+      dateText: when.text,
+      type: capturedNames[item.kind].type,
+      quote: item.text,
+      context: '',
+      receipt: item.kind,
+      ...(item.kind === 'comment' ? { reply: true } : {}),
+    };
+  }
 
   // ---------------------------------------------------------------- Org chart
   const card = (row: OrgRow, tag?: string): TierCard => {

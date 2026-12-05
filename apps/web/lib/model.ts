@@ -13,6 +13,10 @@ type Query = Record<string, string | null | undefined>;
 export type Dataset = {
   account: any;
   people: Rec;
+  // Every source the account holds, by key. A record that carries `receipt` holds words a provider
+  // captured of a job post or of a LinkedIn post or comment (lib/source-receipts.ts): as `whole` beside
+  // the passage it is cited for, or, where nothing cites it, as its `quote`, with no author. One nothing
+  // cites is found by account search and opens as a source. It is on no page and no list.
   evidence: Rec;
   signals: Rec;
   toolsUsed: Rec;
@@ -233,6 +237,23 @@ const allScopes: [string, string][] = [
 // so a post is searched whole, and a page's passage is never what makes the index large.
 const SEARCH_TEXT = 1200;
 const searchLine = (text: unknown) => (typeof text === 'string' ? text : '').replace(/\s+/g, ' ').trim().slice(0, SEARCH_TEXT);
+// A text that runs past one line of the index, as the lines that carry all of it. What a provider
+// captured of a job post or a LinkedIn post is several times a line. The first line is the one
+// searchLine gives. Each one after starts at a word a little before the last one ended, so words typed
+// together are together in one of them wherever a line ends.
+const SEARCH_OVERLAP = 120;
+function searchLines(text: unknown): string[] {
+  const flat = (typeof text === 'string' ? text : '').replace(/\s+/g, ' ').trim();
+  const lines: string[] = [];
+  for (let from = 0; from < flat.length; ) {
+    const to = from + SEARCH_TEXT;
+    lines.push(flat.slice(from, to));
+    if (to >= flat.length) break;
+    const word = flat.lastIndexOf(' ', to - SEARCH_OVERLAP) + 1;
+    from = word > from ? word : to - SEARCH_OVERLAP;
+  }
+  return lines;
+}
 
 // ---------------------------------------------------------------- One account
 export function createModel(data: Dataset) {
@@ -779,6 +800,9 @@ export function createModel(data: Dataset) {
     const face = (k: string) => ({ photo: portrait(k) ?? undefined, initials: initials(people[k].name) });
     // The whole of a post, where the account holds more of it than the passage it is cited for.
     const whole = (k: string): string[] => {
+      // What a provider captured of a job post or a LinkedIn post is carried in full, as the lines past
+      // the one the row already shows: beside the passage it is cited for, or after its own first line.
+      if (evidence[k].receipt) return searchLines(evidence[k].whole ?? evidence[k].quote).filter((line) => line !== searchLine(evidence[k].quote));
       const text = searchLine(evidence[k].whole);
       return text && text !== searchLine(evidence[k].quote) ? [text] : [];
     };
@@ -884,7 +908,8 @@ export function createModel(data: Dataset) {
       // Every other source the account holds: a page, a repository file, a job post, a talk, what the
       // press or a vendor wrote. It is found by the passage it is cited for and by what that passage
       // supports, under the name the pages give it, with where and when it was published. Enter opens
-      // it where it is read, and “Open source” the page it was read from.
+      // it where it is read, and “Open source” the page it was read from. What a provider captured of
+      // a job post or a LinkedIn post that nothing cites is one of these too, found by its own words.
       ...Object.keys(evidence)
         .filter((k) => !elsewhere.has(k))
         .map((k): SearchEntry => {
