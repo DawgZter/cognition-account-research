@@ -387,7 +387,10 @@ test('each turn records only as what it was started for: a re-evaluation’s tur
     // ---- While it is open, only its own turn records in it
     // Held in code: a call that carries no id, as from a session on another channel, and one that carries
     // another, as from a research turn that ended late, record nothing.
-    const NOT_ITS_TURN = /^No research run is open for late\.example\.com\. A re-evaluation of the saved record is open, and only its own turn records in it\.$/;
+    // Each refusal is checked as the whole of the error's own message: assert.rejects puts a pattern to
+    // the error as a string, which begins with its name.
+    const says = (pattern) => (error) => (assert.match(error.message, pattern), true);
+    const NOT_ITS_TURN = says(/^No research run is open for late\.example\.com\. A re-evaluation of the saved record is open, and only its own turn records in it\.$/);
     await assert.rejects(recommend(M, daraLead(held)), NOT_ITS_TURN);
     await assert.rejects(recommendAs(first)(M, daraLead(held)), NOT_ITS_TURN);
     await assert.rejects(recommendAs('never-asked-for')(M, daraLead(held)), NOT_ITS_TURN);
@@ -398,7 +401,7 @@ test('each turn records only as what it was started for: a re-evaluation’s tur
     await updateAccount(M, (account) => void (account.reevaluation = { ...account.reevaluation, startedAt: new Date(Date.now() - signals.REEVALUATION_OPEN_MS).toISOString() }));
     let account = await readAccount(M);
     assert.deepEqual([account.reevaluation.id, account.reevaluation.closedAt, signals.reevaluating(account)], [asked.id, undefined, false]);
-    const OVER = /^This turn was asked to re-evaluate late\.example\.com, and that re-evaluation is over: its turn was closed, or its time ran out\. Nothing was recorded, and what the account holds now stands\. Ask for the re-evaluation again\.$/;
+    const OVER = says(/^This turn was asked to re-evaluate late\.example\.com, and that re-evaluation is over: its turn was closed, or its time ran out\. Nothing was recorded, and what the account holds now stands\. Ask for the re-evaluation again\.$/);
     await assert.rejects(late(M, daraLead(held)), OVER);
 
     // ---- Research is admitted, and the old turn is still running
@@ -412,7 +415,7 @@ test('each turn records only as what it was started for: a re-evaluation’s tur
     account = await readAccount(M);
     assert.deepEqual([account.outreach, account.reevaluation.recordedAt, account.run.id, account.run.status], [undefined, undefined, admitted.run.id, 'running']);
     // A turn started for the run before this one is refused as well, and so is an id nothing was started for.
-    const OTHER_RUN = /^This turn was started for another run of late\.example\.com than the one open now, and records nothing in it\.$/;
+    const OTHER_RUN = says(/^This turn was started for another run of late\.example\.com than the one open now, and records nothing in it\.$/);
     await assert.rejects(recommendAs(first)(M, daraLead(held)), OTHER_RUN);
     await assert.rejects(recommendAs('never-asked-for')(M, daraLead(held)), OTHER_RUN);
     assert.equal((await readAccount(M)).outreach, undefined);
@@ -435,7 +438,7 @@ test('each turn records only as what it was started for: a re-evaluation’s tur
     await assert.rejects(late(M, daraLead(held)), OVER);
     await close(M);
     // With nothing open, a call with no id is told what it always was.
-    await assert.rejects(recommend(M, daraLead(held)), /^No research run is open for late\.example\.com\.$/);
+    await assert.rejects(recommend(M, daraLead(held)), says(/^No research run is open for late\.example\.com\.$/));
     await assert.rejects(late(M, daraLead(held)), OVER);
     assert.equal((await readAccount(M)).outreach.person, LEE);
   } finally {
