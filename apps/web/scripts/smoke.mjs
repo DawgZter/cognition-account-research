@@ -84,7 +84,16 @@ await expectRedirect('/index.html?account=halden-freight&tab=people&id=marcus&dr
 await expectRedirect('/index.html?account=halden-freight&tab=activity&id=replay', '/halden-freight/activity/replay');
 await expectRedirect('/org-chart.html?account=halden-freight&id=marcus', '/halden-freight/org/marcus');
 await expectRedirect('/halden-freight/intent/seats', '/halden-freight/tools/devin');
-for (const path of ['/halden-freight/nope', '/halden-freight/nope/deeper', '/halden-freight/people/marcus/extra', '/halden-freight/people/constructor', '/halden-freight/posts/queue', '/halden-freight?evidence=missing', '/halden-freight?signal=missing', '/halden-freight?person=missing', '/halden-freight?post=build', '/halden-freight/intent/missing']) {
+// Posts have no tab and no list. An address that named one lands on the post as a source of the record
+// that rests on it: a signal, failing that a tool, and failing both the Signals list.
+await expectRedirect('/halden-freight/posts', '/halden-freight/signals');
+await expectRedirect('/halden-freight/posts/dates', '/halden-freight/signals/deadline?evidence=dates');
+await expectRedirect('/halden-freight/posts/factory', '/halden-freight/tools/factory?evidence=factory');
+await expectRedirect('/halden-freight/posts/metric', '/halden-freight/signals?evidence=metric');
+await expectRedirect('/halden-freight/signals?post=dates&filter=x&author=priya', '/halden-freight/signals/deadline?evidence=dates');
+await expectRedirect('/halden-freight?post=dates', '/halden-freight?signal=deadline&evidence=dates');
+await expectRedirect('/halden-freight?signal=staffing&post=blog', '/halden-freight?signal=staffing&evidence=blog');
+for (const path of ['/halden-freight/nope', '/halden-freight/nope/deeper', '/halden-freight/people/marcus/extra', '/halden-freight/people/constructor', '/halden-freight/posts/queue', '/halden-freight?evidence=missing', '/halden-freight?signal=missing', '/halden-freight?person=missing', '/halden-freight?post=build', '/halden-freight/signals?post=build', '/halden-freight/intent/missing']) {
   const response = await fetch(origin + path, { redirect: 'follow' });
   const html = await response.text();
   // Next streams the not-found view for dynamic routes, so the link can arrive in the page payload.

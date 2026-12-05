@@ -382,11 +382,11 @@ export const SignalHead = ({ owner }: { owner?: boolean }) => (
 // An account that researches a section and holds nothing in it says why in its own words.
 export const NoSignals = () => <p className="blank">{model().unsupported('intent') ?? model().account.emptySignals ?? 'No signals recorded.'}</p>;
 export const NoTools = () => <p className="blank">{model().unsupported('tools') ?? model().account.emptyTools ?? 'No confirmed tool'}</p>;
-export const NoPosts = () => <p className="blank">{model().unsupported('posts') ?? 'No posts recorded.'}</p>;
 
 // ---------------------------------------------------------------- Posts
-// Where a post appeared. On X that is the account it is on, which the post's own address names where the
-// account holds no handle for its author (sourceHandle in lib/model.ts). With no account to give, the
+// A post has no row and no list of its own. It is read on the signal or the tool that rests on it, where
+// this says where it appeared. On X that is the account it is on, which the post's own address names where
+// the account holds no handle for its author (sourceHandle in lib/model.ts). With no account to give, the
 // narrow layout's label is the word alone.
 export const Via = ({ k }: { k: string }) => {
   const { evidence, sourceHandle, sourceKind } = model();
@@ -397,73 +397,6 @@ export const Via = ({ k }: { k: string }) => {
       {sourceKind(k) === 'x' && <span className="via-label">{handle ? 'X · ' : 'X'}</span>}
       {sourceKind(k) === 'x' ? handle : evidence[k].source}
     </span>
-  );
-};
-export const ToolPill = ({ k }: { k: string }) => {
-  const match = model().postTool(k);
-  return match ? <Pill tone={match[1].signal === 'Pilot' ? 'amber' : ''}>{match[1].name}</Pill> : null;
-};
-// What a post bears on: the tool it mentions, or the top signal it is cited by.
-const PostTag = ({ k }: { k: string }) => {
-  const { postTool, signals, topKey } = model();
-  return postTool(k) ? <ToolPill k={k} /> : signals[topKey()]?.evidence.includes(k) ? <TopTag /> : null;
-};
-// The Posts tab has room for who is speaking and what the post bears on. The overview's compact row has neither.
-export function PostRow({ k, compact, selected, keep, sheet }: Ctx & { k: string; compact?: boolean; selected?: string }) {
-  const { evidence, people, sheetHref, sourceOpen, to } = model();
-  const s = evidence[k];
-  const href = sheet ? sheetHref({ post: k }) : to('posts', k, keep);
-  const byline = (
-    <>
-      <span className="name">{people[s.author].name}</span>
-      {!compact && <Role k={s.author} />}
-      <Via k={k} />
-      <span className="grow" />
-      {!compact && <PostTag k={k} />}
-      <When date={s.date} />
-    </>
-  );
-  const text = (
-    <Stay className="stretch post-text" href={href} swap={Boolean(selected)} aria-current={selected === k ? 'true' : undefined}>
-      {s.quote}
-    </Stay>
-  );
-  const tools = <RowTools href={href} swap={Boolean(selected)} source={sourceOpen(k, srcHref(k, keep)).href} />;
-  return compact ? (
-    <li className={'row rowlink post compact' + (selected === k ? ' selected' : '')}>
-      <div className="byline">
-        <Portrait k={s.author} size={28} />
-        {byline}
-      </div>
-      {text}
-      {tools}
-    </li>
-  ) : (
-    <li className={'row rowlink post' + (selected === k ? ' selected' : '')}>
-      <Portrait k={s.author} />
-      <div className="post-body">
-        <div className="byline">{byline}</div>
-        {text}
-      </div>
-      {tools}
-    </li>
-  );
-}
-// On a person's own page the author is already named, so the row leads with where it was posted.
-export const OwnPostRow = ({ k, keep }: Ctx & { k: string }) => {
-  const { evidence, sourceOpen, to } = model();
-  return (
-    <li className="row rowlink post compact">
-      <div className="byline">
-        <Via k={k} />
-        <span className="grow" />
-        <When date={evidence[k].date} />
-      </div>
-      <Link className="stretch post-text" href={to('posts', k)} prefetch={false}>
-        {evidence[k].quote}
-      </Link>
-      <RowTools href={to('posts', k)} source={sourceOpen(k, srcHref(k, keep)).href} jump />
-    </li>
   );
 };
 
@@ -749,9 +682,9 @@ function Sheet({ closeHref, back, depth, kind, focusKey, tabs, steps, children }
     </Overlay>
   );
 }
-// The overview keeps its open layers in the address: a source sits on a post, a post on a person, a person
-// on a signal. The layer under the top one is where the back link leads.
-const layerKind: Record<string, string> = { signal: 'Signal', person: 'Person', post: 'Post', evidence: 'Source' };
+// The overview keeps its open layers in the address: a source sits on a person, a person on a signal. The
+// layer under the top one is where the back link leads.
+const layerKind: Record<string, string> = { signal: 'Signal', person: 'Person', evidence: 'Source' };
 function overviewFrame(state: SheetState): Frame {
   const { sheetHref, sheetLabel, to } = model();
   const { top, under, below } = sheetStack(state);
@@ -899,7 +832,6 @@ type SignalNav = {
   at: (k: string, view?: string) => string;
   source: (k: string, key: string) => string;
   person?: (k: string, person: string) => string;
-  post?: (k: string, key: string) => string;
 };
 const signalOnOverview = (): SignalNav => {
   const { sheetHref, to } = model();
@@ -908,7 +840,6 @@ const signalOnOverview = (): SignalNav => {
     at: (k, view) => sheetHref({ signal: k, view }),
     source: (k, key) => sheetHref({ signal: k, evidence: key }),
     person: (k, person) => sheetHref({ signal: k, person }),
-    post: (k, key) => sheetHref({ signal: k, post: key }),
   };
 };
 const signalOnIntent = (): SignalNav => {
@@ -1046,9 +977,9 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
                   <span className="grow" />
                   <When date={evidence[key].date} />
                 </div>
-                {/* A post the signal cites beyond its first source opens the post itself. One saved with no
-                    address opens where it did: the post on the overview, its source record on Signals. */}
-                <ToSource className="stretch post-text" k={key} href={nav.post ? nav.post(k, key) : nav.source(k, key)}>
+                {/* A post the signal rests on is one of its sources, and opens the post itself. One saved with
+                    no address opens its own record, layered on this signal, on the overview and on Signals. */}
+                <ToSource className="stretch post-text" k={key} href={nav.source(k, key)}>
                   {evidence[key].quote}
                 </ToSource>
               </li>
@@ -1067,7 +998,8 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
 export const SignalSheet = ({ k, view }: { k: string; view?: string }) => <SignalInspector k={k} view={view} nav={signalOnIntent()} />;
 
 // ------------------------------------------------ Person
-type PersonNav = { at: (person: string) => string; source: (key: string) => string; post: (key: string) => string; postLeaves?: boolean };
+// `signal` is where one of the person's signals opens from here. `signalLeaves` marks it as another page.
+type PersonNav = { at: (person: string) => string; source: (key: string) => string; signal: (key: string) => string; signalLeaves?: boolean };
 // `from` is the signal the person was opened from on the overview. Their draft is then written from it.
 // What an account records about a person beyond the fields every account has, such as the department and
 // tier a provider places them in. A row with no value says what is not known instead of leaving a gap.
@@ -1102,10 +1034,12 @@ export const StatedManager = ({ line, at }: { line: StatedLine; at?: (person: st
   );
 };
 function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: ReactNode; from?: DraftOrigin }) {
-  const { account, draftChannel, draftHref, evidence, hasDraft, orgRoot, people, posts, reportsOf, signals, sourceKind, to, topKey } = model();
+  const { account, draftChannel, draftHref, hasDraft, orgRoot, people, personSignals, reportsOf, signalWhen, signals, sourceKind, sourceName, to, topKey } = model();
   const p = people[k],
     reports = reportsOf(k);
-  const own = posts.filter((key) => evidence[key].author === k);
+  // The signals about this person and the ones that rest on something they wrote. What they posted is
+  // read there, on the signal it supports, and is not listed apart.
+  const own = personSignals(k);
   const lead = draftChannel(k);
   // A found value copies on click. One with no value says how its lookup stands, in a word or two.
   const contact = (field: 'email' | 'phone', label: string) => {
@@ -1186,18 +1120,20 @@ function PersonBody({ k, nav, more, from }: { k: string; nav: PersonNav; more?: 
         ]}
       />
       {own.length > 0 && (
-        <SheetSec title="Posts" n={own.length}>
+        <SheetSec title="Signals" n={own.length}>
           <ul className="sheet-card">
             {own.map((key) => (
               <li className="rel rowlink" key={key}>
-                <div className="byline">
-                  <span className="name">{sourceKind(key) === 'x' ? 'X' : evidence[key].source}</span>
-                  {signals[topKey()]?.evidence.includes(key) && <TopTag />}
+                <div className="rel-line">
+                  {key === topKey() && <TopTag />}
+                  <span className="quiet">
+                    {signalWhen(key)} · {sourceName(signals[key].evidence[0])}
+                  </span>
                   <span className="grow" />
-                  <When date={evidence[key].date} />
+                  <Line name="right" className="chev" />
                 </div>
-                <Go className="stretch post-text" href={nav.post(key)} page={nav.postLeaves}>
-                  {evidence[key].quote}
+                <Go className="stretch rel-title" href={nav.signal(key)} page={nav.signalLeaves}>
+                  {signals[key].title}
                 </Go>
               </li>
             ))}
@@ -1220,7 +1156,7 @@ function OverviewPerson({ state }: { state: SheetState }) {
   const nav: PersonNav = {
     at: (person) => sheetHref({ ...under, person }),
     source: (key) => sheetHref({ ...under, person: k, evidence: key }),
-    post: (key) => sheetHref({ ...under, person: k, post: key }),
+    signal: (key) => sheetHref({ signal: key }),
   };
   return (
     <Sheet {...overviewFrame(state)} focusKey={'person:' + k} steps={buyingGroup.includes(k) ? <SheetStepper keys={buyingGroup} k={k} href={nav.at} /> : null}>
@@ -1241,116 +1177,14 @@ function OverviewPerson({ state }: { state: SheetState }) {
   );
 }
 // The org chart opens the same person inspector and steps through the chart in reading order. `keep` is the
-// tab's filter, carried through every address the inspector uses. A post leaves for the Posts tab.
+// tab's filter, carried through every address the inspector uses. A signal leaves for the Signals tab.
 export function PersonSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: string[] }) {
   const { to } = model();
   const at = (person: string) => to('org', person, keep);
-  const nav: PersonNav = { at, source: (key) => to('org', k, { ...keep, evidence: key }), post: (key) => to('posts', key), postLeaves: true };
+  const nav: PersonNav = { at, source: (key) => to('org', k, { ...keep, evidence: key }), signal: (key) => to('intent', key), signalLeaves: true };
   return (
     <Sheet closeHref={to('org', null, keep)} focusKey={'person:' + k} kind="Person" steps={<SheetStepper keys={keys} k={k} href={at} />}>
       <PersonBody k={k} nav={nav} />
-    </Sheet>
-  );
-}
-
-// ------------------------------------------------ Post
-type PostNav = { source: string; author: string; signal: (key: string) => string; leaves?: boolean };
-function PostBody({ k, nav, more }: { k: string; nav: PostNav; more?: ReactNode }) {
-  const { account, age, draftChannel, draftHref, evidence, hasDraft, people, postTool, signalKeys, signals, sourceUrl, to } = model();
-  const s = evidence[k],
-    p = people[s.author],
-    tool = postTool(k);
-  const linked = signalKeys().filter((key) => signals[key].evidence.includes(k));
-  // The channel is the one that can reach the author, as on their profile, wherever the post itself appeared.
-  const channel = draftChannel(s.author);
-  return (
-    <>
-      <div className="sheet-head">
-        <div className="sheet-id">
-          <Portrait k={s.author} size={44} />
-          <div>
-            <div className="sheet-name">
-              <h2 id="sheet-title">{p.name}</h2>
-              <Role k={s.author} />
-            </div>
-            <p className="quiet">
-              {p.title} · {account.name}
-            </p>
-          </div>
-        </div>
-        <p className="sheet-quote">{s.quote}</p>
-        <div className="sheet-actions">
-          <OpenSource k={k} href={nav.source} />
-          {hasDraft(s.author) && (
-            <Link className="btn lg" href={draftHref(s.author, { post: k }, channel)}>
-              {draftLabel[channel]}
-            </Link>
-          )}
-          <CopyLink />
-        </div>
-      </div>
-      <SheetFields
-        rows={[
-          ['Author', <SheetWho k={s.author} href={nav.author} page={nav.leaves} note={firstSentence(p.short)} key="a" />],
-          // Where “Open source” leaves for the post itself, this row is the way to the source's own record.
-          ['Source', <SourceWhere k={k} size={13} href={sourceUrl(k) ? nav.source : undefined} key="s" />],
-          ['Posted', <span key="d">{s.date} <span className="quiet">· {age(s.date)} before the snapshot</span></span>],
-          tool && ['Tool', <Link className="link" href={to('tools', tool[0])} key="t">{tool[1].name}</Link>],
-          linked.length > 0 && [
-            linked.length > 1 ? 'Signals' : 'Signal',
-            <span className="stacked" key="l">
-              {linked.map((key) => (
-                <Go className="link" href={nav.signal(key)} page={nav.leaves} key={key}>
-                  {signals[key].title}
-                </Go>
-              ))}
-            </span>,
-          ],
-          s.context && ['Notes', s.context],
-        ]}
-      />
-      {more}
-    </>
-  );
-}
-function OverviewPost({ state }: { state: SheetState }) {
-  const { evidence, overviewPosts, sheetHref, to } = model();
-  const k = state.post!;
-  const under: SheetState = { signal: state.signal, person: state.person };
-  const alone = !state.signal && !state.person;
-  const nav: PostNav = {
-    source: sheetHref({ ...under, post: k, evidence: k }),
-    author: sheetHref({ person: evidence[k].author }),
-    signal: (key) => sheetHref({ signal: key }),
-  };
-  return (
-    <Sheet {...overviewFrame(state)} focusKey={'post:' + k} steps={alone ? <SheetStepper keys={overviewPosts()} k={k} href={(key) => sheetHref({ post: key })} /> : null}>
-      <PostBody
-        k={k}
-        nav={nav}
-        more={
-          <p className="sheet-note">
-            <Link className="link" href={to('posts', k)}>
-              Open in Signals
-            </Link>
-          </p>
-        }
-      />
-    </Sheet>
-  );
-}
-// On the Posts tab the inspector steps through the filtered list. The author and any signal are other pages.
-export function PostSheet({ k, keep, keys }: Ctx & { k: string; keys?: string[] }) {
-  const { evidence, posts, to } = model();
-  const nav: PostNav = {
-    source: to('posts', k, { ...keep, evidence: k }),
-    author: to('people', evidence[k].author),
-    signal: (key) => to('intent', key),
-    leaves: true,
-  };
-  return (
-    <Sheet closeHref={to('posts', null, keep)} focusKey={'post:' + k} kind="Post" steps={<SheetStepper keys={keys ?? posts} k={k} href={(key) => to('posts', key, keep)} />}>
-      <PostBody k={k} nav={nav} />
     </Sheet>
   );
 }
@@ -1359,6 +1193,8 @@ export function PostSheet({ k, keep, keys }: Ctx & { k: string; keys?: string[] 
 // A source is the record of one page: where it is, when it was published, the passage it is cited for and
 // what that passage supports. The sample's sources are saved snapshots, so their path is shown as text. A
 // source read from the web for a researched account has a page behind it, and links to it.
+// A post is a source like any other and has no inspector of its own: it opens here, on the signal or the
+// tool that rests on it, with its author, its words and everything it is used in.
 type Use = { href: string; label: string; where: string; page?: boolean };
 function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: Use[] }) {
   const { evidence, sourceName } = model();
@@ -1419,11 +1255,10 @@ function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: U
   );
 }
 function OverviewSource({ state }: { state: SheetState }) {
-  const { evidence, people, posts, sheetHref, signalKeys, signals, to, toolsUsed } = model();
+  const { evidence, people, sheetHref, signalKeys, signals, to, toolsUsed } = model();
   const k = state.evidence!,
     s = evidence[k];
   const uses: Use[] = [
-    ...(posts.includes(k) && state.post !== k ? [{ href: sheetHref({ post: k }), label: 'Post by ' + people[s.author].name, where: tabLabel.posts }] : []),
     ...signalKeys()
       .filter((key) => signals[key].evidence.includes(k) && state.signal !== key)
       .map((key) => ({ href: sheetHref({ signal: key }), label: signals[key].title, where: tabLabel.intent })),
@@ -1440,14 +1275,11 @@ function OverviewSource({ state }: { state: SheetState }) {
 // On a tab or a person's page a source opens over the list, or as a layer on the open record. `back` is that
 // record. Everything the source is used in is another page from here, apart from the record under it.
 export function SourceSheet({ k, closeHref, back }: { k: string; closeHref: string; back?: Back }) {
-  const { evidence, people, posts, signalKeys, signals, to, toolsUsed } = model();
+  const { evidence, people, signalKeys, signals, to, toolsUsed } = model();
   const s = evidence[k];
-  // The record this source is layered on is not listed among its uses: a signal by its address, and a
-  // post, which opens over its list, by the post its address names.
+  // The record this source is layered on is not listed among its uses.
   const under = back?.href.split('?')[0];
-  const underPost = new URLSearchParams(back?.href.split('?')[1] ?? '').get('post');
   const uses: Use[] = [
-    ...(posts.includes(k) && underPost !== k ? [{ href: to('posts', k), label: 'Post by ' + people[s.author].name, where: tabLabel.posts }] : []),
     ...signalKeys()
       .filter((key) => signals[key].evidence.includes(k))
       .map((key) => ({ href: to('intent', key), label: signals[key].title, where: tabLabel.intent })),
@@ -2064,11 +1896,10 @@ function Suggested({ o, selected }: { o: Suggestion; selected?: string }) {
 }
 
 // ------------------------------------------------ Overview
-// The overview shows the top layer of its address: a signal, the person behind it, a post or a saved source.
+// The overview shows the top layer of its address: a signal, the person behind it or a saved source.
 export function OverviewSheet({ state }: { state: SheetState }) {
   const { top } = sheetStack(state);
   if (top === 'evidence') return <OverviewSource state={state} />;
-  if (top === 'post') return <OverviewPost state={state} />;
   if (top === 'person') return <OverviewPerson state={state} />;
   if (top === 'signal') return <SignalInspector k={state.signal!} view={state.view} nav={signalOnOverview()} />;
   return null;

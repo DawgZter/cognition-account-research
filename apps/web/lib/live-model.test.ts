@@ -268,7 +268,7 @@ test('while research runs, only a contact lookup that is out is busy, and the pa
 test('a section nothing collects is empty and says so, and nothing is borrowed from the sample', () => {
   // Intent, agentic tools and posts are not collected for a researched account. Each holds nothing.
   for (const set of [m.signals, m.toolsUsed, m.workflows, m.vendors, m.evidence]) assert.deepEqual(set, {});
-  assert.deepEqual([m.posts, m.categories, m.intentKeys(), m.overviewPosts(), m.confirmedTools(), m.unverifiedTools(), m.postAuthors()], [[], [], [], [], [], [], []]);
+  assert.deepEqual([m.posts, m.heldPosts, m.categories, m.intentKeys(), m.confirmedTools(), m.unverifiedTools()], [[], [], [], [], [], []]);
   assert.deepEqual(m.toolResults(''), { cards: [], loose: [], vendorMatches: [] });
   assert.equal(m.topKey(), undefined);
   // Each says so in the same few words, under a heading that already names the section. A section that
@@ -280,7 +280,7 @@ test('a section nothing collects is empty and says so, and nothing is borrowed f
   // No record of the sample's opens under this account: not its tools, its people, its signals or its replay.
   for (const [name, set] of [['tools', sample.toolsUsed], ['tools', sample.workflows], ['tools', sample.vendors], ['intent', sample.signals], ['people', sample.people], ['activity', sample.runs]] as const)
     for (const key of Object.keys(set)) assert.equal(m.hasRecord(name, key), false, name + '/' + key);
-  for (const key of sample.posts) assert.equal(m.hasRecord('posts', key), false, key);
+  for (const key of sample.heldPosts) assert.equal(m.hasRecord('posts', key), false, key);
   assert.deepEqual([m.hasRecord('tools', 'comparisons'), m.hasRecord('activity', 'replay'), m.replayRun], [false, false, undefined]);
   // Nothing is drafted for a person the account holds no outreach for, and there is no rep to sign it.
   assert.deepEqual([m.account.rep, m.account.openSeat, Object.keys(m.people).some((k) => m.hasDraft(k))], [undefined, null, false]);
@@ -524,9 +524,13 @@ test('signals are listed strongest first and then by date, each with every sourc
   assert.deepEqual(s.searchScopes.map(([scope]) => scope), ['signals', 'people', 'posts', 'tools', 'org', 'facts']);
   assert.deepEqual(s.runFor('run-2').outputs, [['people', 'annie'], ['people', 'mae'], ['intent', 'queue'], ['intent', 'java-8'], ['tools', 'cursor-like--company-wide'], ['tools', 'cloud-agent--platform']]);
   for (const [name, record] of s.runFor('run-2').outputs) assert.ok(s.hasRecord(name, record), name + '/' + record);
-  // Nothing is said to be uncollected once it is. Posts have no tab of their own: a published person's
-  // own post that a finding or a tool cites is listed once, under Signals and on their page.
-  assert.deepEqual([s.unsupported('intent'), s.unsupported('tools'), s.unsupported('posts'), s.posts], [undefined, undefined, undefined, [key('x.com/maej/status/18')]]);
+  // Nothing is said to be uncollected once it is. Posts have no tab and no list of their own: a published
+  // person's own post is read as a source of the finding or the tool that cites it. Mae's is a source of
+  // the Java 8 signal, which is one of her signals, and an address that named the post opens it there.
+  const post18 = key('x.com/maej/status/18');
+  assert.deepEqual([s.unsupported('intent'), s.unsupported('tools'), s.unsupported('posts'), s.posts, s.heldPosts], [undefined, undefined, undefined, [post18], [post18]]);
+  assert.deepEqual([s.postHome(post18), s.to('posts', post18), s.postSheetHref(post18)], [{ section: 'signals', key: 'java-8' }, `${base}/signals/java-8?evidence=${post18}`, `${base}?signal=java-8&evidence=${post18}`]);
+  assert.deepEqual([s.personSignals('mae'), s.personSignals('annie'), s.relatedPosts('java-8')], [['java-8'], [], [post18]]);
   assert.deepEqual(s.tabs, tabs);
 });
 
@@ -580,9 +584,10 @@ test('every source a signal cites opens its own page from the signal’s sheet, 
     });
   const at = (model: any, path: string) => Object.keys(model.evidence).find((k) => model.evidence[k].path === path)!;
   // Where a source's row or card on the signal's sheet led before, and still leads for a source with no
-  // page: the source layered on the signal on the overview, the post layered on it there, and the source
-  // layered on the signal on the Signals tab.
-  const records = (model: any, k: string): string[] => [model.sheetHref({ signal: 'java-8', evidence: k }), model.sheetHref({ signal: 'java-8', post: k }), model.to('intent', 'java-8', { evidence: k })];
+  // page: the source layered on the signal on the overview, and the source layered on the signal on the
+  // Signals tab. A post is a source like the rest, so it is layered the same way, also where an old
+  // address still names it as a post.
+  const records = (model: any, k: string): string[] => [model.sheetHref({ signal: 'java-8', evidence: k }), model.postSheetHref(k, { signal: 'java-8' }), model.to('intent', 'java-8', { evidence: k }), model.to('posts', k)];
 
   const s = twoPosts();
   const [one, two] = [at(s, 'x.com/maej/status/18'), at(s, 'x.com/maej/status/19')];
@@ -603,7 +608,7 @@ test('every source a signal cites opens its own page from the signal’s sheet, 
   }
 });
 
-test('one person’s own use of a tool is drawn as theirs and never as a team’s, and what they posted is on their page', () => {
+test('one person’s own use of a tool is drawn as theirs and never as a team’s, and what they posted is read only on the signal or the tool that rests on it', () => {
   const post = (id: string, date: string, passage: string, over: object = {}) =>
     cited(`https://x.com/maej/status/${id}`, 'X', passage, { relation: 'employee_statement', date, author: { name: 'Mae Jemison', key: 'mae' }, supports: 'What Mae Jemison says about her own work.', ...over });
   const remote = post('21', '2026-11-30', 'I run a coding agent on a remote box for my own side projects.');
@@ -617,7 +622,8 @@ test('one person’s own use of a tool is drawn as theirs and never as a team’
       // The same tool at a team, from the repository: a record of its own beside her personal one.
       { id: 'terminal-agent--platform', name: 'Terminal agent', category: 'Coding agent', team: 'Platform', adoption: 'in_use', use: 'The platform repository is set up for it.', people: [], questions: [], sources: [repoFile], ...stamp },
     );
-    // Two posts kept for her page, and one for somebody who is not published.
+    // What an earlier run kept for a person's page, as a saved account still holds it: two posts of hers
+    // that no finding and no tool cites, and one for somebody who is not published.
     const kept = (id: string, source: object, person = { name: 'Mae Jemison', key: 'mae' }) => ({ id, person, source, ...stamp });
     account.signals.posts = [kept('post-a', weighing), kept('post-b', older), kept('post-c', { ...older, url: 'https://x.com/dv/status/9', canonical: 'x.com/dv/status/9', author: { name: 'Dorothy Vaughan', key: 'dorothy' } }, { name: 'Dorothy Vaughan', key: 'dorothy' })];
   };
@@ -647,33 +653,59 @@ test('one person’s own use of a tool is drawn as theirs and never as a team’
   // No record of hers reads as “In use” or “Evaluating”, the words for a team.
   for (const id of ['terminal-agent--personal-mae', 'second-agent--personal-mae']) assert.ok(!['In use', 'Pilot', 'Evaluating'].includes(s.toolsUsed[id].signal), id);
 
-  // Her posts: the ones her tools and the finding cite and the two kept for her page, each once, the
-  // latest first. The post kept for somebody who is not published is not drawn.
-  assert.deepEqual(s.posts, [key('x.com/maej/status/23'), key('x.com/maej/status/22'), key('x.com/maej/status/21'), key('x.com/maej/status/24'), key('x.com/maej/status/18')]);
+  // Her posts a page shows: the ones her tools and the finding cite, each once, the latest first. Each is
+  // read where it is cited. The one the finding rests on is on that signal, and one that names a tool
+  // sits with that tool. There is no list of posts: nothing here is narrowed by author or by network.
+  const [p18, p21, p22, p23, p24] = ['18', '21', '22', '23', '24'].map((id) => key('x.com/maej/status/' + id));
+  assert.deepEqual(s.posts, [p22, p21, p18]);
   assert.ok(s.posts.every((k: string) => s.evidence[k].author === 'mae'));
+  assert.deepEqual([s.postHome(p18), s.postHome(p21), s.postHome(p22)], [{ section: 'signals', key: 'java-8' }, { section: 'tools', key: 'terminal-agent--personal-mae' }, { section: 'tools', key: 'second-agent--personal-mae' }]);
+  assert.deepEqual([s.to('posts', p18), s.to('posts', p21)], [`${base}/signals/java-8?evidence=${p18}`, `${base}/tools/terminal-agent--personal-mae?evidence=${p21}`]);
+  assert.deepEqual(s.postTool(p21)![0], 'terminal-agent--personal-mae');
+  assert.deepEqual([(s as any).matchPosts, (s as any).postAuthors, (s as any).overviewPosts, s.filters.posts], [undefined, undefined, undefined, undefined]);
+
+  // The two posts an earlier run kept for her page are not signals for having been collected or kept.
+  // No signal is made of them, no signal or tool lists them, and they are on no list: not among the posts
+  // a page shows, not in search, and not what the filter for people with posts on X goes by.
+  assert.deepEqual([s.signalKeys().sort(), s.personSignals('mae')], [['agents', 'java-8', 'queue'], ['java-8']]);
+  for (const record of [...Object.values(s.signals), ...Object.values(s.toolsUsed)] as any[]) assert.ok(!record.evidence.includes(p23) && !record.evidence.includes(p24));
+  assert.deepEqual([s.posts.includes(p23), s.posts.includes(p24), s.postHome(p23), s.postTool(p23)], [false, false, undefined, undefined]);
+  assert.deepEqual(s.searchIndex().filter((entry) => entry.scope === 'posts').map((entry) => entry.key), s.posts);
+  assert.ok(s.searchIndex().every((entry) => !JSON.stringify(entry).includes(weighing.passage)));
+  // Nothing is deleted for that. The account still holds them as sources in her own words, so an address
+  // that opened one still lands, on the post as a source over the Signals list and no longer as a post.
+  assert.deepEqual(s.heldPosts, [p23, p22, p21, p24, p18]);
+  assert.deepEqual([s.unsupported('posts'), s.hasRecord('posts', p23), s.to('posts', p23), s.postSheetHref(p23)], [undefined, true, `${base}/signals?evidence=${p23}`, `${base}?evidence=${p23}`]);
+  const kept = s.evidence[p23];
+  assert.deepEqual([kept.quote, kept.context, kept.date, kept.type, kept.author], [weighing.passage, 'What Mae Jemison says about her own work.', '3 Dec 2026', 'Employee statement', 'mae']);
+  // The post kept for somebody who is not published is not held at all.
   assert.equal(Object.values(s.evidence).some((source: any) => source.path === 'x.com/dv/status/9'), false);
-  assert.deepEqual([s.unsupported('posts'), s.postAuthors(), s.hasRecord('posts', key('x.com/maej/status/23'))], [undefined, [['mae', 5]], true]);
-  const kept = s.evidence[key('x.com/maej/status/23')];
-  assert.deepEqual([kept.quote, kept.context, kept.date, kept.type], [weighing.passage, 'What Mae Jemison says about her own work.', '3 Dec 2026', 'Employee statement']);
-  // A post that names a tool sits with that tool, and the rest are what she said about the work itself.
-  assert.deepEqual(s.postTool(key('x.com/maej/status/21'))![0], 'terminal-agent--personal-mae');
-  assert.equal(s.postTool(key('x.com/maej/status/23')), undefined);
-  // A post kept twice, or kept and cited, is one row: the page lists a post by its address.
+  // A post kept twice, or kept and cited, is one source: a post is held by its address.
   const twice = researched((account) => {
     own(account);
     account.signals.posts.push({ id: 'post-d', person: { name: 'Mae Jemison', key: 'mae' }, source: { ...remote, passage: 'for my own side projects' }, ...stamp });
   });
-  assert.equal(twice.posts.length, 5);
+  assert.deepEqual([twice.heldPosts.length, twice.posts.length], [5, 3]);
+  // Once a refresh publishes a kept post as a finding, it is a signal like any other: on the list, among
+  // its author's signals, and shown with her words. The kept record beside it changes nothing.
+  const promoted = researched((account) => {
+    own(account);
+    account.signals.findings.push({ id: 'build-tooling', title: 'Mae Jemison is weighing how much build tooling to move', summary: 'She wrote that she is thinking about how much of the build tooling could move without being locked in.', kind: 'Tooling', strength: 'moderate', people: [{ name: 'Mae Jemison', key: 'mae' }], sources: [weighing], ...stamp });
+  });
+  const q23 = Object.keys(promoted.evidence).find((k) => promoted.evidence[k].path === 'x.com/maej/status/23')!;
+  assert.deepEqual([promoted.signals['build-tooling'].person, promoted.signals['build-tooling'].evidence, promoted.personSignals('mae').sort()], ['mae', [q23], ['build-tooling', 'java-8']]);
+  assert.deepEqual([promoted.posts.includes(q23), promoted.postHome(q23), promoted.to('posts', q23)], [true, { section: 'signals', key: 'build-tooling' }, `${base}/signals/build-tooling?evidence=${q23}`]);
 
   // A kept post is held to the handle it is on, exactly as a finding is. While @maej is only a candidate
-  // none of her posts is drawn, kept or cited, and all are drawn again once a public page confirms it.
+  // none of her posts is held, kept or cited, and all are held again once a public page confirms it.
   const holding = (evidence: object) => (account: any) => {
     own(account);
     account.x = { handles: [{ handle: 'maej', owner: 'person', person: 'Mae Jemison', evidence, verifiedAt: '2026-12-01T09:00:00.000Z', runId: 'run-1' }], searches: [] };
   };
   const candidate = researched(holding({ kind: 'profile', provider: 'A provider', person: 'mae' }));
-  assert.deepEqual([candidate.posts, candidate.unsupported('posts'), candidate.hasRecord('tools', 'terminal-agent--personal-mae'), candidate.hasRecord('tools', 'terminal-agent--platform')], [[], 'Not collected yet.', false, true]);
-  assert.equal(researched(holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' })).posts.length, 5);
+  assert.deepEqual([candidate.posts, candidate.heldPosts, candidate.unsupported('posts'), candidate.hasRecord('tools', 'terminal-agent--personal-mae'), candidate.hasRecord('tools', 'terminal-agent--platform')], [[], [], 'Not collected yet.', false, true]);
+  const confirmed = researched(holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }));
+  assert.deepEqual([confirmed.heldPosts.length, confirmed.posts.length], [5, 3]);
 });
 
 test('agentic tools are one record per tool and team, labelled by how far their sources go', () => {
@@ -1399,12 +1431,24 @@ test('the overview is the sample’s for every account, with no summary of its o
     assert.match(route, /redirect\(m\.to\(/, old);
     assert.doesNotMatch(route, /<Panel|<Sheet|SignalRow|PostRow/, old);
   }
+  // A rep reads one list of signals. No page lists posts beside it: the Signals tab draws the one panel,
+  // a person's page draws their signals and no posts, and no component draws a row or a sheet for a post.
+  // An address that names a post is sent on to the record that rests on it.
+  const page = (...path: string[]) => readFileSync(resolve(import.meta.dirname, '..', 'app', '[account]', ...path), 'utf8');
+  const signalsTab = page('(account)', 'signals', '[[...id]]', 'page.tsx');
+  assert.deepEqual([...signalsTab.matchAll(/<Panel\s+title=(?:"([^"]+)"|\{)/g)].map((match) => match[1]), ['Signals']);
+  assert.match(signalsTab, /redirect\(to\('posts', post\)\)/);
+  const personPage = page('people', '[id]', 'page.tsx');
+  assert.deepEqual([...personPage.matchAll(/<Panel title="([^"]+)"/g)].map((match) => match[1]), ['Context', 'Signals', 'Contact', 'Profiles', 'Reporting']);
+  assert.match(overview, /if \(post\) redirect\(postSheetHref\(post, /);
+  const components = readFileSync(resolve(import.meta.dirname, '..', 'components', 'records.tsx'), 'utf8');
+  for (const source of [overview, signalsTab, personPage, components]) assert.doesNotMatch(source, /PostRow|PostSheet|OwnPostRow|PostBody|matchPosts|postAuthors|overviewPosts|title="Posts"|kind="posts"/);
   // An account with no recommendation says so in a few words, and one whose research is running says that.
   assert.deepEqual([m.outreach(), m.account.emptyOutreach], [null, 'No recommendation yet.']);
   // A section nothing is collected for keeps its tab and its block. Each says so in one line, and has nothing to list.
   assert.deepEqual(listed.tabs, tabs);
   for (const name of ['intent', 'tools', 'posts']) assert.ok(listed.unsupported(name)!.length <= 80 && !listed.unsupported(name)!.includes('\n'), name);
-  assert.deepEqual([listed.intentKeys(), listed.confirmedTools(), listed.overviewPosts()], [[], [], []]);
+  assert.deepEqual([listed.intentKeys(), listed.confirmedTools(), listed.posts, listed.heldPosts], [[], [], [], []]);
   // The header carries the provider's short statement of what the company does, or its industry and place.
   assert.equal(listed.account.description, 'Warehouse robots for online grocers.');
   assert.equal(m.account.description, 'Robotics · Leeds, UK');

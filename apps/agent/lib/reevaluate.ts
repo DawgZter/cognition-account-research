@@ -18,8 +18,14 @@
 //     re-evaluation (reevaluating in lib/signals.ts), under the same checks either way. review_account
 //     reads the saved record at any time.
 //
+//   Only its own turn records in it.  The request is delivered under the re-evaluation's id, the session
+//     keeps that id for the turn, and the save reads it from there and checks it against the record
+//     (recommendOutreach in lib/signals.ts). A call from any other turn records nothing in it.
+//
 //   It ends.  The turn's end closes it (settleReevaluation, called by the research channel), and one whose
-//     turn never reported an end stops accepting a recommendation after fifteen minutes.
+//     turn never reported an end stops accepting a recommendation after fifteen minutes. Research can be
+//     admitted from then on, and the turn may still be running: what it records after that is refused by
+//     its id, and is never taken for the new run's.
 //
 // It never creates an account, stands aside while research is open for the account, and is not counted as
 // a research run or listed in the account's history. What it was asked to replace is kept on it

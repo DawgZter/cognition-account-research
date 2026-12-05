@@ -1,4 +1,4 @@
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { OutreachPager } from '../../../components/outreach-client.tsx';
 import { More, Panel } from '../../../components/parts.tsx';
 import { NoSignals, NoTools, OrgPanel, Outreach, OutreachBlock, OverviewSheet, PeopleRows, SignalRow, ToolTile, ToolTiles } from '../../../components/records.tsx';
@@ -8,17 +8,19 @@ import { accountFor, model, type AccountParams } from '../../../lib/scope.ts';
 
 export const metadata = { title: 'Overview' };
 
-// The open record lives in the address: ?signal=deadline, ?signal=deadline&person=marcus, ?post=dates, ?evidence=blog.
+// The open record lives in the address: ?signal=deadline, ?signal=deadline&person=marcus, ?evidence=blog.
 // Anything the account does not hold is an unknown record rather than an empty sheet.
+// A post is not a record to open here. An address that names one, ?post=dates, is sent on to the post as a
+// source: on the signal or the person the address had open, and otherwise on the signal that rests on it.
 async function readSheet(searchParams: Search): Promise<SheetState> {
-  const { people, posts, signals } = model();
+  const { heldPosts, people, postSheetHref, signals } = model();
   const { source, sp } = await readSearch(searchParams);
   const [signal, person, post, view] = [one(sp.signal), one(sp.person), one(sp.post), one(sp.view)];
-  if ((signal && !has(signals, signal)) || (person && !has(people, person)) || (post && !posts.includes(post))) notFound();
+  if ((signal && !has(signals, signal)) || (person && !has(people, person)) || (post && !heldPosts.includes(post))) notFound();
+  if (post) redirect(postSheetHref(post, { signal: signal || undefined, person: person || undefined }));
   const state: SheetState = {};
   if (signal) state.signal = signal;
   if (person) state.person = person;
-  if (post) state.post = post;
   if (source) state.evidence = source;
   if (view === 'related' && sheetStack(state).top === 'signal') state.view = view;
   return state;
@@ -42,7 +44,7 @@ export default async function Overview({ params, searchParams }: { params: Accou
   const state = await readSheet(searchParams);
   const { top } = sheetStack(state);
   // The row behind the open sheet stays marked. While any sheet is open, other rows replace it instead of stacking history.
-  const mark = (layer: 'signal' | 'person' | 'post') => (top === layer ? state[layer] : top ? ' ' : undefined);
+  const mark = (layer: 'signal' | 'person') => (top === layer ? state[layer] : top ? ' ' : undefined);
   const signalList = intentKeys(),
     shownTools = overviewTools();
   // Every account's overview has the same blocks in the same order. A section nothing is collected for keeps
@@ -76,8 +78,9 @@ export default async function Overview({ params, searchParams }: { params: Accou
             )}
           </Panel>
         </div>
-        {/* Who to write to and what about, with the signals that rests on. What people posted is on Signals.
-            With more than one recommendation the header carries the arrows that step through them. */}
+        {/* Who to write to and what about, with the signals that rests on. What people posted is read on the
+            signal it supports. With more than one recommendation the header carries the arrows that step
+            through them. */}
         <OutreachBlock selected={mark('person')}>
           <Panel title="Recommended outreach" kind="mail" action={<OutreachPager />}>
             <Outreach selected={mark('person')} />

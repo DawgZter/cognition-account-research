@@ -6,31 +6,35 @@
 //
 // The case is the one that used to end on nothing. A survey returns a leader's posts about the coding
 // agents they run and try by themselves, the trouble they are having with one, and what is on their mind.
-// The company's own account posts about work a finding already describes. Each post ends somewhere a rep
-// can read it, or is left out and noted as that:
+// The company's own account posts about work a finding already describes. A rep reads one list of signals
+// and no list of posts, so a post is on the account only as a source of a finding or of a tool record:
 //
 //   a tool in one person's hands   a record of that person's own use, kept apart from any team's
 //   concrete trouble with a tool   a finding, with that person named
-//   the company's post             one more source on the finding it bears on, never a second finding
-//   what a person works on         kept on that person's page
+//   something they are weighing    a finding of its own, resting on their post, with that person named
+//   work a finding describes       one more source on that finding, beside the company's own, never a
+//                                  second finding. The company's post and a person's are added alike
+//   what a person works on         left out with why: it goes in the reply and not on the page
 //   nothing about the work         left out, with why
 //
 // Where the line runs:
 //
 //   held in code   one person's own use names one person, rests on a source confirmed as their own words
-//                  and takes no level that is a team's or a third party's. A post is kept for a person
+//                  and takes no level that is a team's or a third party's. A post is somebody's own words
 //                  only on a handle verified for them. A post on an account nothing ties to the company,
 //                  and one on a handle that is only a candidate, is nobody's own words. The same record is
 //                  never added twice. What rests on a handle that has become a candidate is withheld from
 //                  every reader and comes back when it is confirmed. Every post a search returned on a
-//                  verified handle is counted until it is published or noted as left out
-//   the caller's   which of the five a post is, whether the words say one person or a team, how far they
+//                  verified handle is counted until a finding or a tool cites it or it is noted as left
+//                  out, and nothing else settles one: not having been collected, and not having been
+//                  kept for a person's page by an earlier run. No tool writes a post to the page by itself
+//   the caller's   which of these a post is, whether the words say one person or a team, how far they
 //                  go, and whether trouble is concrete. The code takes each as given
 //
 // No test here can show that a model reads a post the careful way. That takes a research run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,6 +122,8 @@ const LAUNCH = post('relayhq', 'Relay Systems', 5, 'Relay Queue 3 is out today w
 // handle held for Omar as a candidate.
 const FAN = post('dana_fan', 'Dana Whitfield', 3, 'Our whole engineering team has rolled out Lantern and nobody writes code by hand here anymore.');
 const OMARS = post('omarh', 'Omar H', 4, 'I have been using Lantern every day for a month on the billing service and it holds up.');
+// And one of Dana's own that no search returns: it is read by its address, as a post found in another lane is.
+const HANDS = post('danaw', 'dana w', 1, 'We are still moving the largest tenants onto the new queue storage by hand, one at a time, and it is slow going.');
 
 const KEY = ['xai', 'value', 'for', 'this', 'test'].join('-');
 const lead = (entry) => ({ handle: entry.handle, post_url: entry.url, posted_on: entry.date, is_reply: false, passage: entry.text, reading: 'What the search makes of it.' });
@@ -177,7 +183,6 @@ const call = (name, run) => async (input) => {
 };
 const tool = call('publish_tool', (site, input) => signals.publishTool(site, input, deps));
 const finding = call('publish_finding', (site, input) => signals.publishFinding(site, input, deps));
-const keep = call('publish_post', (site, { shows, ...rest }) => signals.publishPost(site, { ...rest, supports: shows }, deps));
 const finish = call('finish_signals', (site, input) => signals.finishSignals(site, input));
 // A post cited as the search handed it on: its address, its day and its own words.
 const cite = (entry, supports, over = {}) => ({ url: entry.url, date: entry.date, passage: entry.text, relation: 'employee_statement', supports, ...over });
@@ -186,7 +191,7 @@ const saved = async () => (await readAccount(domain)).signals;
 const toolIds = async () => (await saved()).tools.map((entry) => entry.id).sort();
 const STOP = { stopReason: 'Read the engineering pages and what the buying group and the company posted.' };
 
-test('every post a search returns ends as a tool, a finding, a source, a line on its author’s page or a note that it was left out', async () => {
+test('every post a search returns ends as a tool, a finding, one more source on a finding or a note that it was left out, and none is on the account any other way', async () => {
   await seed();
   // The survey reads Dana, who is the one published person with a verified handle. Omar's candidate is
   // not searched. The company's own account answers a question about the migration.
@@ -284,31 +289,61 @@ test('every post a search returns ends as a tool, a finding, a source, a line on
   // What the company sells is no finding, whoever posts it.
   await assert.rejects(finding({ forRep: migration.forRep, title: 'Relay Queue 3 ships scheduled jobs', summary: 'The company announced a new version of its product with scheduled jobs and a faster dashboard.', kind: 'Tooling', strength: 'strong', sources: [cite(LAUNCH, 'The company announced a new version of its product.', { relation: 'marketing' })] }), /shows what the company sells/);
 
-  // ------------------------------------------------ What a person works on is kept on their page
-  const thought = await keep({ person: DANA.key, url: LOCKIN.url, date: LOCKIN.date, passage: LOCKIN.text, shows: 'Dana Whitfield is weighing how dependent the company would be on one vendor’s agent runtime.' });
-  assert.deepEqual(thought, { published: true, id: thought.id, person: DANA.key, date: LOCKIN.date });
-  const reading = await keep({ person: DANA.key, url: SPEC.url, date: SPEC.date, passage: SPEC.text, shows: 'Dana Whitfield is reading a protocol spec to see whether the company’s editor plugins could speak it.' });
-  assert.equal(reading.published, true);
-  // Kept again, it is the same record. One a tool already cites is on her page from there.
-  const twice = await keep({ person: DANA.key, url: LOCKIN.url, date: LOCKIN.date, passage: 'Thinking about how locked in we would be', shows: 'Dana Whitfield is weighing how dependent the company would be on one vendor.' });
-  assert.deepEqual([twice.id, typeof twice.updated, (await saved()).posts.length], [thought.id, 'string', 2]);
-  const cited = await keep({ person: DANA.key, url: RUNS.url, date: RUNS.date, passage: RUNS.text, shows: 'Dana Whitfield runs two coding agents on a remote machine.' });
-  assert.equal(cited.published, false);
-  assert.match(cited.note, /^The account already holds this post, as a source of the tool “(lantern|codewright)--personal-dana-whitfield”\. It is on Dana Whitfield’s page from there/);
-  // Only her own words, on a handle verified for her, are kept for her. The company's post, a stranger's,
-  // a candidate's and a page whose author is the caller's word are each refused, and nothing is kept.
-  const NOT_HERS = (name) => new RegExp(`Nothing was kept\\. A post is kept on ${name}’s page only as their own words`);
-  await assert.rejects(keep({ person: DANA.key, url: MOVED.url, passage: MOVED.text, shows: 'The company says most tenants have moved.' }), NOT_HERS(DANA.name));
-  await assert.rejects(keep({ person: DANA.key, url: FAN.url, passage: FAN.text, shows: 'A post says the team has rolled out Lantern.' }), /only as their own words.*@dana_fan is not an X account verified/);
-  await assert.rejects(keep({ person: OMAR.key, url: OMARS.url, passage: OMARS.text, shows: 'Omar Haddad says he uses Lantern on the billing service.' }), /Omar Haddad’s page only as their own words.*@omarh is held for this account only as a candidate/);
-  await assert.rejects(keep({ person: DANA.key, url: BLOG, passage: said.blog, shows: 'The engineering page describes the queue migration.' }), NOT_HERS(DANA.name));
-  await assert.rejects(keep({ person: 'nobody-here', url: LOCKIN.url, passage: LOCKIN.text, shows: 'A post about vendor dependence.' }), /“nobody-here” is not a published person on this account/);
-  assert.deepEqual((await saved()).posts.map((entry) => [entry.person, entry.source.canonical, entry.source.relation]), [[DANA, `x.com/danaw/status/${LOCKIN.id}`, 'employee_statement'], [DANA, `x.com/danaw/status/${SPEC.id}`, 'employee_statement']]);
+  // ------------------------------------------------ A person's own post joins the finding it bears on
+  // Dana wrote about the same migration in her own words. That is no second finding: the one the account
+  // holds is published again with its id and her post. It keeps the company's page and the company's
+  // post, and gains her as the person whose words they are, by the handle verified for her.
+  const joined = await finding({ ...migration, id: queue.id, summary: 'The company is moving its job queue onto a new storage engine. Two thirds of tenants are on it, and its CTO says the largest are still being moved by hand.', people: [DANA], sources: [cite(HANDS, 'Dana Whitfield says the largest tenants are still being moved onto the new queue storage by hand.')] });
+  assert.deepEqual([joined.id, joined.sources, typeof joined.updated], [queue.id, 3, 'string']);
+  const carried = (await saved()).findings.find((entry) => entry.id === queue.id);
+  assert.deepEqual(carried.sources.map((entry) => [entry.canonical, entry.relation, entry.author]), [
+    [`${domain}/engineering/queue-storage`, 'company_engineering', undefined],
+    [`x.com/relayhq/status/${MOVED.id}`, 'company_engineering', { name: 'Relay Systems' }],
+    [`x.com/danaw/status/${HANDS.id}`, 'employee_statement', DANA],
+  ]);
+  assert.deepEqual([carried.people, (await saved()).findings.length], [[DANA], 2]);
+
+  // ------------------------------------------------ A post that bears on what a rep does is a finding
+  // Nothing else on the account describes what she is weighing, so her post is a finding of its own, with
+  // her named. It is published as any finding is: with what it changes for a rep.
+  const weighed = {
+    title: 'Dana Whitfield is weighing how much to run through one vendor’s agent runtime',
+    forRep: { changes: ['what'], whose: 'Dana Whitfield, who is weighing it', action: 'Ask Dana what would make one vendor’s agent runtime too much of a dependency.' },
+    summary: 'She wrote that she is thinking about how locked in the company would be if every workflow it owns ran through one vendor and its agent runtime.',
+    unknown: 'Whether a decision is being made, and by when.',
+    kind: 'Tooling',
+    strength: 'moderate',
+    state: 'open',
+    usefulDays: 21,
+    people: [DANA],
+    sources: [cite(LOCKIN, 'Dana Whitfield says she is thinking about how locked in the company would be to one vendor’s agent runtime.')],
+  };
+  const weighing = await finding(weighed);
+  assert.deepEqual([weighing.published, weighing.sources, weighing.timing.stands, weighing.updated, weighing.peopleLeftOut], [true, 1, 'current', undefined, undefined]);
+  const thought = (await saved()).findings.find((entry) => entry.id === weighing.id);
+  assert.deepEqual([thought.people, thought.forRep.changes, thought.sources.map((entry) => [entry.canonical, entry.relation, entry.author])], [[DANA], ['what'], [[`x.com/danaw/status/${LOCKIN.id}`, 'employee_statement', DANA]]]);
+  // The tool does not take a post as a finding without what it changes for a rep.
+  assert.deepEqual([signalTools.publish_finding.inputSchema.safeParse({ domain, ...weighed }).success, signalTools.publish_finding.inputSchema.safeParse({ domain, ...weighed, forRep: undefined }).success], [true, false]);
+
+  // ------------------------------------------------ What an earlier run kept settles nothing
+  // An earlier run could keep a post for its author's page, as a record that was no finding. This account
+  // holds two such records: one for the post the finding above now rests on, and one for a post about
+  // what she is reading. No tool writes one any more, and the library has no way to.
+  assert.deepEqual([signalTools.publish_post, signals.publishPost], [undefined, undefined]);
+  await updateAccount(domain, (account) => {
+    const template = account.signals.findings.find((entry) => entry.id === weighing.id).sources[0];
+    const keptBefore = (entry, supports) => ({ id: 'post-' + entry.id, person: DANA, source: { ...template, url: entry.url, canonical: `x.com/danaw/status/${entry.id}`, date: entry.date, passage: entry.text, supports }, recordedAt: AT, confirmedAt: AT, runId: 'earlier-run' });
+    account.signals.posts = [keptBefore(LOCKIN, 'Dana Whitfield is weighing how dependent the company would be on one vendor’s agent runtime.'), keptBefore(SPEC, 'Dana Whitfield is reading a protocol spec to see whether the company’s editor plugins could speak it.')];
+  });
 
   // ------------------------------------------------ What is left has no answer until it is given one
-  // Eight of the ten are now on the account. The meetup post and the launch are not, and are listed.
+  // Seven of the ten are now sources of a finding or a tool. The post about what she is reading, the
+  // meetup post and the launch are not, and are listed. Having been collected publishes none of them, and
+  // neither does having been kept before: the kept post is listed with the others, to be read again.
   const second = await finish(STOP);
-  assert.deepEqual([second.xPosts.returned, second.xPosts.published, second.xPosts.leftOut, second.xPosts.unplaced.map((entry) => entry.url).sort()], [10, 8, 0, [MEETUP.url, LAUNCH.url].sort()]);
+  assert.deepEqual([second.xPosts.returned, second.xPosts.published, second.xPosts.leftOut, second.xPosts.unplaced.map((entry) => entry.url).sort()], [10, 7, 0, [SPEC.url, MEETUP.url, LAUNCH.url].sort()]);
+  assert.match(second.xPosts.note, /A post reaches the account page only as a source of a finding or of a tool record, and having been returned by a search is not a reason to publish one\./);
+  assert.match(second.xPosts.note, /A post that passes none of these is left out, also when it says what its author works on/);
   // Noted as left out, each with why, they are settled. An address that is no post on X is not noted.
   // A refresh can retire an older duplicate and account for the posts it left out in the same finish.
   const olderId = 'earlier-queue-migration';
@@ -317,12 +352,16 @@ test('every post a search returns ends as a tool, a finding, a source, a line on
     account.signals.findings.push({ ...current, id: olderId, runId: 'earlier-run' });
   });
   await signals.retireFindings(domain, [{ id: olderId, into: queue.id, reason: 'Both records describe the same tenant migration.' }]);
-  const done = await finish({ ...STOP, top: queue.id, postsLeftOut: [{ url: MEETUP.url, reason: 'Thanks after a meetup, nothing about the work.' }, { url: LAUNCH.url, reason: 'A product announcement.' }, { url: BLOG, reason: 'Not a post at all.' }] });
+  // A post that says what its author works on, and no more, is one of them: it is on no page.
+  const done = await finish({ ...STOP, top: queue.id, postsLeftOut: [{ url: SPEC.url, reason: 'What she is reading up on, with nothing left to carry.' }, { url: MEETUP.url, reason: 'Thanks after a meetup, nothing about the work.' }, { url: LAUNCH.url, reason: 'A product announcement.' }, { url: BLOG, reason: 'Not a post at all.' }] });
   assert.deepEqual(done.retiredNow, [{ id: olderId, mergedInto: queue.id }]);
-  assert.deepEqual(done.xPosts, { returned: 10, published: 8, leftOut: 2, unplaced: [] });
-  assert.deepEqual((await saved()).postsLeftOut.map((entry) => [entry.canonical, entry.reason]), [[`x.com/danaw/status/${MEETUP.id}`, 'Thanks after a meetup, nothing about the work.'], [`x.com/relayhq/status/${LAUNCH.id}`, 'A product announcement.']]);
+  assert.deepEqual(done.xPosts, { returned: 10, published: 7, leftOut: 3, unplaced: [] });
+  assert.deepEqual((await saved()).postsLeftOut.map((entry) => [entry.canonical, entry.reason]), [[`x.com/danaw/status/${SPEC.id}`, 'What she is reading up on, with nothing left to carry.'], [`x.com/danaw/status/${MEETUP.id}`, 'Thanks after a meetup, nothing about the work.'], [`x.com/relayhq/status/${LAUNCH.id}`, 'A product announcement.']]);
   // Finishing again without the note keeps it: what was left out stays settled.
   assert.deepEqual((await finish(STOP)).xPosts.unplaced, []);
+  // Nothing the account publishes cites a post that was left out, whoever wrote it and whatever it says.
+  const nowHeld = await saved();
+  for (const left of [SPEC, MEETUP, LAUNCH]) assert.equal([...nowHeld.findings, ...nowHeld.tools].some((record) => record.sources.some((entry) => entry.url === left.url)), false, left.text);
 
   // ------------------------------------------------ What a reader is handed
   // Her own use is marked as that wherever a tool is read, and the team's record is not.
@@ -335,8 +374,19 @@ test('every post a search returns ends as a tool, a finding, a source, a line on
     ['pilotfish--personal-dana-whitfield', 'personal', 'Not stated', 'evaluating'],
     ['tessel--personal-dana-whitfield', 'personal', 'Not stated', 'declined'],
   ]);
-  assert.deepEqual(done.posts.map((entry) => [entry.person, entry.url, entry.passage, entry.confirmedInThisRun]), [[DANA.key, LOCKIN.url, 'Thinking about how locked in we would be', true], [DANA.key, SPEC.url, SPEC.text, true]]);
-  assert.deepEqual([done.findings.map((entry) => entry.id).sort(), done.findings.find((entry) => entry.id === trouble.id).people], [[trouble.id, queue.id].sort(), [DANA.key]]);
+  // Her posts are read where they are published: on the findings that rest on them, with her named and
+  // the post among the sources. The reader is handed no list of posts as a record of its own.
+  assert.deepEqual([done.findings.map((entry) => entry.id).sort(), done.findings.find((entry) => entry.id === trouble.id).people], [[trouble.id, queue.id, weighing.id].sort(), [DANA.key]]);
+  const handed = (id) => done.findings.find((entry) => entry.id === id);
+  assert.deepEqual([handed(weighing.id).people, handed(weighing.id).sources.map((entry) => [entry.url, entry.relation, entry.author])], [[DANA.key], [[LOCKIN.url, 'employee_statement', DANA.name]]]);
+  assert.deepEqual(handed(queue.id).sources.map((entry) => [entry.relation, entry.author]), [['company_engineering', undefined], ['company_engineering', 'Relay Systems'], ['employee_statement', DANA.name]]);
+  assert.equal(done.posts, undefined);
+  // What the earlier run kept is not deleted, and is not published for having been kept. The one a
+  // finding now cites is on the page from there. The other is handed on apart, as what a refresh has
+  // still to judge and as her own words for whoever words a question.
+  assert.deepEqual(nowHeld.posts.map((entry) => entry.source.canonical), [`x.com/danaw/status/${LOCKIN.id}`, `x.com/danaw/status/${SPEC.id}`]);
+  assert.deepEqual(done.keptPosts.posts, [{ person: DANA.key, url: SPEC.url, date: SPEC.date, passage: SPEC.text, shows: 'Dana Whitfield is reading a protocol spec to see whether the company’s editor plugins could speak it.' }]);
+  assert.match(done.keptPosts.note, /nothing the account holds cites any of these, so no page shows them\. Having been kept is not a reason to publish one\./);
   const brief = await outreachBrief(domain, DANA.key);
   assert.deepEqual(brief.tools.map((entry) => [entry.id, entry.scope]).sort(), read.map(([id, scope]) => [id, scope]));
 });
@@ -346,11 +396,13 @@ test('what rests on a person’s handle is withheld while the handle is only a c
   const personal = ['brightloop', 'codewright', 'lantern', 'pilotfish', 'tessel'].map((name) => `${name}--personal-dana-whitfield`);
   const stored = JSON.stringify(await saved());
   // The record now holds @danaw for Dana only on a provider's profile. Everything read as her own words
-  // on it is kept back from a reader: her tools, the finding about her trouble, and the posts kept for her.
+  // on it is kept back from a reader: her tools, the finding about her trouble, the finding that rests on
+  // her post alone, and the post an earlier run kept for her. The migration is kept back as well: it
+  // gained her post as a source, and a finding is withheld whole, also when it cites the company's page.
   await setTie({ kind: 'profile', provider: 'A provider', person: DANA.key });
   let account = await readAccount(domain);
   let back = signals.signalsReadback(account);
-  assert.deepEqual([back.posts, back.tools.map((entry) => entry.id), back.findings.length, back.withheld.tools.sort(), back.withheld.findings.length], [undefined, ['lantern--platform'], 1, personal, 1]);
+  assert.deepEqual([back.keptPosts, back.tools.map((entry) => entry.id), back.findings.length, back.withheld.tools.sort(), back.withheld.findings.length], [undefined, ['lantern--platform'], 0, personal, 3]);
   assert.deepEqual(signals.standingPosts(account), []);
   // The saved record is as it was, apart from the handle.
   assert.equal(JSON.stringify(account.signals), stored);
@@ -358,7 +410,7 @@ test('what rests on a person’s handle is withheld while the handle is only a c
   await setTie(PAGE_TIE);
   account = await readAccount(domain);
   back = signals.signalsReadback(account);
-  assert.deepEqual([back.posts.length, back.tools.length, back.findings.length, back.withheld], [2, 6, 2, undefined]);
+  assert.deepEqual([back.keptPosts.posts.length, back.tools.length, back.findings.length, back.withheld], [1, 6, 3, undefined]);
 });
 
 // What only the specialist can do is held by what it is told. No test can show that a model follows it.
@@ -376,9 +428,18 @@ test('the specialist is told to settle every post, to keep one person’s use ap
   assert.match(guide, /\*\*Trouble with a tool, said concretely\.\*\*/);
   assert.match(guide, /It never says they want help, asked for any, are unhappy with a vendor or are looking for another tool, unless those are their words/);
   assert.match(guide, /An opinion, a wish, a joke or praise is not trouble/);
-  // The company's post is a source on the finding it bears on, and person context is kept on the page.
+  // The company's post is a source on the finding it bears on, and so is a person's own.
   assert.match(guide, /is one more source on that finding: publish the finding again with its `id` and the post.*It is never a second finding/);
-  assert.match(guide, /Keep it on their page with `publish_post`/);
+  assert.match(guide, /the post is one more source on that finding and never a second finding\. Publish the finding again with its `id`, as it stands, and the post as `employee_statement`, with the person added to `people`/);
+  // A post is on the page only as a source of a finding or of a tool. One that bears on what a rep does
+  // is a signal. One that does not is in the reply and on no page, whatever it says its author works on.
+  assert.match(guide, /there is no list of posts beside the signals, and no tool that puts a post there by itself/);
+  assert.match(guide, /A post has one way onto the account page: as a source of a finding under Signals, or of a tool under Agentic tools/);
+  assert.match(guide, /A post is not a signal because a search returned it, because it is recent, because of who wrote it, or because the account would otherwise show nothing for that person/);
+  assert.match(guide, /It is not a finding, for the reasons under “The product” and “Ordinary engineering”, and it is not on the page/);
+  assert.match(guide, /The server reads the post again and decides whose words it is from the account X shows it on/);
+  assert.match(guide, /having been kept is not a reason to publish one/);
+  assert.doesNotMatch(guide, /publish_post|on the page of the person who wrote it|Keep it on their page/);
   assert.match(guide, /Leave it out, and give it in `postsLeftOut` when you finish, with why in a few words/);
   assert.match(guide, /A post left out with a reason is settled, and most are\. Never publish something to shorten the list/);
   // The bar for a finding is where it was: nothing is published to have something to show.
@@ -389,22 +450,27 @@ test('the specialist is told to settle every post, to keep one person’s use ap
   // The tools say the same, and take what the guide asks for.
   const tools = signalTools;
   assert.match(tools.publish_tool.description, /it says nothing about a team, and it is never recorded as a team’s/);
-  assert.match(tools.publish_post.description, /nothing about their private life, family, health, politics or where they live/);
-  assert.match(tools.publish_post.description, /It records what they said and concludes nothing from it/);
+  assert.match(tools.publish_finding.description, /a post that passes is a finding with its author in `people`, and a post is never published for having been returned by a search or for who wrote it/);
+  assert.match(tools.publish_finding.description, /A person’s own post about work a finding already describes is one more source on that finding/);
+  assert.match(tools.finish_signals.description, /A post is on the account page only as a source of a finding or of a tool record/);
   assert.match(tools.finish_signals.description, /Never publish something to shorten the list/);
+  assert.match(xTools.search_x_posts.description, /A post is on the account page only as a source of a finding or of a tool record, and never for having been returned here/);
   const record = { domain: 'example.com', name: 'Lantern', category: 'Coding agent', team: 'Not stated', adoption: 'in_use', use: 'Runs it for her own projects.', sources: [{ url: RUNS.url, passage: RUNS.text, relation: 'employee_statement', supports: 'What the post says about her own use.' }] };
   const takes = (schema, input) => schema.safeParse(input).success;
   assert.deepEqual([takes(tools.publish_tool.inputSchema, record), takes(tools.publish_tool.inputSchema, { ...record, scope: 'personal' }), takes(tools.publish_tool.inputSchema, { ...record, scope: 'company' })], [true, true, false]);
-  const kept = { domain: 'example.com', person: DANA.key, url: LOCKIN.url, passage: LOCKIN.text, shows: 'What the post shows about her work.' };
-  assert.deepEqual([takes(tools.publish_post.inputSchema, kept), takes(tools.publish_post.inputSchema, { ...kept, person: undefined }), takes(tools.publish_post.inputSchema, { ...kept, passage: 'Too short' })], [true, false, false]);
   assert.deepEqual([takes(tools.finish_signals.inputSchema, { domain: 'example.com', ...STOP }), takes(tools.finish_signals.inputSchema, { domain: 'example.com', ...STOP, postsLeftOut: [{ url: MEETUP.url, reason: 'Nothing about the work.' }] }), takes(tools.finish_signals.inputSchema, { domain: 'example.com', ...STOP, postsLeftOut: [{ url: MEETUP.url }] })], [true, true, false]);
-  // The specialist has the tool, and it writes only through the library's own check of whose words a post is.
-  const tool = text('../agent/subagents/signals/tools/publish_post.ts');
-  assert.ok(tool.includes('signalTools.publish_post.inputSchema') && tool.includes('publishPost(domain, { ...post, supports: shows }, signalDeps(ctx))'));
+  // No tool puts a post on the page by itself: nothing is described under that name, the library has no
+  // such operation, and the specialist's old tool file is gone or switched off.
+  assert.deepEqual([tools.publish_post, signals.publishPost], [undefined, undefined]);
+  const postTool = fileURLToPath(new URL('../agent/subagents/signals/tools/publish_post.ts', import.meta.url));
+  assert.ok(!existsSync(postTool) || /^export default disableTool\(\);$/m.test(readFileSync(postTool, 'utf8')));
+  assert.ok(!existsSync(postTool) || !/defineTool|publishPost|signalTools/.test(readFileSync(postTool, 'utf8')));
   // The account agent and the drafting specialist read one person's use as that person's.
   const root = text('../agent/instructions.md');
   assert.match(root, /A tool recorded with `scope: "personal"` is one person’s own use: name it as theirs, to them, and never as what their team or the company uses/);
   assert.match(root, /it is never a reason to say they want help, are unhappy with a tool or are looking to buy/);
+  assert.match(root, /the page has one list of signals and no list of posts beside it/);
+  assert.match(root, /`review_account` may list `signals\.keptPosts`: posts an earlier run kept for a person’s page, which no page shows now/);
   assert.match(text('../agent/subagents/outreach/instructions.md'), /A tool the brief marks `scope: "personal"` is one named person’s own use/);
 
   // Nothing here knows an account, a person, a product or a post: what to look for comes from the run.

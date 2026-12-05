@@ -566,7 +566,7 @@ export function SearchBox({ label }: { label: string }) {
   );
 }
 
-// A filter with too many values for a row of chips on a narrow screen, such as the authors on Posts. It sets one
+// A filter with too many values for a row of chips on a narrow screen. No page uses it at present. It sets one
 // address parameter and keeps the rest, so the search and the other filters stay as they are. Like a chip it
 // replaces the current entry and returns to the list at `path`.
 export function PickBox({ label, name, path, value, options }: { label: string; name: string; path: string; value: string; options: [string, string][] }) {

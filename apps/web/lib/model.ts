@@ -19,6 +19,8 @@ export type Dataset = {
   workflows: Rec;
   vendorComparisons: Rec;
   runs: Rec;
+  // Every post the account holds in its author's own words, by its source's key. Holding one puts it on
+  // no list: a post is shown as a source of the signal or the tool that rests on it (createModel).
   posts: string[];
   buyingGroup: string[];
   agenticCategories: any[];
@@ -32,9 +34,10 @@ export type Dataset = {
 export const plural = (n: number, word: string) => n + ' ' + word + (n === 1 ? '' : 's');
 export const has = (set: Rec, key?: string | null) => typeof key === 'string' && Object.hasOwn(set, key);
 export const one = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) || '';
-// Signals is one tab: what happened at the account and what its people said about it in public. It was two,
-// Intent and Posts, and addresses under either still land on it (see `to` in createModel and the two
-// redirecting routes).
+// Signals is one tab and one list: what bears on when and why to reach out. What the account's people said
+// in public is part of it as the sources its signals rest on, never as a list of posts beside them. There
+// were two tabs, Intent and Posts, and addresses under either still land here (see `to` in createModel and
+// the two redirecting routes).
 export const tabs: [string, string][] = [
   ['', 'Overview'],
   ['signals', 'Signals'],
@@ -70,7 +73,7 @@ export const initials = (name: string) =>
     .join('')
     .toUpperCase();
 // Records keep the section names they were filed under. A signal is filed under `intent` and a post under
-// `posts`, and both are shown on Signals.
+// `posts`. Both read as Signals: a post is opened on the signal it supports.
 export const tabLabel: Rec = { signals: 'Signals', intent: 'Signals', people: 'People', org: 'Org chart', posts: 'Signals', activity: 'Activity', tools: 'Agentic tools' };
 // Summary highlights and run records were written against the first preview's section names.
 export const section = (name: string) => (name === 'footprint' ? 'tools' : name);
@@ -79,16 +82,18 @@ export const firstSentence = (text: string) => text.split('. ')[0].replace(/\.$/
 export const kindTone = (kind: string) => (kind === 'Deadline' ? 'amber' : '');
 // Where a draft was opened from. It rides in the draft's address, so switching channel, opening a source and
 // coming back all keep it. An origin counts only for the person it concerns: a signal for its owner, a post
-// for its author. Anything else falls back to the person's general draft.
+// for its author. Anything else falls back to the person's general draft. No page offers a draft from a
+// post any more. An address that carries one still opens the draft it named.
 export type DraftOrigin = { signal?: string | null; post?: string | null };
 // On the overview a record opens in a sheet over the page. The address carries the open record, so a reload
-// or a shared link lands on the same sheet. Layers stack in this order: a source sits on a post, a post on a
-// person, a person on a signal. The top one shows, and Back peels it off.
-export type SheetState = { signal?: string; person?: string; post?: string; evidence?: string; view?: string };
+// or a shared link lands on the same sheet. Layers stack in this order: a source sits on a person, a person
+// on a signal. The top one shows, and Back peels it off. A post is not a layer: it is a source, and opens as
+// one on the signal it supports.
+export type SheetState = { signal?: string; person?: string; evidence?: string; view?: string };
 // Who to write to and what to raise with them: one person, a short note, a reason to write now when the
 // account holds one, and the signals the note rests on.
 export type Suggestion = { person: string; text: string; whyNow?: string; signals: string[] };
-export const sheetLayers = ['signal', 'person', 'post', 'evidence'] as const;
+export const sheetLayers = ['signal', 'person', 'evidence'] as const;
 export function sheetStack(state: SheetState) {
   const open = sheetLayers.filter((name) => state[name]);
   const top = open[open.length - 1];
@@ -188,9 +193,16 @@ export function createModel(data: Dataset) {
   const workflows: Rec = data.workflows;
   const vendors: Rec = data.vendorComparisons;
   const runs: Rec = data.runs;
-  const posts: string[] = data.posts;
   const buyingGroup: string[] = data.buyingGroup;
   const categories: any[] = data.agenticCategories;
+  // What the account's people posted reaches a page in one way: as a source of a signal or of a tool.
+  // `heldPosts` is every post the account holds in its author's own words. `posts` are the ones something
+  // rests on, which are the only ones a page shows or search finds. A post nothing rests on, such as one
+  // an earlier run kept for its author's page, is not a signal for having been collected and is on no
+  // list. It stays a source the account holds, so an address that named it still opens it.
+  const heldPosts: string[] = data.posts;
+  const postTool = (k: string) => Object.entries(toolsUsed).find(([, t]) => t.feedbackPost === k || t.evidence.includes(k));
+  const posts: string[] = heldPosts.filter((k) => Object.values(signals).some((s) => s.evidence.includes(k)) || Boolean(postTool(k)));
 
   // A local refresh replays the saved snapshot as one more run. An account without one has only its own runs.
   const replayRun = data.replayRun;
@@ -205,15 +217,19 @@ export function createModel(data: Dataset) {
 
   // ---------------------------------------------------------------- Addresses
   const base: string = account.base ?? '/' + account.slug;
-  // Every address a page links to is built here. Signals and posts share the Signals tab: a signal is the
-  // tab's own record, at /signals/<key>, and a post opens over it, at /signals?post=<key>. Callers still
-  // name the section a record is filed under, `intent` or `posts`, and get its address on Signals.
-  function to(section = '', key?: string | null, query: Query = {}) {
-    const post = section === 'posts' && key ? { post: key } : {};
-    const name = section === 'intent' || section === 'posts' ? 'signals' : section;
+  // Every address a page links to is built here. A signal is the Signals tab's own record, at
+  // /signals/<key>. A post has no record and no list of its own: it opens as a source on the record that
+  // rests on it (postHome), at /signals/<signal>?evidence=<key>, or over the Signals list when nothing
+  // rests on it. Callers still name the section a record is filed under, `intent` or `posts`.
+  function to(section = '', key?: string | null, query: Query = {}): string {
+    if (section === 'posts') {
+      const home = key ? postHome(key) : undefined;
+      return to(home?.section ?? 'signals', home?.key, key ? { ...query, evidence: key } : query);
+    }
+    const name = section === 'intent' ? 'signals' : section;
     const q = new URLSearchParams();
-    for (const [param, value] of Object.entries({ ...query, ...post })) if (value) q.set(param, value);
-    const path = base + (name ? '/' + name : '') + (key && section !== 'posts' ? '/' + encodeURIComponent(key) : '');
+    for (const [param, value] of Object.entries(query)) if (value) q.set(param, value);
+    const path = base + (name ? '/' + name : '') + (key ? '/' + encodeURIComponent(key) : '');
     return path + (q.size ? '?' + q : '');
   }
 
@@ -350,51 +366,34 @@ export function createModel(data: Dataset) {
   // the rest with the latest date first.
   const intentKeys = () => signalKeys().slice(0, led()).concat(otherKeys());
 
-  // ---------------------------------------------------------------- Posts and tools
-  const postChannel = (k: string) => {
-    const kind = sourceKind(k);
-    if (kind === 'x' || kind === 'linkedin') return kind;
-    return kind === 'company' && evidence[k].source !== 'Engineering blog' ? 'notes' : 'articles';
+  // ---------------------------------------------------------------- Posts
+  // Where a post is read: on the first signal that rests on it, in the tab's order, and failing that on
+  // the tool that does. One nothing rests on has no such place.
+  const postHome = (k: string): { section: 'signals' | 'tools'; key: string } | undefined => {
+    const signal = intentKeys().find((key) => signals[key].evidence.includes(k));
+    if (signal) return { section: 'signals', key: signal };
+    const tool = postTool(k);
+    return tool ? { section: 'tools', key: tool[0] } : undefined;
   };
-  const postTool = (k: string) => Object.entries(toolsUsed).find(([, t]) => t.feedbackPost === k || t.evidence.includes(k));
+  // The signals a person's own record lists: the ones about them and the ones that rest on something they
+  // wrote or said, in the tab's order. What a person posted is read here, on the signal it supports.
+  const personSignals = (k: string): string[] =>
+    intentKeys().filter((key) => signals[key].person === k || (signals[key].people ?? []).includes(k) || signals[key].evidence.some((source: string) => evidence[source].author === k));
+
+  // ---------------------------------------------------------------- Filters and tools
   const filters: Record<string, Record<string, [string, (k: string) => boolean]>> = {
     people: {
       buying: ['Buying group', (k) => buyingGroup.includes(k)],
       // Where the contact progress leads: the buying group with a work email or phone still to find.
       gaps: ['Buying group contact gaps', (k) => contactGaps().includes(k)],
       missing: ['Missing contact', (k) => !found(people[k].email) && !found(people[k].phone)],
-      // Offered only where posts are collected.
+      // Offered only where posts are collected. It finds the people a signal or a tool quotes from X.
       ...(unsupported('posts') ? {} : { x: ['Posts on X', (k: string) => posts.some((key) => evidence[key].author === k && sourceKind(key) === 'x')] as [string, (k: string) => boolean] }),
-    },
-    posts: {
-      x: ['X', (k) => postChannel(k) === 'x'],
-      linkedin: ['LinkedIn', (k) => postChannel(k) === 'linkedin'],
-      articles: ['Blogs and interviews', (k) => postChannel(k) === 'articles'],
-      notes: ['Internal notes', (k) => postChannel(k) === 'notes'],
-      tools: ['Mentions a tool', (k) => Boolean(postTool(k))],
     },
     org: {
       buying: ['Buying group', (k) => buyingGroup.includes(k)],
     },
   };
-  // Posts narrow three ways at once: a channel filter, one author, and a search over what the row shows.
-  const matchPosts = (term: string, filter: string, author = '') => {
-    const needle = term.toLowerCase().trim();
-    return posts.filter((k) => {
-      const s = evidence[k],
-        p = people[s.author];
-      return (
-        (!filter || filters.posts[filter][1](k)) &&
-        (!author || s.author === author) &&
-        [p.name, p.handle || '', s.source, s.quote].join(' ').toLowerCase().includes(needle)
-      );
-    });
-  };
-  // Everyone with a post, most posts first.
-  const postAuthors = () =>
-    [...new Set(posts.map((k) => evidence[k].author as string))]
-      .map((k): [string, number] => [k, posts.filter((key) => evidence[key].author === k).length])
-      .sort((a, b) => b[1] - a[1]);
 
   // ---------------------------------------------------------------- Org chart
   // An account whose reporting lines are known has a chart that reads top-down: each manager, then their
@@ -526,7 +525,8 @@ export function createModel(data: Dataset) {
     signals,
     people,
     org: people,
-    posts: Object.fromEntries(posts.map((k) => [k, evidence[k]])),
+    // Every post the account holds has an address to land on, also one no signal or tool rests on.
+    posts: Object.fromEntries(heldPosts.map((k) => [k, evidence[k]])),
     activity: { ...runs, ...(replayRun ? { replay: replayRun } : {}) },
     tools: { ...(Object.keys(vendors).length ? { comparisons: true } : {}), ...workflows, ...toolsUsed, ...vendors },
   });
@@ -554,7 +554,7 @@ export function createModel(data: Dataset) {
   const draftChannel = (k: string) => (found(people[k].email) ? 'email' : 'linkedin');
   function draftOrigin(k: string, from: DraftOrigin = {}): { signal?: string; post?: string } {
     if (has(signals, from.signal) && signals[from.signal!].person === k) return { signal: from.signal! };
-    if (from.post && posts.includes(from.post) && evidence[from.post].author === k) return { post: from.post };
+    if (from.post && heldPosts.includes(from.post) && evidence[from.post].author === k) return { post: from.post };
     return {};
   }
   const draftHref = (k: string, from: DraftOrigin = {}, channel = draftChannel(k), keep: Query = {}) =>
@@ -594,11 +594,15 @@ export function createModel(data: Dataset) {
   function sheetLabel(layer: string, key: string) {
     if (layer === 'signal') return signals[key].title;
     if (layer === 'person') return people[key].name;
-    if (layer === 'post') return people[evidence[key].author].name + ' on ' + evidence[key].source;
     return sourceName(key);
   }
-  // Posts that mention a tool sit with that tool. The overview lists what the buyers said about the work itself.
-  const overviewPosts = () => posts.filter((k) => !postTool(k)).slice(0, 6);
+  // The overview's address for a post, for an address that still names one. A post is a source: it opens
+  // on the signal that rests on it, or on the person or the signal the address already had open. One
+  // only a tool rests on opens on that tool, on its tab. One nothing rests on opens as a source alone.
+  const postSheetHref = (k: string, under: SheetState = {}) => {
+    const home = under.signal || under.person ? undefined : postHome(k);
+    return home?.section === 'tools' ? to('tools', home.key, { evidence: k }) : sheetHref({ signal: under.signal ?? home?.key, person: under.person, evidence: k });
+  };
   // What else a signal rests on: signals sharing a source, and posts cited beyond its first source.
   const relatedPosts = (k: string) => signals[k].evidence.slice(1).filter((key: string) => posts.includes(key));
 
@@ -637,6 +641,8 @@ export function createModel(data: Dataset) {
           source: p.profiles[0] ? sheetHref({ person: k, evidence: p.profiles[0] }) : undefined,
         };
       }),
+      // A post is found by its author and its words, and opens where it is read: as a source on the
+      // signal, or the tool, that rests on it. A post nothing rests on is not listed.
       ...posts.map((k): SearchEntry => {
         const s = evidence[k];
         return {
@@ -646,8 +652,8 @@ export function createModel(data: Dataset) {
           details: [s.quote.replace(/\s+/g, ' ')],
           meta: age(s.date),
           ...face(s.author),
-          href: sheetHref({ post: k }),
-          source: sheetHref({ post: k, evidence: k }),
+          href: postSheetHref(k),
+          source: postSheetHref(k),
         };
       }),
       ...confirmedTools().map(([k, t]): SearchEntry => ({
@@ -711,6 +717,7 @@ export function createModel(data: Dataset) {
     vendors,
     runs,
     posts,
+    heldPosts,
     buyingGroup,
     categories,
     replayRun,
@@ -748,11 +755,10 @@ export function createModel(data: Dataset) {
     outreaches,
     relatedSignals,
     intentKeys,
-    postChannel,
     postTool,
+    postHome,
+    personSignals,
     filters,
-    matchPosts,
-    postAuthors,
     orgRoot,
     orgPlaced,
     orgLoose,
@@ -781,7 +787,7 @@ export function createModel(data: Dataset) {
     draftText,
     sheetHref,
     sheetLabel,
-    overviewPosts,
+    postSheetHref,
     relatedPosts,
     facts,
     searchIndex,
