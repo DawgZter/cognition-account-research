@@ -80,13 +80,15 @@ const TABLE_HEAD = /^\|\s*Tool\s*\|\s*Category\s*\|/i;
 // (“## 16a. Long tail” is `by-product/16a`) or by its words when it has none. A `###` heading opens a
 // part of the section above it (`landscape/2/factory-droids`). What comes before the first heading is the
 // document's own account of its conventions, as `intro`.
-function parseDoc(id: CompetitionDoc, source: string, prose: (lines: string[]) => string[] = (lines) => lines): ParsedDoc & { all: string[] } {
+function parseDoc(id: CompetitionDoc, source: string, prose: (lines: string[]) => string[] = (lines) => lines, companionSnapshot?: string): ParsedDoc & { all: string[] } {
   const file = `${COMPETITION_DIR}/${COMPETITION_DOCS[id].file}`;
   const front = FRONTMATTER.exec(source);
   const body = (front ? source.slice(front[0].length) : source).trim();
   // An empty document would leave the tool answering from nothing. Better that the build says so.
   if (!body) throw new Error(`The competitive reference ${file} is empty. Copy the document there as it was written.`);
-  const snapshot = /^\s*snapshot:\s*"?(\d{4}-\d\d-\d\d)/m.exec(front?.[1] ?? '')?.[1];
+  const ownSnapshot = /^\s*snapshot:\s*"?(\d{4}-\d\d-\d\d)/m.exec(front?.[1] ?? '')?.[1];
+  const usesCompanion = /^snapshot_from:[ \t]*competitive-landscape-by-product\.md[ \t]*\r?$/m.test(front?.[1] ?? '');
+  const snapshot = ownSnapshot ?? (usesCompanion ? companionSnapshot : undefined);
   if (!snapshot) throw new Error(`The competitive reference ${file} carries no snapshot date in its frontmatter, so nothing in it could be dated. Keep the frontmatter it was written with.`);
 
   const all = body.split(/\r?\n/);
@@ -156,7 +158,7 @@ export function competitionLibrary(texts: CompetitionTexts): CompetitionLibrary 
   const roster = parseDoc('roster', texts.roster, (lines) => {
     const head = lines.findIndex((line) => TABLE_HEAD.test(line));
     return head < 0 ? lines : lines.slice(0, head);
-  });
+  }, byProduct.snapshot);
   const rows = parseRows(roster.all);
   if (!rows.length) throw new Error(`The competitor roster ${COMPETITION_DIR}/${COMPETITION_DOCS.roster.file} holds no table of tools that could be read. Copy the document there as it was written.`);
   for (const doc of [landscape, byProduct]) if (doc.sections.length < 2) throw new Error(`The competitive reference ${COMPETITION_DIR}/${COMPETITION_DOCS[doc.id].file} has no section headings, so no part of it could be asked for.`);

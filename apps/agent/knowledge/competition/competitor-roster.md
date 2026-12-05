@@ -1,6 +1,6 @@
 ---
 title: Competitor roster (one row per tool)
-snapshot: 2026-12-09 (research cutoff 2026-12-08 UTC)
+snapshot_from: competitive-landscape-by-product.md
 companion_to: competitive-landscape-by-product.md (§16a long tail, §17 watchlist)
 ---
 
@@ -9,7 +9,7 @@ companion_to: competitive-landscape-by-product.md (§16a long tail, §17 watchli
 Scannable list: one table, sorted by **Category**, then threat. Paste into a sheet to filter.
 
 - **Threat:** H = can displace Devin in a deal now; M-H = targets Devin by name or copies a flagship product; M = credible in some segments; L-M = niche or regional; L = small or adjacent; — = exited or absorbed.
-- **Src:** `hand` = checked against primary pages 2026-12-09; `by-product` = detail is in `competitive-landscape-by-product.md`; `HN/news` = launch post only; `Exa` = Exa-reported, default threat L unless noted. **Re-open the link before quoting Exa or HN rows.** Cells are abbreviated. Use the linked source for full details.
+- **Src:** `hand` = checked against primary pages; `by-product` = detail is in `competitive-landscape-by-product.md`; `HN/news` = launch post only; `Exa` = Exa-reported, default threat L unless noted. **Re-open the link before quoting Exa or HN rows.** Cells are abbreviated. Use the linked source for full details.
 - Coverage is incomplete for private or stealth companies and for replies on Reddit and X.
 - Bot counts and detection signals are in section 19 of the [product guide](competitive-landscape-by-product.md).
 
