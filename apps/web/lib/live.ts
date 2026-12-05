@@ -85,7 +85,7 @@ export type Finding = { id: string; title: string; summary: string; unknown?: st
 // One tool at one team. `adoption` is as far as its sources go: in_use, pilot, evaluating, mentioned, reported or declined.
 // `scope` is "personal" on one named person's own use of a tool, which says nothing about a team: such a
 // record names that one person, rests on their own words and has no team. It is absent on a record at a team.
-export type AgenticTool = { id: string; name: string; vendor?: string; category: string; scope?: string; team: string; adoption: string; use: string; people: SignalPerson[]; questions: string[]; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
+export type AgenticTool = { productSite?: { domain: string; url: string; passage: string }; id: string; name: string; vendor?: string; category: string; scope?: string; team: string; adoption: string; use: string; people: SignalPerson[]; questions: string[]; sources: SignalSource[]; recordedAt: string; confirmedAt: string; runId: string };
 // One post a published person wrote about their own work, kept for their page. The agent keeps it only as
 // that person's own words (apps/agent/lib/signals.ts). It is neither a finding nor a tool.
 export type PersonPost = { id: string; person: { name: string; key: string }; source: SignalSource; recordedAt: string; confirmedAt: string; runId: string };

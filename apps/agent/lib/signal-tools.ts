@@ -126,6 +126,10 @@ export const signalTools = {
       domain: domainInput,
       name: z.string().min(2).max(60).describe('The tool’s name as the source gives it, such as “Claude Code” or “Cursor”.'),
       vendor: z.string().max(60).optional(),
+      productSite: z.object({
+        url: z.string().max(400).describe('Official product or vendor homepage, found from the observation context, an official repository, or the vendor itself.'),
+        passage: z.string().min(12).max(320).describe('Quote at least four words from that homepage identifying the product by name.'),
+      }).nullable().optional().describe('Brand identity only. Omit to reuse an exact known product and vendor. Set null for ambiguous or internal tools.'),
       category: z.enum(TOOL_CATEGORIES).describe('Cloud agent: works remotely on delegated tasks. Coding agent: works with an engineer in the editor or terminal. Code review: reviews changes. Workflow automation: agents running a workflow such as CI, triage or iterative optimization against a measured outcome.'),
       scope: z
         .enum(['team', 'personal'])
