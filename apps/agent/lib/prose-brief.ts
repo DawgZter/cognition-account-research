@@ -7,14 +7,22 @@
 // It is a brief and not a draft: it says who is writing and to whom, what is known and who said it, and
 // what was asked for. It proposes no angle, no ask and no sentence. Those are Prose's.
 //
-// Three things are kept through it, because a writer who is not told them cannot keep them:
+// Four things are kept through it, because a writer who is not told them cannot keep them:
 //
-//   Whose words.  A passage is a source's own words and is quoted. A summary, what is "not known", a role
-//     in a purchase and a recommendation are the research's reading, and are named as that.
+//   Whose words.  A passage is a source's own words and is quoted. A finding's title, its summary, what
+//     is "not known", a role in a purchase and a recommendation are the research's reading, and are named
+//     as that. A reading says what a message is about. Only a passage says what is so, and the writer is
+//     told to leave out whatever a reading holds that no passage states, a recommendation the rep chose
+//     included: the rep's choice settles who the message is to, which work it is about and what is
+//     asked, and makes none of the note's own claims true.
 //
 //   How far a source goes.  Each source says what it is: the company's own writing, one employee's words,
 //     a vendor's claim, the press. A tool one person uses by themselves is marked as theirs alone. An
 //     author who is not the person written to is named as somebody else.
+//
+//   Whose work.  Who wrote a passage is not who did what it describes. Each finding says how the record
+//     ties it to the person written to: a source is their own words, the research names them in it, or
+//     neither. None of those says the work is theirs, which only a passage can.
 //
 //   How it stands today.  Each finding says whether a rep can still raise it as it is, or whether it has
 //     aged, was resolved or carries no date, in which case it is something to ask about. And the brief
@@ -24,6 +32,12 @@
 //
 // Who is writing is said too. The rep's name is in it only where the surface they asked from verified it,
 // and is otherwise left out, with no place left for one.
+//
+// A version the review rejected is never placed in a later brief. A text that failed its check is not
+// evidence and is not a draft to repair: shown again, its claims, its names and its layout come back in
+// the next one. What is placed is the review's reasons, named as the check's words and as no source, and
+// `basis` is the brief without them, so that a name is only ever looked up in what the records and the
+// rep gave (writeDraft in lib/outreach.ts).
 //
 // Nothing here is an address to reach anybody at. An email address, a phone number and anything shaped
 // like a key are taken out of every text before it is placed, and no link is given: a source is named by
@@ -62,8 +76,10 @@ const ADOPTION: Record<string, string> = {
   declined: 'tried and dropped, or ruled out',
 };
 export type BriefSource = { where: string; relation?: string; author?: string; authorIs?: 'recipient' | 'other'; date?: string; passage: string };
-// `stands` is how the finding stands on the day the brief is made, as findingTiming reads it.
-export type BriefFinding = { title: string; kind?: string; strength?: string; team?: string; people: string[]; stands: 'resolved' | 'due' | 'current' | 'aged' | 'undated'; until?: string; summary: string; unknown?: string; sources: BriefSource[] };
+// `stands` is how the finding stands on the day the brief is made, as findingTiming reads it. `named` is
+// whether the record names the person written to in the finding. Whether a source is their own words is
+// read off the sources. Left out, the brief says how the finding ties to them only where a source is theirs.
+export type BriefFinding = { title: string; kind?: string; strength?: string; team?: string; people: string[]; named?: boolean; stands: 'resolved' | 'due' | 'current' | 'aged' | 'undated'; until?: string; summary: string; unknown?: string; sources: BriefSource[] };
 export type BriefTool = { name: string; category?: string; personal?: boolean; team?: string; adoption: string; use: string; people: string[]; sources: BriefSource[] };
 export type BriefPerson = { name: string; title: string; team?: string; role?: string };
 export type BriefText = { subject: string; body: string; linkedin: string };
@@ -93,9 +109,11 @@ export type BriefInput = {
   asked: string[];
   preferences: string[];
   correspondence?: string;
-  // The copy the rep has read and wants changed, and a text that was set aside on review, with why.
+  // The copy the rep has read and wants changed.
   previous?: BriefText;
-  unused?: BriefText & { why: string };
+  // Why the review rejected the version or versions written just before this one, in its own words, the
+  // latest first. None of their text is given: there is no field to give it in.
+  rejected?: string[];
 };
 
 const STANDS: Record<BriefFinding['stands'], (until?: string) => string> = {
@@ -114,9 +132,25 @@ function source(entry: BriefSource, indent: string) {
   return [`${indent}Source: ${briefLine(entry.where, 120)}${what}.${who}${when}`, `${indent}Passage: ${quoted(briefLine(entry.passage, 700))}`];
 }
 const text = (copy: BriefText) => ['Subject: ' + briefLine(copy.subject, 200), briefBlock(copy.body, 2_000), 'LinkedIn: ' + briefBlock(copy.linkedin, 800)];
+// What a writer is told of a recommendation the rep chose. The choice settles three things: who the
+// message is to, which work it is about and what is asked. It makes nothing the note says a fact. A note
+// can name a status, a count, an issue or a second question that no passage states, and a writer told to
+// keep what the note names writes them, and the check against the sources then rejects the text. So the
+// writer is told which part of the note is the rep's choice and which is the research's reading, to leave
+// out what no passage states, and to ask the open question where the note's own takes something for granted.
+const CHOSEN =
+  'This is the research’s own note to the rep and not a source. The rep chose it, so it settles who the message is to, which work it is about and what to ask: write to that, and to nothing else about the account. It is not a fact to state. What it says of the person, of the work and of where the work stands is the research’s reading: state only what a passage below says, as the passage says it. Keep what a passage does state of it: the work, and a tool it asks to compare with. Leave out whatever it names that no passage states, such as a status, a count, the number of an issue or a ticket, a tool, a measure or a second question. Nothing is owed to its wording: a message that rests on one passage and asks one question is what is wanted. Where its question takes for granted what no passage says, such as that work is still left to do, that something is done by hand or that this person owns it, ask the open question in its place: whether it is so, or how they go about it.';
+// How the record ties a finding to the person written to. Who wrote a source and whose work it describes
+// are two things, and neither a source of theirs nor the research naming them says the work is theirs.
+const TIE = {
+  wrote: 'a source below is their own words. That says what they wrote, and not that they did the work, measured it, decided it, own it or lead it: say that of them only where a passage does.',
+  named: 'the research names them in it, and no source below is their own words. Say that they did the work, own it or lead it only where a passage says so of them.',
+  none: 'the record does not name them in it, and no source below is theirs. It is something at their company: do not write that they said it, own it, lead it or work on it, and ask nothing that assumes they do.',
+} as const;
 
 // The sections, in the order a writer needs them. `findings` says how many of the findings are placed.
-function compose(input: BriefInput, findings: number): string {
+// `basis` is the same text without what the review said of a version it rejected.
+function compose(input: BriefInput, findings: number): { text: string; basis: string } {
   const to = input.recipient;
   const company = input.company.name || 'their company';
   const role = to.role ? `Part in a purchase, as the research reads it: ${briefLine(to.role, 80)} (${to.roleBasis === 'evidence' ? 'a source supports it' : 'inferred from the job title alone'}${to.roleWhy ? ': ' + briefLine(to.roleWhy, 300) : ''}).` : '';
@@ -154,9 +188,7 @@ function compose(input: BriefInput, findings: number): string {
   if (input.recommended)
     sections.push([
       'WHAT THE ACCOUNT RESEARCH RECOMMENDS RAISING',
-      input.recommended.selected
-        ? 'This is the research’s own note to the rep and not a source. The rep chose it, so write to it: keep the work, the tool, the product and the comparison or measure it names, as far as the sources below support them, and state as fact only what they say.'
-        : 'This is the research’s own note to the rep and not a source. It says who the research would start with and why. State as fact only what the sources below say.',
+      input.recommended.selected ? CHOSEN : 'This is the research’s own note to the rep and not a source. It says who the research would start with and why. State as fact only what the sources below say.',
       briefLine(input.recommended.message, 900),
       input.recommended.whyNow ? `A reason to write now, which still stands today: ${briefLine(input.recommended.whyNow, 400)}` : '',
       // The posts the note links. The note is the research's reading of them, and these are the words.
@@ -173,9 +205,16 @@ function compose(input: BriefInput, findings: number): string {
   // finding that is current or still falls due leads where there is one.
   const current = placed.some((finding) => finding.stands === 'current' || finding.stands === 'due');
   const past = 'A finding that is aged, resolved or undated is not work going on now: it can support what was said or done, and a question about where that stands today.';
+  // How a finding ties to the person written to, where the caller said whether the record names them or a
+  // source is theirs. A signal the rep chose them for says so once, above the findings.
+  const tie = (finding: BriefFinding) => {
+    if (input.signal?.repChose) return '';
+    const how = finding.sources.some((entry) => entry.authorIs === 'recipient') ? TIE.wrote : finding.named === undefined ? '' : finding.named ? TIE.named : TIE.none;
+    return how ? `   How it ties to the person you are writing to: ${how}` : '';
+  };
   sections.push([
     'WHAT PUBLIC SOURCES SAY ABOUT THE ACCOUNT',
-    'Each numbered item is one finding. Its summary and what is “not known” are the research’s reading. Only a passage is the source’s own words. The day a source was published is for judging how fresh it is, and is never given in the message.',
+    'Each numbered item is one finding. Its title, its summary and what is “not known” are the research’s reading, and can say more than its sources do. Only a passage is the source’s own words, and only what a passage says is stated in the message. The day a source was published is for judging how fresh it is, and is never given in the message.',
     input.signal
       ? `The rep asked for a message from this one finding, so the message opens on it, also where it has aged: on what its own sources say, in the company’s terms, to this person. Write no general pitch in its place. ${past}`
       : input.recommended?.selected
@@ -189,6 +228,7 @@ function compose(input: BriefInput, findings: number): string {
       `${index + 1}. ${briefLine(finding.title, 200)}`,
       [listed('Kind', briefLine(finding.kind, 40)), listed('Strength of the evidence', finding.strength), listed('Team', briefLine(finding.team, 80)), listed('People named', finding.people.map((entry) => briefLine(entry, 80)).filter(Boolean).join(', '))].filter(Boolean).join(' ').replace(/^(?=.)/, '   '),
       `   How it stands today: ${STANDS[finding.stands](finding.until)}`,
+      tie(finding),
       `   The research’s summary: ${briefLine(finding.summary, 600)}`,
       finding.unknown ? `   Not known: ${briefLine(finding.unknown, 400)}` : '',
       ...finding.sources.flatMap((entry) => source(entry, '   ')),
@@ -205,7 +245,7 @@ function compose(input: BriefInput, findings: number): string {
     ]);
   sections.push([
     'WHAT DEVIN DOES, IN COGNITION’S OWN WORDS',
-    'These passages are the only source of any claim about Cognition or Devin. Use at most one, and say no more than it says.',
+    'These passages are the only source of any claim about Cognition or Devin. Use at most one, and say no more than it says. A message may make no claim about Devin at all. None of these passages is about this person’s work, so do not write that Devin fits it, does it or would help with it.',
     ...input.capabilities.map((entry, index) => `${index + 1}. ${quoted(briefLine(entry.quote, 600))} (${briefLine(entry.source, 80)}${entry.date ? ', as of ' + entry.date : ''})`),
     input.knowledgeNote ? briefLine(input.knowledgeNote, 400) : '',
   ]);
@@ -216,17 +256,29 @@ function compose(input: BriefInput, findings: number): string {
     sections.push(['THE REP’S STANDING PREFERENCES', 'From their feedback on earlier drafts. They shape wording, length, angle and what to leave out, and supply no fact.', ...input.preferences.map((words) => '- ' + quoted(briefLine(words, 400)))]);
   if (input.correspondence) sections.push(['EARLIER MESSAGES WITH THIS PERSON', 'As the rep gave them. What the person wrote there is theirs, and nothing else here is known of the conversation.', briefBlock(input.correspondence)]);
   if (input.previous) sections.push(['THE TEXT THE REP HAS NOW', 'The rep has read this version and asked for it to be changed. Change what they asked for and keep what they did not.', ...text(input.previous)]);
-  if (input.unused) sections.push(['A TEXT THAT WAS NOT USED', 'It was written earlier and set aside when it was checked against the sources. Do not repeat what was wrong with it.', ...text(input.unused), 'Why it was set aside: ' + briefLine(input.unused.why, 600)]);
-  return sections.map((lines) => lines.filter(Boolean).join('\n')).join('\n\n');
+  const joined = (parts: string[][]) => parts.map((lines) => lines.filter(Boolean).join('\n')).join('\n\n');
+  const basis = joined(sections);
+  // What the check found in a version it rejected, and none of that version's text. It comes last, and is
+  // the one section that is left out of `basis`.
+  const reasons = (input.rejected ?? []).map((why) => briefLine(why, 600)).filter(Boolean);
+  if (!reasons.length) return { text: basis, basis };
+  const rejected = [
+    'AN EARLIER VERSION DID NOT PASS ITS CHECK',
+    'It was checked against the sources above and not used. None of its text is given here: write a new message from the sources, and do not try to mend that one. What follows is what the check found, in its own words. It says what to leave out or put right. It is no source: take no name, no figure and no fact from it.',
+    ...reasons.map((why) => '- ' + why),
+  ];
+  return { text: joined([...sections, rejected]), basis };
 }
 
 // The brief as text, within `max` characters. A brief that would be longer gives up its last findings
 // first, down to one, and says nothing of the ones it left out. `placed` is how many it kept, so the
-// caller cites only what Prose was shown.
-export function proseBrief(input: BriefInput, max: number): { text: string; placed: number } {
+// caller cites only what Prose was shown. `basis` is the same brief without the review's reasons for an
+// earlier rejection: the text a name in the copy is looked up in.
+export function proseBrief(input: BriefInput, max: number): { text: string; placed: number; basis: string } {
   for (let placed = input.findings.length; placed > 1; placed--) {
-    const text = compose(input, placed);
-    if (text.length <= max) return { text, placed };
+    const made = compose(input, placed);
+    if (made.text.length <= max) return { ...made, placed };
   }
-  return { text: compose(input, Math.min(1, input.findings.length)), placed: Math.min(1, input.findings.length) };
+  const placed = Math.min(1, input.findings.length);
+  return { ...compose(input, placed), placed };
 }

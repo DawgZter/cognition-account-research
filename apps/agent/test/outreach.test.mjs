@@ -533,7 +533,7 @@ test('who is writing and what was already said reach Prose from the place the re
   assert.ok(!outreachRequest('example.com', { person: 'ada-lovelace', note: 'Reply to her.', correspondence: true }).includes('Thanks for the note'));
 });
 
-test('a text with the right names and figures that says what no source says is rejected or corrected by the review, and Prose is handed a rejected text with why', async () => {
+test('a text with the right names and figures that says what no source says is rejected or corrected by the review, and Prose is then told why and handed none of the rejected text', async () => {
   // Seen live, when Prose reworded a draft: it kept “Atlas”, “12” and “Monday” and moved Monday from the
   // meeting where progress is reviewed onto the migration. Writing from the source, it can do the same.
   const DRIFT = 'Are the 12 services part of the Atlas migration on Monday?';
@@ -576,12 +576,15 @@ test('a text with the right names and figures that says what no source says is r
   assert.deepEqual([unsent.ready, /the outreach agent’s review found that it says what the sources do not/.test(unsent.note)], [false, true]);
   await assert.rejects(settle({ email: { decision: 'approve', reason: CHECKED } }), /No text is waiting for review/);
 
-  // The next write hands Prose the rejected text with the review's reason, so it is not written again.
+  // The next write tells Prose what the review found, last and under its own name, and hands it none of
+  // the rejected text: not the subject, not the sentence that drifted and not the note beside it. A text
+  // that failed its check is no evidence and no draft to mend.
   const ASK = 'With regard to the Atlas migration, are the 12 services on the agenda for Monday?';
   const again = standIn({ email: subject + '\n\n' + opening + '\n\n' + ASK, linkedin: note });
   const second = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [WHAT] }, { knowledge, prose: again.prose });
   assert.deepEqual([second.id, second.processing, stored().written.given.unused], ['ada-lovelace-v2', 'waiting', 'ada-lovelace-v1']);
-  assert.match(again.sent[0].brief, /A TEXT THAT WAS NOT USED\n[^\n]+\nSubject: Atlas migration and Monday planning\n[\s\S]*Are the 12 services part of the Atlas migration on Monday\?[\s\S]*\nWhy it was set aside: Monday is when progress is reviewed\./);
+  assert.match(again.sent[0].brief, /\n\nAN EARLIER VERSION DID NOT PASS ITS CHECK\n[^\n]+ None of its text is given here: [^\n]+ It is no source: take no name, no figure and no fact from it\.\n- Monday is when progress is reviewed\. The text puts the migration itself on Monday, which no source says\.$/);
+  for (const gone of [DRIFT, subject, 'stood out', 'Subject: ', 'A TEXT THAT WAS NOT USED']) assert.ok(!again.sent[0].brief.includes(gone), gone);
   const approved = await settle({ email: { decision: 'approve', reason: 'Monday is the planning agenda, as the passage has it.' } });
   assert.deepEqual([approved.processing, approved.copy.body], ['reviewed', opening + '\n\n' + ASK]);
 
@@ -753,7 +756,7 @@ test('the brief keeps whose words a source is, how far it goes and how it stands
     'THE TEXT THE REP HAS NOW\nThe rep has read this version and asked for it to be changed. Change what they asked for and keep what they did not.\nSubject: Benchmark changes\nGrace, a first version.\nLinkedIn: Grace, a first note.',
   ])
     assert.ok(made.text.includes(held), held);
-  assert.ok(!made.text.includes('rep@cognition.ai') && !made.text.includes('A TEXT THAT WAS NOT USED'));
+  assert.ok(!made.text.includes('rep@cognition.ai') && !made.text.includes('AN EARLIER VERSION DID NOT PASS ITS CHECK'));
   // It proposes no angle, no ask and no sentence: those are Prose's. What it does say of the choice is
   // which findings a message may open on, by how each stands today.
   assert.doesNotMatch(made.text, /Lead with|Suggested|opening line|subject line/i);

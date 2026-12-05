@@ -63,7 +63,10 @@ export function unsendable(copy: string): string | null {
   if (ADDRESS.test(copy)) return 'the copy holds an email address';
   if ((copy.match(/\+?\d[\d\s().-]{7,}\d/g) ?? []).some((run) => run.replace(/\D/g, '').length >= 9)) return 'the copy holds a phone number';
   if (KEY.test(copy)) return 'the copy holds what looks like a key';
-  if (/[`{}]|^\s*(?:note|notes|todo|internal|system|assistant|debug)\s*:/im.test(copy)) return 'the copy holds working notes';
+  // A backtick is how a source marks a name from its code. It is said by name, so that a writer handed
+  // the text back knows which mark to leave out: “working notes” does not say.
+  if (copy.includes('`')) return 'the copy holds a backtick (`), which marks code';
+  if (/[{}]|^\s*(?:note|notes|todo|internal|system|assistant|debug)\s*:/im.test(copy)) return 'the copy holds working notes';
   return null;
 }
 // Why a brief is not sent, or null when it may be. The brief is made of public sources and the records,
@@ -77,13 +80,25 @@ export function unsendableBrief(brief: string): string | null {
 }
 
 // What Prose is told, whatever the brief holds. The choices are its own. The facts are the brief's.
+//
+// Which part of a brief is a fact is said here too, because the review that follows holds the text to it
+// (reviewDraft in lib/outreach.ts): a passage is the source's own words, and a recommendation, a finding's
+// title and its summary are the research's reading of them. A writer who takes a reading for a fact, or
+// who asks a question that takes one for granted, writes a text the review rejects, however well it
+// reads. So the instruction names four things the review checks and a figure or a name cannot show:
+//   what is so is what a passage says, and a reading only says what the message is about
+//   a question is held to the sources like a statement
+//   who wrote a passage is not who did the work it describes
+//   no passage says Devin fits this person's work
+// The channel named below is the only place this text may name one: a test's stand-in tells an email
+// from the other part by it.
 const AUTHOR = [
   'You are the writer. A sales rep at Cognition, the company that makes Devin, sends what you write under their own name, to one person. The brief that follows is everything that is known: who is writing and who it is to, their team, their company and the people around them, what public sources say and who said it, what Devin does in Cognition’s own words, what the rep asked for, and what the two have written to each other where the rep gave it.',
-  'The angle, the ask and the wording are yours. Choose the one thing in the brief that gives this person a reason to answer, and write to that, within what the brief says of which finding a message may open on. Where the brief gives what the rep asked for, follow it. Where it says the rep chose a recommendation, write to that recommendation. Where it says the rep asked for a message from one finding, write from that finding.',
-  'The facts are not yours. State nothing about the person, their company, Cognition or Devin that the brief does not state. Use a name, a number, a product or a customer only if the brief gives it, and as it gives it. Make at most one claim about Devin, from one passage of Cognition’s own words.',
-  'Keep every fact as sure as its source. What the brief marks as not known, aged, undated, one person’s own, or the research’s reading and not a source’s words stays that: ask about it and do not assert it. What one person wrote is theirs and not their team’s or their company’s. When the author of a source is not the person you are writing to, say whose words they are. Never write that someone asked for help, is unhappy with a tool or is looking for another unless a passage says so in its own words. What you only expect, such as how Devin would compare with something they use, is a question to test and never a result.',
+  'The angle, the ask and the wording are yours. Choose the one thing in the brief that gives this person a reason to answer, and write to that, within what the brief says of which finding a message may open on. Where the brief gives what the rep asked for, follow it. Where it says the rep chose a recommendation, write to the person, the work and the question it sets, and leave out what it says that no passage does. Where it says the rep asked for a message from one finding, write from that finding.',
+  'The facts are not yours. State nothing about the person, their company, Cognition or Devin that the brief does not state. Use a name, a number, a product or a customer only if the brief gives it, and as it gives it. What is so about the account is what a passage says. A recommendation, a finding’s title and its summary are the research’s reading: they say what a message is about, and a count, a status or the number of an issue, a ticket or a pull request that only they give is left out. Make at most one claim about Devin, from one passage of Cognition’s own words, and none about how Devin fits this person’s own work, which no passage states.',
+  'Keep every fact as sure as its source. What the brief marks as not known, aged, undated, one person’s own, or the research’s reading and not a source’s words stays that: ask about it and do not assert it. A question is held to the sources as a statement is. It takes for granted nothing a passage does not say, such as that work is unfinished, that something is done by hand, that a thing happens often or that this person owns it: ask whether it is so, or how they go about it. What a passage says might be so, or says of one occasion, is not written as so or as the usual way of things. What one person wrote is theirs and not their team’s or their company’s. When the author of a source is not the person you are writing to, say whose words they are. Whose words a passage is and whose work it describes are two things: that a person wrote about work, or opened or merged a change, does not say they did it, measured it, decided it, own it or lead it. Say what they wrote, as theirs, and who did a thing only as a passage says it. Never write that someone asked for help, is unhappy with a tool or is looking for another unless a passage says so in its own words. What you only expect, such as how Devin would compare with something they use, is a question to test and never a result.',
   'Refer to what someone wrote by what it says, never by the day it was published. Give a date only when the reader acts on it: a deadline, or a day still ahead. The rep’s preferences and what the rep asked for shape the message and are never a fact about the account.',
-  'Write as one engineer to another: plain, specific, short, no hype and one ask. No link unless the rep’s own words give one. No placeholder, no signature block, no note to the rep and no markdown.',
+  'Write as one engineer to another: plain, specific, short, no hype and one ask. The ask can be a plain question about their work, one they could answer in a line: it need not be a meeting, a trial or a pitch. Write the one message asked for and nothing beside it: no second version and no text for another channel. No link unless the rep’s own words give one. No placeholder, no signature block, no note to the rep, no backticks or braces around a name taken from code, and no markdown.',
 ].join(' ');
 const FORMAT = {
   email: {

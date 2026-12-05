@@ -367,17 +367,18 @@ test('a draft from a signal never starts from a draft written for the person in 
   const asked = standIn();
   const first = await write(domain, { finding: HARNESS, findingVersion: bound.version, revise: true }, texts(), asked);
   assert.equal(first.written, true, first.detail);
-  assert.doesNotMatch(asked.sent[0].brief, /THE TEXT THE REP HAS NOW|A TEXT THAT WAS NOT USED/);
+  assert.doesNotMatch(asked.sent[0].brief, /THE TEXT THE REP HAS NOW|AN EARLIER VERSION DID NOT PASS ITS CHECK/);
   assert.deepEqual([saved(domain).drafts.at(-1).recommendationKey, saved(domain).drafts.at(-1).written.given.previous], [bound.key, undefined]);
   // The review sets it aside. The signal's brief then gives that version as its last one, with none of
   // its text, and never the general one, which is the only version to her a rep has been shown.
   await outreach.reviewDraft(domain, GRACE, { email: { decision: 'reject', reason: 'It opens on a general pitch and not on the post.' }, linkedin: { decision: 'approve', reason: CHECKED } }, today, first.id);
   const rejectedBrief = await outreach.outreachBrief(domain, GRACE, today, undefined, { finding: HARNESS, version: bound.version });
   assert.deepEqual([rejectedBrief.lastDraft.id, rejectedBrief.lastDraft.processing, rejectedBrief.lastDraft.shown], [first.id, 'rejected', undefined]);
-  // A text the review set aside is shown to Prose again only for the same signal.
+  // Why the review set a text aside is told to Prose again only for the same signal, and the text is not.
   const again = standIn();
   await write(domain, { finding: HARNESS, findingVersion: bound.version }, texts(), again);
-  assert.match(again.sent[0].brief, /A TEXT THAT WAS NOT USED[\s\S]*It opens on a general pitch and not on the post\./);
+  assert.match(again.sent[0].brief, /AN EARLIER VERSION DID NOT PASS ITS CHECK\n[^\n]+\n- It opens on a general pitch and not on the post\.$/);
+  assert.doesNotMatch(again.sent[0].brief, /A TEXT THAT WAS NOT USED|THE TEXT THE REP HAS NOW|What does reviewing/);
   assert.equal(saved(domain).drafts.at(-1).written.given.unused, first.id);
 });
 
