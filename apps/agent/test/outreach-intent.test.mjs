@@ -36,7 +36,7 @@ const outreach = await import('../lib/outreach.ts');
 const { DRAFTS_AFTER_RESEARCH, draftsDirection, knowledgeFrom } = await import('../lib/outreach-tools.ts');
 const { requestFor, startResearch } = await import('../lib/research-start.ts');
 const { ACTION, accountOrigin, proposal } = await import('../lib/slack-report.ts');
-const { PENDING_ASK_MS, channelAsked, confirmResearch, directionOf, dismissOffer, draftWords, draftsAsked, keepAsk, kindAsked, openAccount, pendingAsk, readThread, syncAccount, threadKey } = await import('../lib/slack-account.ts');
+const { PENDING_ASK_MS, askIn, channelAsked, confirmResearch, directionOf, dismissOffer, draftWords, draftsAsked, keepAsk, kindAsked, openAccount, pendingAsk, readThread, syncAccount, threadKey } = await import('../lib/slack-account.ts');
 const { DRAFT_ACTION, cardEndsTurn, carryFor, heardAuth, openCardFromTurn } = await import('../lib/slack-ambient.ts');
 const { OUTREACH_ACTION, connectAsk, connectFromTurn, outreachClick, showConnection, showReviewFor, webLinkUrl } = await import('../lib/slack-outreach.ts');
 const { actOnOffer, changeOffer, draftOfRun, prepareFirst, prepareOffer, readOffer, whyNoReview } = await import('../lib/outreach-delivery.ts');
@@ -379,8 +379,8 @@ test('an ask for drafts made before the company is known reaches the card when t
   // model, from the words of that one message, exactly as the channel does it (agent/channels/slack.ts).
   // “The first one” goes to the agent, whose tool opens the card for the rep the turn's message is from.
   const byMention = (at, rep, text, domain) => {
-    const said = draftWords(text);
-    return openAccount(slack.call, { ...at, mentionTs: ts(), userId: rep.userId, said, ...(said === 'drafts' ? { words: directionOf(text) } : {}) }, domain);
+    const said = askIn(text);
+    return openAccount(slack.call, { ...at, mentionTs: ts(), userId: rep.userId, said, ...(said === 'drafts' || said === 'draft' ? { words: directionOf(text) } : {}) }, domain);
   };
   const byTool = (at, rep, domain, options, then) => openCardFromTurn(slack.call, heardAuth({ authenticator: 'slack-webhook', attributes: { channel_id: at.channelId, thread_ts: at.threadTs, team_id: rep.teamId, user_id: rep.userId } }, ts()), domain, async () => undefined, then, options);
   const domainOnly = (domain) => `<@U0LABBOT> <http://${domain}|${domain}>`;
@@ -388,10 +388,11 @@ test('an ask for drafts made before the company is known reaches the card when t
   // What a message's words say about research and drafts: both asked for together, research alone said
   // outright, or nothing. A draft asked for with nothing said of research is nothing here: it is the
   // agent's to carry (test/slack-carried-draft.test.mjs).
-  assert.deepEqual(
-    ['<@U0LABBOT> research Acme and draft outreach', 'the first one', domainOnly('acme.example'), 'yes', 'no, the insurtech one', 'actually, research only', 'just research it', 'research Acme, no drafts', 'skip the outreach', 'draft an email to someone at modal', 'write a LinkedIn note to their CTO'].map(draftWords),
-    ['drafts', null, null, null, null, 'research', 'research', 'research', 'research', null, null],
-  );
+  const SAID = ['<@U0LABBOT> research Acme and draft outreach', 'the first one', domainOnly('acme.example'), 'yes', 'no, the insurtech one', 'actually, research only', 'just research it', 'research Acme, no drafts', 'skip the outreach', 'draft an email to someone at modal', 'write a LinkedIn note to their CTO'];
+  assert.deepEqual(SAID.map(draftWords), ['drafts', null, null, null, null, 'research', 'research', 'research', 'research', null, null]);
+  // The reading every way in goes by adds that third thing, a draft asked for alone, and changes nothing
+  // about the other two.
+  assert.deepEqual(SAID.map(askIn), ['drafts', null, null, null, null, 'research', 'research', 'research', 'research', 'draft', 'draft']);
 
   // The rep asks for research and drafts of a company they name without its domain. The ask is kept for
   // them in that thread. The agent's question, and an answer that says nothing of drafts, leave it standing.
@@ -475,8 +476,10 @@ test('an ask for drafts made before the company is known reaches the card when t
   assert.match(channel, /keepAsk\(\{ channelId: message\.channelId, threadTs: message\.threadTs \|\| message\.ts \}, message\.author\?\.userId, message\.text\)/);
   assert.match(hooks, /\n  if \(!domains\.length && modelChoice\(\)\.mode !== 'scripted'\) await heardAsk\(message\);\n  if \(!domains\.length && modelChoice\(\)\.mode !== 'scripted'\) return \{/);
   assert.match(hooks, /\n  const account = heard\.thread;\n  if \(!account\) await heardAsk\(message\);\n/);
-  assert.match(hooks, /const asks = draftWords\(message\.text\);\n    const opened = await openAccount\(client\(ctx\), \{ channelId: message\.channelId, threadTs: message\.threadTs, teamId: message\.teamId, mentionTs: message\.ts, userId, said: asks, \.\.\.\(asks === 'drafts' \? \{ words: directionOf\(message\.text\) \} : \{\}\) \}, domain\);/);
-  assert.match(readFileSync(join(libDir, 'slack-account.ts'), 'utf8'), /const standing = await standingAsk\(place, place\.userId\)\.catch\(\(\) => null\);\n  const drafts = place\.carried \? place\.carried === 'both' : \(place\.said \?\? standing\?\.wants \?\? \(place\.drafts \? 'drafts' : null\)\) === 'drafts';/);
+  assert.match(hooks, /const asks = askIn\(message\.text\);\n    const opened = await openAccount\(client\(ctx\), \{ channelId: message\.channelId, threadTs: message\.threadTs, teamId: message\.teamId, mentionTs: message\.ts, userId, said: asks, \.\.\.\(asks === 'drafts' \|\| asks === 'draft' \? \{ words: directionOf\(message\.text\) \} : \{\}\) \}, domain\);/);
+  const card = readFileSync(join(libDir, 'slack-account.ts'), 'utf8');
+  assert.match(card, /const standing = await standingAsk\(place, place\.userId\)\.catch\(\(\) => null\);\n  const ask = place\.said \?\? standing\?\.wants \?\? \(place\.drafts \? 'drafts' : null\);\n/);
+  assert.match(card, /\n  const drafts = first \|\| \(place\.carried \? place\.carried === 'both' : ask === 'drafts'\);\n/);
 });
 
 test('on the web a browser is a rep’s only by their own link from Slack, the combined request keeps who asked, and their press on the review sends once', async () => {
@@ -628,7 +631,7 @@ test('a web review that waited on a run which failed or was replaced makes no re
   assert.equal(mail.writes().length, 0);
 });
 
-test('one ask is answered one way: research and drafts together never also wait as “Write the draft”, a draft alone is carried as it was, and the review is of the version the run wrote', async () => {
+test('one ask is answered one way: a card that offers research and drafts never also leaves “Write the draft” under it, a draft alone of a fresh company is that one card too, and the review is of the version the run wrote', async () => {
   const slack = slackRecorder();
   let picks = 0;
   const pickTs = () => `1765260700.${String(++picks).padStart(6, '0')}`;
@@ -640,11 +643,13 @@ test('one ask is answered one way: research and drafts together never also wait 
   const BOTH = [ACTION.draft, ACTION.research, ACTION.dismiss];
 
   // Which way an ask is answered, from what the rep's words said, what the agent passed and what the
-  // account holds. Research and drafts together is the card's own button only where there is nothing to
-  // draft from and the card has a button to offer. An account with research is drafted from now, either
-  // way. “Research only” takes back a draft of either kind.
+  // account holds. Where there is nothing to draft from and the card has a button to offer, the card's
+  // own button answers a draft asked for either way: research and drafts together, or a draft alone, for
+  // which the card also says that the research comes first. An account with research is drafted from now,
+  // either way. “Research only” takes back a draft of either kind. Only while a run someone else started
+  // is filling the record does a draft wait under the card.
   const account = (status, run, kind) => ({ identity: { status }, run: { status: run, kind } });
-  const [saved, filling, refreshing] = [account('resolved', 'completed', 'first'), account('pending', 'running', 'first'), account('resolved', 'running', 'refresh')];
+  const [saved, filling, refreshing, unidentified] = [account('resolved', 'completed', 'first'), account('pending', 'running', 'first'), account('resolved', 'running', 'refresh'), account('unresolved', 'completed', 'first')];
   assert.deepEqual(
     [
       carryFor(null, null, undefined, false),
@@ -660,7 +665,7 @@ test('one ask is answered one way: research and drafts together never also wait 
     ],
     [
       { carried: 'none', now: false },
-      { carried: 'draft', now: false },
+      { carried: 'research-first', now: false },
       { carried: 'both', now: false },
       { carried: 'both', now: false },
       { carried: 'both', now: false },
@@ -669,6 +674,34 @@ test('one ask is answered one way: research and drafts together never also wait 
       { carried: 'draft', now: true },
       { carried: 'draft', now: false },
       { carried: 'draft', now: true },
+    ],
+  );
+  // A draft asked for alone, by the agent's `then`, by the rep's words on record, or by both. A company
+  // research never identified has nothing to draft from either, and its card has a button to offer. The
+  // rep's words without the agent's word decide only what the card offers: they start no draft in the
+  // turn, and leave nothing waiting under a card.
+  assert.deepEqual(
+    [
+      carryFor(null, 'draft', 'draft', false),
+      carryFor(null, 'draft', undefined, false),
+      carryFor(null, 'draft', undefined, true),
+      carryFor(unidentified, null, 'draft', false),
+      carryFor(saved, 'draft', 'draft', false),
+      carryFor(saved, 'draft', undefined, false),
+      carryFor(filling, null, 'draft', false),
+      carryFor(filling, 'draft', undefined, false),
+      carryFor(null, 'research', 'draft', false),
+    ],
+    [
+      { carried: 'research-first', now: false },
+      { carried: 'research-first', now: false },
+      { carried: 'research-first', now: false },
+      { carried: 'research-first', now: false },
+      { carried: 'draft', now: true },
+      { carried: 'none', now: false },
+      { carried: 'draft', now: false },
+      { carried: 'none', now: false },
+      { carried: 'none', now: false },
     ],
   );
 
@@ -851,11 +884,16 @@ test('one ask is answered one way: research and drafts together never also wait 
   assert.deepEqual([keptNote.offer.kind, keptNote.offer.relation, (await actOnWebReview(REP, { offer: keptNote.offer.id, act: 'message', click: randomUUID() }, linkedinDeps(connectedSeat.seatOf))).kind, connectedSeat.calls.length], ['note', 'connected', 'closed', 0]);
 
   // A draft asked for with nothing said of research is the agent's to carry, as it was. For a fresh
-  // domain it waits under a plain card as “Write the draft”, and the card offers no button for both.
+  // domain it is answered by one message, the card, which offers research and that draft as one button.
+  // Nothing waits under it as “Write the draft”, and the turn ends on the card
+  // (test/slack-carried-draft.test.mjs holds the rest).
   const alone = place();
-  const waits = await tool(alone, REP, 'draft-alone.example', 'draft');
-  const [plain, waiting] = posted().slice(-2);
-  assert.deepEqual([waits.opened, waits.draft, cardEndsTurn(waits), ids(plain), ids(waiting), (await readThread(threadKey(alone.channelId, alone.threadTs))).carried], [true, 'waiting', true, [ACTION.research, ACTION.dismiss], [DRAFT_ACTION], 'draft']);
+  const [sentBefore, offersBefore] = [posted().length, waitingOffers()];
+  const single = await tool(alone, REP, 'draft-alone.example', 'draft');
+  assert.deepEqual(
+    [single.opened, single.draft, cardEndsTurn(single), posted().length - sentBefore, ids(slack.last()), waitingOffers() - offersBefore, (await readThread(threadKey(alone.channelId, alone.threadTs))).carried],
+    [true, undefined, true, 1, BOTH, 0, 'research-first'],
+  );
   // An account that already has research is drafted from in the same turn, whichever way the draft was
   // asked for, and its card offers no second way to draft.
   const savedDomain = 'saved-now.example';
@@ -936,7 +974,7 @@ test('the web names a rep by a session alone, the research channel still only cl
   // being found, and hand it to the card.
   const hooks = slack.slice(slack.indexOf('async function inbound('), slack.indexOf('const slack = slackChannel('));
   assert.doesNotMatch(hooks, /confirmResearch|startReviewer|recordIntent|reviewLater|showReviewFor/);
-  assert.match(hooks, /mentionTs: message\.ts, userId, said: asks, \.\.\.\(asks === 'drafts' \? \{ words: directionOf\(message\.text\) \} : \{\}\) \}, domain\);/);
+  assert.match(hooks, /mentionTs: message\.ts, userId, said: asks, \.\.\.\(asks === 'drafts' \|\| asks === 'draft' \? \{ words: directionOf\(message\.text\) \} : \{\}\) \}, domain\);/);
   // What is kept for a rep is read and used up where a card is opened, and nowhere else: by the card
   // itself, and by the agent's tool, which settles from it how the ask is answered before it opens one.
   assert.deepEqual(naming(/\b(pendingAsk|clearAsk)\(/), ['lib/slack-account.ts']);
