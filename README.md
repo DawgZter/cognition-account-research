@@ -42,6 +42,8 @@ curl -sS http://127.0.0.1:4317/eve/v1/research \
 curl -sS 'http://127.0.0.1:4317/eve/v1/outreach?domain=example.com'
 ```
 
+A rep makes the same request without curl: **Research and draft** beside the domain on the entry page, or “research example.com and draft outreach” to the app in Slack. Either way they are then shown the review of the draft when it is ready, and approve the send there. The entry page’s button needs the browser linked to the rep first, which they do by sending the app `connect web` in Slack. See [research and drafts in one ask](apps/agent/README.md#research-and-drafts-in-one-ask).
+
 The first call starts asynchronous work. Follow the run on the account’s Activity page, then repeat the second call. A version ready for review contains the email and LinkedIn note under `drafts[].copy`, along with references to its findings. If the agent finds no evidence worth raising, there may be no draft. On the account’s overview, **Draft outreach** under Recommended outreach opens the same email and LinkedIn note in a popup to copy. The [outreach API](docs/account-research.md#outreach-drafts-and-feedback-on-request) also accepts feedback and returns the revised copy. In Slack, the rep can [review a saved draft and send it from a connected account](apps/agent/README.md#sending-from-a-thread).
 
 ## Implementation and rollout

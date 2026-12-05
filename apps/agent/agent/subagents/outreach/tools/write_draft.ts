@@ -22,5 +22,9 @@ export default defineTool({
   description: outreachTools.write_draft.description,
   inputSchema: outreachTools.write_draft.inputSchema,
   label: { start: () => 'Prose is writing the draft', complete: (_input, output) => WROTE[(output as { processing?: keyof typeof WROTE } | undefined)?.processing ?? 'waiting'] ?? 'Draft written' },
-  execute: ({ domain, ...draft }, ctx) => writeDraft(domain, draft, { knowledge, sender: repName(ctx.session.auth.current), prose: { signal: ctx.abortSignal } }),
+  // The session is the top one of this turn: the specialist has Prose write as a subagent, and the
+  // account's research run is recorded under the session that started it. It lets the write mark a
+  // version as the draft a research run wrote itself (lib/outreach.ts). It comes from the turn and from
+  // no input.
+  execute: ({ domain, ...draft }, ctx) => writeDraft(domain, draft, { knowledge, sender: repName(ctx.session.auth.current), prose: { signal: ctx.abortSignal }, session: ctx.session.parent?.rootSessionId ?? ctx.session.id }),
 });

@@ -28,7 +28,7 @@ const { briefBlock, briefLine, proseBrief } = await import('../lib/prose-brief.t
 const { BASELINE } = await import('../lib/knowledge.ts');
 const { requestedDomain } = await import('../lib/model.ts');
 const { splitSkill } = await import('../lib/persona-guide.ts');
-const { DRAFTS_AFTER_RESEARCH, OUTREACH_GUIDES, knowledgeFrom, outreachGuide, outreachRequest, outreachTools, repName } = await import('../lib/outreach-tools.ts');
+const { DRAFTS_AFTER_RESEARCH, draftsDirection, OUTREACH_GUIDES, knowledgeFrom, outreachGuide, outreachRequest, outreachTools, repName } = await import('../lib/outreach-tools.ts');
 
 // ---------------------------------------------------------------- Stand-in records
 const skill = (name) => readFileSync(join(agentDir, 'skills', name, 'SKILL.md'), 'utf8');
@@ -982,8 +982,10 @@ test('drafting is its own specialist, asked for by name, and no part of research
   // One place saves a version Prose wrote. The only other save in the file is a rep's own edit of an
   // email, which is the rep's words and is held further down, with the count of both.
   assert.equal([...library.matchAll(/, written \};\n/g)].length, 1, 'one place makes a version with the record of what Prose was given');
-  // Who is writing is the one thing it adds, and it reads that off the turn's own identity, not off its input.
-  assert.match(text('subagents', 'outreach', 'tools', 'write_draft.ts'), /execute: \(\{ domain, \.\.\.draft \}, ctx\) => writeDraft\(domain, draft, \{ knowledge, sender: repName\(ctx\.session\.auth\.current\), prose: \{ signal: ctx\.abortSignal \} \}\),/);
+  // Who is writing is one thing it adds, and it reads that off the turn's own identity, not off its input.
+  // The other is which session the write is made in, from the turn itself: the top session, since the
+  // specialist has Prose write as a subagent. It marks a version a research run wrote and decides nothing else.
+  assert.match(text('subagents', 'outreach', 'tools', 'write_draft.ts'), /execute: \(\{ domain, \.\.\.draft \}, ctx\) => writeDraft\(domain, draft, \{ knowledge, sender: repName\(ctx\.session\.auth\.current\), prose: \{ signal: ctx\.abortSignal \}, session: ctx\.session\.parent\?\.rootSessionId \?\? ctx\.session\.id \}\),/);
   // Earlier messages are in a brief only as a rep gave them. Nothing on the way to a brief can read a
   // mailbox or a LinkedIn conversation: neither the write, nor the composer, nor the tool reaches either.
   for (const file of ['lib/outreach.ts', 'lib/prose-brief.ts', 'lib/prose.ts', 'lib/outreach-tools.ts', 'agent/subagents/outreach/tools/write_draft.ts', 'agent/subagents/outreach/tools/read_brief.ts', 'agent/channels/outreach.ts'])
@@ -1032,6 +1034,11 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.deepEqual(naming(/\b(?:revisionRequest|settleRevisions|reviewNotStarted)\b|kind: 'revision'/), []);
   assert.doesNotMatch(text('channels', 'outreach.ts'), /\breceive\(|slack-outreach|slack-api/);
   assert.doesNotMatch(text('channels', 'slack.ts'), /from '\.\/outreach\.ts'|to\(drafting/);
+  // A version Prose wrote in a research run's own turn is marked with that run, and no other version is:
+  // the mark is set in the write from the session it is told, and a rep's own edit carries none.
+  assert.match(writing.slice(0, writing.indexOf('export async function saveRevision(')), /const ownRun = deps\.session && account\.run\.sessionId === deps\.session && \(account\.run\.status === 'running' \|\| account\.run\.status === 'queued'\) \? account\.run\.id : undefined;/);
+  assert.match(library, /\.\.\.\(ownRun \? \{ run: ownRun \} : \{\}\), written \};\n/);
+  assert.doesNotMatch(revising, /ownRun|\brun: /);
   // The library calls nothing but the store, and the adapter makes one request.
   assert.doesNotMatch(library, /\bfetch\(/);
   assert.equal([...readFileSync(join(libDir, 'prose.ts'), 'utf8').matchAll(/\(deps\.http \?\? fetch\)\(/g)].length, 1);
@@ -1091,14 +1098,24 @@ test('drafting is its own specialist, asked for by name, and no part of research
   // Where every run is started, the drafts sentence joins the request only for that ask and only with a
   // model to draft with. With no options there is no ask.
   const start = readFileSync(join(libDir, 'research-start.ts'), 'utf8');
-  assert.match(start, /startResearch\(domain: string, deliver: ResearchDelivery, options: \{ outreach\?: boolean \} = \{\}\)/);
+  assert.match(start, /startResearch\(domain: string, deliver: ResearchDelivery, options: \{ outreach\?: boolean; direction\?: string \} = \{\}\)/);
   assert.match(start, /const drafts = options\.outreach === true && choice\.mode === 'agent';/);
-  assert.match(start, /requestFor\(domain, run\.kind\) \+ \(drafts \? DRAFTS_AFTER_RESEARCH : ''\)/);
-  // Nothing else adds that sentence, and the Slack card starts research with no options at all.
+  // The rep's own words go with that sentence where they are on record, and with nothing else: without an
+  // ask for drafts they are not sent at all.
+  assert.match(start, /requestFor\(domain, run\.kind\) \+ \(drafts \? DRAFTS_AFTER_RESEARCH \+ draftsDirection\(options\.direction\) : ''\)/);
+  assert.equal(draftsDirection(), '');
+  assert.equal(draftsDirection('  '), '');
+  assert.match(draftsDirection('research Acme and draft an “email” to their CTO'), /^ The rep asked in these words: “research Acme and draft an ’email’ to their CTO” Where they name a person the research published, have the drafts written to that person, and where they name only one of an email and a LinkedIn note, say so to `outreach`\. Pass their words to `outreach` unchanged, as the rep’s direction for this draft\. They are not feedback/);
+  assert.equal(requestedDomain('Research the account at domain example.com. This is the first pass for this account.' + DRAFTS_AFTER_RESEARCH + draftsDirection('draft it for the people at domain elsewhere.example')), 'example.com');
+  // Nothing else adds that sentence. The Slack card asks for drafts through the same option and only the
+  // literal `true`, and the one thing that makes it true is which of the card's two buttons was pressed:
+  // Slack's own id for the click, never anything a message said (test/outreach-intent.test.mjs holds the flow).
   assert.deepEqual(naming(/\bDRAFTS_AFTER_RESEARCH\b/), ['lib/outreach-tools.ts', 'lib/research-start.ts']);
   assert.deepEqual(naming(/\bstartResearch\(/), ['agent/channels/research.ts', 'lib/research-start.ts', 'lib/slack-account.ts']);
-  assert.match(readFileSync(join(libDir, 'slack-account.ts'), 'utf8'), /await startResearch\(domain, deliver\);/);
-  assert.doesNotMatch(readFileSync(join(libDir, 'slack-account.ts'), 'utf8') + text('channels', 'slack.ts'), /outreach\s*:|DRAFTS_AFTER_RESEARCH/);
+  assert.match(readFileSync(join(libDir, 'slack-account.ts'), 'utf8'), /await startResearch\(domain, deliver, options\.outreach === true \? \{ outreach: true, direction: held\?\.asked \} : \{\}\);/);
+  assert.match(text('channels', 'slack.ts'), /const withDrafts = action\.actionId === ACTION\.draft;\n    const confirmed = await confirmResearch\(.*, \{ outreach: withDrafts \}\);/);
+  assert.equal(text('channels', 'slack.ts').match(/\boutreach: /g).length, 1);
+  assert.doesNotMatch(readFileSync(join(libDir, 'slack-account.ts'), 'utf8') + text('channels', 'slack.ts'), /DRAFTS_AFTER_RESEARCH/);
   assert.equal(requestedDomain('Research the account at domain example.com. This is the first pass for this account.' + DRAFTS_AFTER_RESEARCH), 'example.com');
   for (const ask of [{}, { person: 'ada-lovelace', note: 'Keep it short.' }, { feedback: 'Shorter.' }]) assert.equal(requestedDomain(outreachRequest('example.com', ask)), undefined);
   assert.match(outreachRequest('example.com', { person: 'ada-lovelace' }), /^The rep asks for outreach drafts for the account example\.com, to the person with key ada-lovelace: .* Do not research\./);

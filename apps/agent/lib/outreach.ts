@@ -199,6 +199,11 @@ export type Draft = {
   // Only on a version written the earlier way: what Prose did with the model's draft, and how the review
   // settled that. Never on a version with `written`.
   polish?: Polish;
+  // The research run whose own turn had this version written: there only when Prose was asked in the
+  // session of the account's open run (writeDraft). It is how a rep who asked for research and drafts
+  // together is shown the draft that run wrote, and no other (draftOfRun in lib/outreach-delivery.ts). A
+  // version written from a Slack thread or the account page has none, and neither has a rep's own edit.
+  run?: string;
 };
 export type Note = {
   id: string;
@@ -992,9 +997,15 @@ const UNWRITTEN = {
 // `sender` is the rep who asked, by the name the surface they asked from verified (repName in
 // lib/outreach-tools.ts). It is handed in by the tool from the turn's own signed identity and never by a
 // model, and is left out where nothing verified it: the account page has no rep to name.
-export async function writeDraft(domain: string, input: WriteInput, deps: { knowledge: Knowledge[]; current?: CurrentKnowledge; nowMs?: number; prose?: ProseDeps; sender?: { name: string } }) {
+//
+// `session` is the session the write is made in, as the tool reads it from its own turn and never from
+// anything a model wrote: the top session of the turn, also when the specialist has Prose write as a
+// subagent. Where that is the session of the account's open research run, the version is marked with that
+// run. Nothing else is decided by it.
+export async function writeDraft(domain: string, input: WriteInput, deps: { knowledge: Knowledge[]; current?: CurrentKnowledge; nowMs?: number; prose?: ProseDeps; sender?: { name: string }; session?: string }) {
   const account = await readAccount(domain);
   if (!researched(account)) throw new Error(NOT_RESEARCHED(domain));
+  const ownRun = deps.session && account.run.sessionId === deps.session && (account.run.status === 'running' || account.run.status === 'queued') ? account.run.id : undefined;
   const person = account.people[input.person];
   if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Write to someone read_brief lists, by their key.`);
   const nowMs = deps.nowMs ?? Date.now();
@@ -1181,7 +1192,7 @@ export async function writeDraft(domain: string, input: WriteInput, deps: { know
       ...(figures.length ? { grounds: figures } : {}),
     };
     const dated = datedWhy && sourceDaysIn([copy.subject, copy.body, copy.linkedin].join('\n'), gate.findings, nowMs).length > 0;
-    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, ...(key ? { recommendationKey: key } : {}), at: now(), to: contactOf(person, domain), email: { subject: copy.subject, body: copy.body }, linkedin: copy.linkedin, findings: written.given.findings, knowledge: basis, feedback: written.given.notes, ...(dated ? { sourceDates: datedWhy } : {}), written };
+    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, ...(key ? { recommendationKey: key } : {}), at: now(), to: contactOf(person, domain), email: { subject: copy.subject, body: copy.body }, linkedin: copy.linkedin, findings: written.given.findings, knowledge: basis, feedback: written.given.notes, ...(dated ? { sourceDates: datedWhy } : {}), ...(ownRun ? { run: ownRun } : {}), written };
     out.saved = made;
     // Written once, with the record of what its brief held: a version Prose wrote never exists without it.
     doc.drafts = [...doc.drafts, made].slice(-DRAFTS_KEPT);
@@ -1197,8 +1208,9 @@ export async function writeDraft(domain: string, input: WriteInput, deps: { know
       for (const note of doc.notes) if (saved.feedback.includes(note.id) && !note.used.some((use) => use.draft === saved.id && use.domain === domain)) note.used = [...note.used, { domain, draft: saved.id }].slice(-50);
     });
   // The persisted cache key can contain an expired why-now, and the record of the brief is not for the
-  // model. `email` and `linkedin` are what Prose wrote, handed back for the review and for nothing else.
-  const { recommendationKey: _key, written: _written, ...visible } = saved;
+  // model. Nor is the run's id: it is the server's own mark on the version, and no part of an answer.
+  // `email` and `linkedin` are what Prose wrote, handed back for the review and for nothing else.
+  const { recommendationKey: _key, written: _written, run: _run, ...visible } = saved;
   return {
     written: true as const,
     saved: true as const,
