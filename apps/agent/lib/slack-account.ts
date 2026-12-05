@@ -84,10 +84,11 @@ export function domainsIn(text: string): string[] {
 // outright, as in “research only” or “no drafts”. That second one matters when it comes after the first:
 // a rep who asked for drafts and then says research only has taken the ask back.
 //
-// A message that asks for a draft and says nothing of research is neither, and is nothing here: “draft an
-// email to someone at modal” is a request for that email, which the agent carries through the rep's pick
-// by its own tool (CARRIED_DRAFT in lib/slack-ambient.ts). The two are kept apart so that one ask is
-// answered one way, and a draft is written once.
+// A message that asks for a draft and says nothing of research is neither, and is nothing to draftWords:
+// “draft an email to someone at modal” is a request for that email, which the agent carries through the
+// rep's pick by its own tool (CARRIED_DRAFT in lib/slack-ambient.ts). The two are kept apart so that one
+// ask is answered one way, and a draft is written once. It is read by askIn below, as a third thing a
+// message can say.
 const DRAFTS_ASKED = /\b(?:draft(?:s|ed|ing)?|outreach|write\s+(?:\S+\s+){0,3}?(?:e-?mail|note|message))\b/i;
 const DRAFTS_DECLINED = /\b(?:no|not|without|don['’]?t|skip)\s+(?:\S+\s+){0,2}?(?:draft|outreach|e-?mail)/i;
 const RESEARCH_ASKED = /\b(?:research(?:ing)?|look(?:ing)?\s+(?:into|up)|dig(?:ging)?\s+into|investigate|refresh)\b/i;
@@ -99,6 +100,25 @@ export function draftWords(text: string): DraftWords {
   return RESEARCH_ASKED.test(words) && DRAFTS_ASKED.test(words) && !DRAFTS_DECLINED.test(words) ? 'drafts' : null;
 }
 export const draftsAsked = (text: string) => draftWords(text) === 'drafts';
+// A draft asked for with nothing said of research: “draft a message to someone at acme.com”, “write a
+// LinkedIn note to their CTO”. It is an ask to write something to someone, so the words have to say that:
+// a verb of writing and the thing written, or “draft … to” somebody. A bare “outreach” or “drafts” in a
+// question is not one.
+//
+// Like the other two it starts nothing. It matters for a company that has no research to draft from:
+// there the research has to come first, and the card says so and offers research and that draft as one
+// button, in the one message (`research-first` under openAccount). For an account that can be drafted
+// from it changes nothing about the card.
+const DRAFT_ALONE = /\b(?:draft|write|compose)\s+(?:\S+\s+){0,3}?(?:e-?mails?|notes?|messages?|dms?|outreach|intros?|invit(?:e|ation)s?|follow-?ups?|repl(?:y|ies))\b|\bdraft\s+(?:\S+\s+){0,2}?(?:to|for)\b/i;
+// What a message's words ask for, of the three: `drafts` and `research` as draftWords reads them, and
+// `draft` for a draft asked for alone.
+export type Ask = 'drafts' | 'draft' | 'research';
+export function askIn(text: string): Ask | null {
+  const both = draftWords(text);
+  if (both) return both;
+  const words = text.replace(/<[^<>]*>/g, ' ').replace(/\S+\.[a-z]{2,}\S*/gi, ' ');
+  return DRAFT_ALONE.test(words) && !DRAFTS_DECLINED.test(words) ? 'draft' : null;
+}
 // The rep's ask as they wrote it, to go with the drafting as their direction for it: who it is to, which
 // of an email or a LinkedIn note, the angle. Slack's own markup is taken out, a link reads as its label,
 // and it is one line of at most three hundred characters. It is their words and no instruction of this
@@ -157,30 +177,35 @@ export function kindAsked(words: string | undefined): 'note' | 'message' | undef
 //
 // Like the card's buttons it starts nothing. It decides which buttons the card offers, and a press decides
 // what runs.
+//
+// A draft asked for alone is kept the same way, as `draft`: “draft a message to someone at Acme”, the
+// agent's question, “the first one”. The agent carries that ask itself (`then` on its tool), so what is
+// kept is mostly the rep's words, which nothing else brings to the card: who the draft is to and which
+// channel they named. They are that rep's, in that thread, like the rest.
 export const PENDING_ASK_MS = 30 * 60_000;
-// `words` is the ask as the rep wrote it, kept with an ask for drafts so that who it is to and which
-// channel they named reach the drafting (directionOf above).
-type PendingAsk = { v: 1; wants: 'drafts' | 'research'; words?: string; channelId: string; threadTs: string; userId: string; at: string; usedAt?: string };
+// `words` is the ask as the rep wrote it, kept with an ask for a draft of either kind so that who it is
+// to and which channel they named reach the drafting (directionOf above).
+type PendingAsk = { v: 1; wants: Ask; words?: string; channelId: string; threadTs: string; userId: string; at: string; usedAt?: string };
 type AskPlace = { channelId: string; threadTs: string };
 const askDocument = (place: AskPlace, userId: string) => `slack-asks/${threadKey(place.channelId, place.threadTs)}-${userId.toLowerCase().replace(/[^a-z0-9]+/g, '')}`;
 // Keeps what this message's words say about drafts, when they say anything. A message that says nothing
 // of them leaves an earlier ask as it stands.
-export async function keepAsk(place: AskPlace, userId: string | undefined, text: string, nowMs = Date.now()): Promise<DraftWords> {
-  const wants = draftWords(text);
+export async function keepAsk(place: AskPlace, userId: string | undefined, text: string, nowMs = Date.now()): Promise<Ask | null> {
+  const wants = askIn(text);
   if (!wants || !userId) return null;
-  const words = wants === 'drafts' ? directionOf(text) : '';
+  const words = wants === 'research' ? '' : directionOf(text);
   await updateDocument<PendingAsk>(askDocument(place, userId), () => ({ v: 1, wants, ...(words ? { words } : {}), channelId: place.channelId, threadTs: place.threadTs, userId, at: new Date(nowMs).toISOString() }));
   return wants;
 }
 // What this rep last said about drafts in this thread, while it still stands, with their words where
-// they asked for drafts. It reads and changes nothing.
-export async function standingAsk(place: AskPlace, userId: string | undefined, nowMs = Date.now()): Promise<{ wants: 'drafts' | 'research'; words?: string } | null> {
+// they asked for a draft. It reads and changes nothing.
+export async function standingAsk(place: AskPlace, userId: string | undefined, nowMs = Date.now()): Promise<{ wants: Ask; words?: string } | null> {
   if (!userId) return null;
   const ask = await readDocument<PendingAsk>(askDocument(place, userId));
   const stands = ask && !ask.usedAt && ask.channelId === place.channelId && ask.threadTs === place.threadTs && ask.userId === userId && nowMs - Date.parse(ask.at) <= PENDING_ASK_MS;
   return ask && stands ? { wants: ask.wants, ...(ask.words ? { words: ask.words } : {}) } : null;
 }
-export const pendingAsk = async (place: AskPlace, userId: string | undefined, nowMs = Date.now()): Promise<DraftWords> => (await standingAsk(place, userId, nowMs))?.wants ?? null;
+export const pendingAsk = async (place: AskPlace, userId: string | undefined, nowMs = Date.now()): Promise<Ask | null> => (await standingAsk(place, userId, nowMs))?.wants ?? null;
 // The ask has reached its card, and no later card inherits it.
 export async function clearAsk(place: AskPlace, userId: string | undefined) {
   if (userId) await updateDocument<PendingAsk>(askDocument(place, userId), (current) => (!current || current.usedAt ? false : { ...current, usedAt: now() }));
@@ -225,18 +250,22 @@ export type Thread = {
   // How the message that opened the card was answered beyond the card itself, where it asked for a draft.
   // It is set when the card is opened and stays, so a step of that message's turn that runs again ends
   // where the first run did, and the two ways never both happen for one ask:
-  //   both   research and drafts were asked for together, and the card offers them as one button
-  //   draft  a draft was asked for and carried through the pick: written in that turn, or kept under the
-  //          card as `pending` (lib/slack-ambient.ts)
-  carried?: 'both' | 'draft';
+  //   both            research and drafts were asked for together, and the card offers them as one button
+  //   research-first  a draft was asked for, with nothing said of research, of a company with nothing to
+  //                   draft from. The card says the research comes first and offers research and that
+  //                   draft as one button. It is the one message: nothing waits under it
+  //   draft           a draft was asked for and carried through the pick: written in that turn, or, while
+  //                   a run someone else started is still filling the record, kept under the card as
+  //                   `pending` (lib/slack-ambient.ts)
+  carried?: 'both' | 'research-first' | 'draft';
   // The clicks on Research or Refresh this card has taken, oldest first, each under Slack's own id for
   // the click (its trigger_id). One click delivered again carries the same id, is found here and starts
   // nothing. A new click, such as a Refresh once the run has closed, carries a new one. `by` is the
   // request that took it.
   taken?: { action: string; by: string; at: string }[];
-  // A draft a rep asked for before the thread had its account, where the account had no research to
-  // draft from yet (lib/slack-ambient.ts). `ts` is the message under the card that offers it again as a
-  // button, `by` is who asked, and `at` is when. It is taken once, by a press on that message, and a
+  // A draft a rep asked for before the thread had its account, while a run someone else started was
+  // still filling the record, so the card had no button to offer (lib/slack-ambient.ts). `ts` is the
+  // message under the card that offers it again as a button, `by` is who asked, and `at` is when. It is taken once, by a press on that message, and a
   // thread that is given its account again starts without one.
   pending?: { ts: string; by?: string; at: string };
   updatedAt: string;
@@ -303,6 +332,17 @@ async function send(slack: SlackCall, operation: 'chat.postMessage' | 'chat.upda
   return { ok: true, ts: typeof result.ts === 'string' ? result.ts : '', message, plain };
 }
 const isOpen = (account: Account | null) => account?.run.status === 'running' || account?.run.status === 'queued';
+// Whether an account can be drafted from today: research has identified the company, and no first run is
+// still filling the record. It is the test the outreach route applies before it starts a drafting turn
+// (agent/channels/outreach.ts), with the first run held back so that a draft is not written from half of
+// it. A refresh leaves the saved record in place while it runs, so a draft is written beside one.
+export const draftable = (account: Account | null): boolean => account?.identity.status === 'resolved' && !(isOpen(account) && account.run.kind === 'first');
+// Whether research has to come before a draft, and the card has the button to start it: there is nothing
+// to draft from, and no run is at work. A card offers no button while a run is open.
+export const researchFirst = (account: Account | null): boolean => !draftable(account) && !isOpen(account);
+// Whether a card that offers research and drafts as one button also says why: the rep asked for a draft,
+// and the research has to come first. It is said for as long as the button is offered.
+const draftAsked = (thread: Pick<Thread, 'carried'> | null | undefined, drafts: boolean | undefined) => Boolean(drafts) && thread?.carried === 'research-first';
 
 // ---------------------------------------------------------------- Opening
 const CLAIM_MS = 60_000;
@@ -314,7 +354,7 @@ export type Opened =
   | { posted: false; thread: Thread | null; reason: 'duplicate' | 'bound' };
 // Whether the card offers research and drafts as one button is settled here, for every way a card is
 // opened, from three things in this order:
-//   `said`    what the words of the message that named the account say (draftWords). The channel passes it
+//   `said`    what the words of the message that named the account say (askIn). The channel passes it
 //             for a message it answers with no model.
 //   the ask   what this rep last said about drafts in this thread, while their company was being found
 //             (pendingAsk). So a reply that is a domain and nothing else still carries an ask made earlier,
@@ -323,17 +363,24 @@ export type Opened =
 //             rep's own words are on record, they decide.
 // A standing ask is used up by the card it reaches. A card that was not posted leaves it standing.
 //
+// The words can also ask for a draft alone (`draft`, askIn above). Of a company with nothing to draft from
+// and no run at work, that is answered by the card too, in the one message: it says the research comes
+// first and offers research and that draft as one button (`research-first`). Of any other account the
+// words change nothing here: a message answered with no model gets the card it always got.
+//
 // `carried` is given by a caller that has already settled it from those same things and from what the
 // account holds: the agent's tool, which may instead go on and write a draft in its own turn
-// (openCardFromTurn in lib/slack-ambient.ts). The card then offers both only for `both`. `words` is the
-// ask as the rep wrote it in this message, where this message made it.
-export async function openAccount(slack: SlackCall, place: Place & { mentionTs: string; userId?: string; drafts?: boolean; said?: DraftWords; words?: string; carried?: 'both' | 'draft' | 'none' }, domain: string): Promise<Opened> {
+// (openCardFromTurn in lib/slack-ambient.ts). The card then offers both only for `both` and for
+// `research-first`. `words` is the ask as the rep wrote it in this message, where this message made it.
+export async function openAccount(slack: SlackCall, place: Place & { mentionTs: string; userId?: string; drafts?: boolean; said?: Ask | null; words?: string; carried?: 'both' | 'research-first' | 'draft' | 'none' }, domain: string): Promise<Opened> {
   const key = threadKey(place.channelId, place.threadTs);
   const claim = randomUUID();
   const standing = await standingAsk(place, place.userId).catch(() => null);
-  const drafts = place.carried ? place.carried === 'both' : (place.said ?? standing?.wants ?? (place.drafts ? 'drafts' : null)) === 'drafts';
-  const asked = drafts ? (place.words ?? (standing?.wants === 'drafts' ? standing.words : undefined)) : undefined;
-  const carried = place.carried === 'draft' ? 'draft' : drafts ? 'both' : undefined;
+  const ask = place.said ?? standing?.wants ?? (place.drafts ? 'drafts' : null);
+  const first = place.carried ? place.carried === 'research-first' : ask === 'draft' && researchFirst(await readAccount(domain).catch(() => null));
+  const drafts = first || (place.carried ? place.carried === 'both' : ask === 'drafts');
+  const asked = drafts ? (place.words ?? (standing && standing.wants !== 'research' ? standing.words : undefined)) : undefined;
+  const carried = place.carried === 'draft' ? 'draft' : first ? 'research-first' : drafts ? 'both' : undefined;
   // The change can be applied more than once (see updateDocument), so each attempt decides afresh.
   const outcome: { reason: 'duplicate' | 'bound' } = { reason: 'bound' };
   const claimed = await updateDocument<Thread>(documentOf(key), (current) => {
@@ -352,7 +399,7 @@ export async function openAccount(slack: SlackCall, place: Place & { mentionTs: 
   if (claimed?.claim !== claim) return { posted: false, thread: claimed, reason: outcome.reason };
 
   const account = await readAccount(domain);
-  const sent = await send(slack, 'chat.postMessage', { channel: place.channelId, thread_ts: place.threadTs, unfurl_links: false, unfurl_media: false }, domain, account, { drafts }).catch((error): Sent => ({ ok: false, error: String((error as Error)?.message ?? error), gone: false }));
+  const sent = await send(slack, 'chat.postMessage', { channel: place.channelId, thread_ts: place.threadTs, unfurl_links: false, unfurl_media: false }, domain, account, { drafts, draftAsked: first }).catch((error): Sent => ({ ok: false, error: String((error as Error)?.message ?? error), gone: false }));
   if (!sent.ok || !sent.ts) {
     // No card, so the thread holds no account and the rep can name it again.
     await changeThread(key, (thread) => {
@@ -429,7 +476,7 @@ export async function confirmResearch(slack: SlackCall, place: Place & { message
   // A start that was refused leaves the card offering what it offered. One that was taken has used the
   // ask up: the run is open, and the card it leaves behind offers a plain refresh.
   const drafts = started.ok ? undefined : held?.drafts;
-  const sent = await send(slack, 'chat.update', { channel: place.channelId, ts: place.messageTs }, domain, account, { plain: held?.plain, note, drafts });
+  const sent = await send(slack, 'chat.update', { channel: place.channelId, ts: place.messageTs }, domain, account, { plain: held?.plain, note, drafts, draftAsked: draftAsked(held, drafts) });
   const thread = await changeThread(key, (saved) => {
     saved.note = note;
     if (sent.ok) Object.assign(saved, { shown: fingerprint(sent.message), plain: sent.plain || undefined });
@@ -489,8 +536,9 @@ export async function syncAccount(slack: SlackCall, key: string, follower: strin
   let updated = false;
   // An ask for drafts that no press has taken up yet stays on the card, also when a run someone else
   // started closes under it.
-  if (fingerprint(accountMessage(thread.domain, account, { plain: thread.plain, drafts: thread.drafts })) !== thread.shown) {
-    const sent = await send(slack, 'chat.update', { channel: thread.channelId, ts: thread.messageTs }, thread.domain, account, { plain: thread.plain, drafts: thread.drafts });
+  const options: ReportOptions = { plain: thread.plain, drafts: thread.drafts, draftAsked: draftAsked(thread, thread.drafts) };
+  if (fingerprint(accountMessage(thread.domain, account, options)) !== thread.shown) {
+    const sent = await send(slack, 'chat.update', { channel: thread.channelId, ts: thread.messageTs }, thread.domain, account, options);
     if (!sent.ok) {
       if (!sent.gone) return { done: false, updated: false, reason: sent.error };
       await releaseCard(key, follower);
