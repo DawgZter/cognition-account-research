@@ -1975,7 +1975,26 @@ function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, n
 // saved with the recommendation, and the answer says which finding leads. It is recorded inside an open
 // research run, or inside a re-evaluation of the saved record, which opens no run and lets nothing else
 // be done.
-export async function recommendOutreach(domain: string, input: OutreachInput, nowMs = Date.now()) {
+//
+// Whose turn is recording decides which of the two it is, and that is never the model's to say. `turnFor`
+// is the id the turn's own message carried: a research run's, or a re-evaluation's. The research channel
+// keeps it for the session and the tool reads it from there (agent/tools/recommend_outreach.ts). It is
+// checked here, in the step that saves:
+//
+//   the open re-evaluation's   recorded as that re-evaluation, and only its own turn can: a call that
+//                              carries no id, or another one, records nothing in it
+//   a re-evaluation's that is  refused, whatever is open now. Its turn can outlive it, and research can be
+//   closed or out of time      admitted once it has: that turn must not record as research in a run it
+//                              did not do
+//   the open run's             recorded as research
+//   another id                 refused: a turn started for an earlier run records nothing in the next one
+//   none                       recorded as research while a run is open, as a caller with no turn always was
+export type RecordedBy = { turnFor?: string };
+const REEVALUATION_OVER = (domain: string) =>
+  `This turn was asked to re-evaluate ${domain}, and that re-evaluation is over: its turn was closed, or its time ran out. Nothing was recorded, and what the account holds now stands. Ask for the re-evaluation again.`;
+const NOT_THIS_RUN = (domain: string) => `This turn was started for another run of ${domain} than the one open now, and records nothing in it.`;
+const NOT_THIS_TURN = (domain: string) => `No research run is open for ${domain}. A re-evaluation of the saved record is open, and only its own turn records in it.`;
+export async function recommendOutreach(domain: string, input: OutreachInput, nowMs = Date.now(), by: RecordedBy = {}) {
   const message = clean(input.message);
   const whyNow = clean(typeof input.whyNow === 'string' ? input.whyNow : input.whyNow?.reason);
   if (/^(hi|hello|hey|dear)\b|^subject:/i.test(message)) throw new Error('This is a note to the rep about who to contact and why, not a message to send. Say it in one or two plain sentences.');
@@ -1984,8 +2003,14 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
   const out: { saved?: Outreach } = {};
   await updateAccount(domain, (a) => {
     // A research run, or a re-evaluation that is open on the clock, whatever day the record is read as of.
-    const inRun = open(a);
-    if (!inRun && !reevaluating(a)) throw new Error(`No research run is open for ${domain}.`);
+    // Which of the two this call is for is read from the id its turn carries (above), against the record
+    // as it is in this step.
+    const asked = a.reevaluation;
+    const own = Boolean(by.turnFor && asked && asked.id === by.turnFor);
+    if (own && !reevaluating(a)) throw new Error(REEVALUATION_OVER(domain));
+    const inRun = !own && open(a);
+    if (!own && !inRun) throw new Error(reevaluating(a) ? NOT_THIS_TURN(domain) : `No research run is open for ${domain}.`);
+    if (inRun && by.turnFor && by.turnFor !== a.run.id) throw new Error(NOT_THIS_RUN(domain));
     const person = a.people[input.person];
     if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Recommend someone review_account lists in the buying group, by their key.`);
     // A withheld finding is not one a recommendation can rest on, so it is not among these.

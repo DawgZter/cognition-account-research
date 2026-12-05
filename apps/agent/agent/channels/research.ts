@@ -49,6 +49,10 @@ export default defineChannel<SessionState, { state: SessionState }, AccountTarge
   state: { runId: '' },
   // Hands the session's saved state to the hook below and to the event handlers.
   context: (state) => ({ state }),
+  // What a tool of the session's turn can read of that state, as `ctx.channel.metadata`: the id of the run
+  // or re-evaluation the turn was started for, and nothing else. recommend_outreach reads it, so which of
+  // the two a recommendation is recorded for is the id this channel was sent, never one a model gives.
+  metadata: (state) => (state.runId ? { runId: state.runId } : {}),
   // Every research message carries the id of the run it starts. The session keeps the latest one, so the
   // turn that follows settles that run and no other.
   deliver(payload, channel) {
