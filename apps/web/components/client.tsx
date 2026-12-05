@@ -120,7 +120,10 @@ export function Overlay({ id, className, closeHref, focusKey, depth = 0, childre
       requestAnimationFrame(() => {
         if (document.querySelector(panels)) return;
         lastLayer = { panel: null, key: '', href: '', depth: 0 };
-        const opener = from?.isConnected ? from : [...document.querySelectorAll<HTMLAnchorElement>('main a[href]')].find((a) => a.href === opened);
+        // A link in a part of the page that is hidden and inert, such as a recommendation that is not the
+        // one showing, cannot take focus, so it is never the one focus is handed to.
+        const reachable = (a: HTMLAnchorElement) => !a.closest('[inert]');
+        const opener = from?.isConnected && reachable(from) ? from : [...document.querySelectorAll<HTMLAnchorElement>('main a[href]')].find((a) => a.href === opened && reachable(a));
         (opener || document.querySelector<HTMLElement>('#content'))?.focus({ preventScroll: true });
       });
     };

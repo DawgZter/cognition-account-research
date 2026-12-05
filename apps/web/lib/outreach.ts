@@ -12,8 +12,8 @@
 //
 // What a request may do:
 //   - It names an account by its address. The person is one the page recommends, read here from the
-//     record: the recommended one, or the second suggestion when the page shows one. A request that names
-//     anyone else is refused.
+//     record: the recommended one, or one of the others the page shows beside it, up to five in all. A
+//     request that names anyone else is refused.
 //   - A draft is asked for only by a page of this app, and one at a time for a person: a request that
 //     arrives while a draft is being written joins it and starts nothing.
 //   - A read-only copy has no agent. It shows a draft saved with it and starts none.
@@ -206,8 +206,8 @@ function fromAnotherSite(request: Request) {
 
 export type DraftDeps = { ask?: typeof askAgent; nowMs?: number };
 // The account an address names and the person its page recommends, or the answer that says why not.
-// `person` is who the page that asked was showing: the recommended one or the second suggestion, each
-// with a draft of their own. With nobody named it is the recommended one. When the record has moved on
+// `person` is who the page that asked was showing: the recommended one or one of the others beside it,
+// each with a draft of their own. With nobody named it is the recommended one. When the record has moved on
 // and the page no longer shows that person, the page is told so instead of being handed another's draft.
 async function recommended(named: string, person: string | null, nowMs?: number) {
   let domain: string;

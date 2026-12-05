@@ -6,8 +6,12 @@
 // The sample account's draft is built on the server from its fixture and handed in as `saved`. An account
 // researched from a domain has `href` instead: the route that reads the draft the agent saved for it and
 // asks the agent to write one (lib/outreach.ts). Nothing here imports an account's data.
+//
+// The block can hold up to five recommendations and shows one at a time. The pieces that do that are at
+// the foot of this file: which one is showing, the pager in the block's header, and each one's frame.
 import Link from 'next/link';
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { deckPlace, deckStart, deckStep } from '../lib/outreach-deck.ts';
 import { CopyButton, CopyValue } from './client.tsx';
 import { Line } from './icons.tsx';
 
@@ -32,7 +36,7 @@ export function OutreachDraft(props: Props) {
   const opener = useRef<HTMLButtonElement>(null);
   return (
     <>
-      {/* A block can hold two of these. They look the same, so each says who it drafts for. */}
+      {/* A block can hold several of these. They look the same, so each says who it drafts for. */}
       <button ref={opener} type="button" className="btn primary lg" aria-haspopup="dialog" aria-label={'Draft outreach to ' + props.name} onClick={() => setOpen(true)}>
         Draft outreach
       </button>
@@ -335,5 +339,101 @@ function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Pr
         </p>
       </div>
     </dialog>
+  );
+}
+
+// ---------------------------------------------------------------- One recommendation at a time
+// The block's recommendations are all rendered on the server, each in its own frame, and one frame shows.
+// Nothing moves by itself: the two arrows in the block's header step through them, and stop at each end
+// because the list is ranked. The others are still in the page, hidden and inert, so the block keeps the
+// height of its tallest and nothing below it jumps when the reader steps.
+//
+// Which one shows is kept by person, not by position, so a refresh that reorders the list leaves the
+// reader on the person they were reading. When a person's record is opened, from this block or anywhere
+// else on the page, the block turns to the recommendation for that person if it holds one.
+//
+// With one recommendation or none there is no pager and no frame: the block is as it always was.
+type DeckPerson = { key: string; name: string };
+type DeckState = { id: string; people: DeckPerson[]; index: number; said: string; go: (by: -1 | 1) => void };
+const Deck = createContext<DeckState | null>(null);
+
+// `people` are who the recommendations are for, in the order shown. `selected` is the person whose record
+// is open, when one is.
+export function OutreachDeck({ people, selected, children }: { people: DeckPerson[]; selected?: string; children: ReactNode }) {
+  const id = useId();
+  const keys = people.map((person) => person.key);
+  const opened = selected && keys.includes(selected) ? selected : undefined;
+  const [shown, setShown] = useState(opened);
+  const [seen, setSeen] = useState(opened);
+  // What the last step landed on, for a screen reader. Empty until the reader steps.
+  const [said, setSaid] = useState('');
+  if (seen !== opened) {
+    setSeen(opened);
+    if (opened) setShown(opened);
+  }
+  const index = deckStart(keys, shown);
+  const go = (by: -1 | 1) => {
+    const next = deckStep(index, keys.length, by);
+    if (next === index) return;
+    setShown(keys[next]);
+    setSaid(people[next].name + ', ' + deckPlace(next, keys.length));
+  };
+  return <Deck.Provider value={{ id, people, index, said, go }}>{children}</Deck.Provider>;
+}
+
+// The pager, for the block's header: where the reader is, then back and forward. An arrow at the end of
+// the list stays in the tab order, so the keyboard keeps its place, and says it is unavailable.
+export function OutreachPager() {
+  const deck = useContext(Deck);
+  if (!deck || deck.people.length < 2) return null;
+  const { id, people, index, said, go } = deck;
+  const arrow = (by: -1 | 1) => {
+    const off = deckStep(index, people.length, by) === index;
+    const label = by < 0 ? 'Previous recommendation' : 'Next recommendation';
+    return (
+      <button type="button" className={'tool' + (off ? ' off' : '')} aria-label={label} title={label} aria-controls={id} aria-disabled={off || undefined} onClick={() => go(by)}>
+        <Line name={by < 0 ? 'left' : 'right'} />
+      </button>
+    );
+  };
+  return (
+    <div
+      className="outreach-pager"
+      role="group"
+      aria-label="Recommendations"
+      onKeyDown={(event) => {
+        if ((event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || event.metaKey || event.ctrlKey || event.altKey) return;
+        event.preventDefault();
+        go(event.key === 'ArrowLeft' ? -1 : 1);
+      }}
+    >
+      <span aria-hidden="true">{deckPlace(index, people.length)}</span>
+      {arrow(-1)}
+      {arrow(1)}
+      <span className="sr" role="status">
+        {said}
+      </span>
+    </div>
+  );
+}
+
+// The frames, and the one frame around each recommendation. `k` is the person it is for.
+export function OutreachSlides({ children }: { children: ReactNode }) {
+  const deck = useContext(Deck);
+  return (
+    <div id={deck?.id} className="outreach-slides" role="group" aria-roledescription="carousel" aria-label="Recommended outreach">
+      {children}
+    </div>
+  );
+}
+export function OutreachSlide({ k, children }: { k: string; children: ReactNode }) {
+  const deck = useContext(Deck);
+  const at = deck ? deck.people.findIndex((person) => person.key === k) : -1;
+  // Outside a deck, or for a person it does not list, a frame simply shows what it holds.
+  if (!deck || at < 0) return <div className="outreach-slide">{children}</div>;
+  return (
+    <div className="outreach-slide" role="group" aria-roledescription="slide" aria-label={deck.people[at].name + ', ' + deckPlace(at, deck.people.length)} inert={at !== deck.index}>
+      {children}
+    </div>
   );
 }

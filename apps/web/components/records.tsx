@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type Suggestion, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
-import { OutreachDraft, type DraftCopy } from './outreach-client.tsx';
+import { OutreachDeck, OutreachDraft, OutreachSlide, OutreachSlides, type DraftCopy } from './outreach-client.tsx';
 import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, ToolLogo, When, Who, srcHref, type Keep } from './parts.tsx';
 
 // `sheet` is set on the overview, where a record's address is a query on the overview instead of its own tab.
@@ -1874,9 +1874,11 @@ export const extraRows = (k: string): [string, ReactNode][] =>
 // the agent saved for it, and asks the agent for one through its own route (lib/outreach.ts). An account
 // that holds no draft text for the person, and has no agent to write one, offers no button.
 //
-// An account can hold a second suggestion, for somebody else (outreaches in lib/model.ts). It is drawn
-// under the first in the same shape, headed “Also consider”: its own person, note, reason, signals and
-// draft. Its button is the same one as the recommended person's: the same action, for a different person.
+// An account can hold up to five recommendations, each for somebody else, the strongest first (outreaches
+// in lib/model.ts). They are drawn in the same shape, each with its own person, note, reason, signals and
+// draft, and the block shows one at a time: the arrows in its header step through them
+// (components/outreach-client.tsx). Nothing heads or ranks them in words. With one recommendation the
+// block is that recommendation and has no arrows, and with none it says so.
 function draftAction(o: Suggestion): ReactNode {
   const { account, base, draftBasis, draftParts, evidence, hasDraft, people, sheetHref, signals } = model();
   const p = people[o.person];
@@ -1895,25 +1897,37 @@ function draftAction(o: Suggestion): ReactNode {
   };
   return <OutreachDraft {...who} saved={saved} />;
 }
+// Goes round the block, header and all, so the pager in the header and the recommendations under it agree
+// on which one is showing. It says who the recommendations are for, in order, and whose record is open.
+export function OutreachBlock({ selected, children }: { selected?: string; children: ReactNode }) {
+  const { outreaches, people } = model();
+  return (
+    <OutreachDeck people={outreaches().map((o) => ({ key: o.person, name: people[o.person].name as string }))} selected={selected}>
+      {children}
+    </OutreachDeck>
+  );
+}
 export function Outreach({ selected }: { selected?: string }) {
   const { account, outreaches } = model();
   const shown = outreaches();
   if (!shown.length) return <p className="blank">{account.emptyOutreach ?? 'No recommendation yet.'}</p>;
+  if (shown.length === 1) return <Suggested o={shown[0]} selected={selected} />;
   return (
-    <>
-      {shown.map((o, i) => (
-        <Suggested o={o} second={i > 0} selected={selected} key={o.person} />
+    <OutreachSlides>
+      {shown.map((o) => (
+        <OutreachSlide k={o.person} key={o.person}>
+          <Suggested o={o} selected={selected} />
+        </OutreachSlide>
       ))}
-    </>
+    </OutreachSlides>
   );
 }
-function Suggested({ o, second, selected }: { o: Suggestion; second: boolean; selected?: string }) {
+function Suggested({ o, selected }: { o: Suggestion; selected?: string }) {
   const { people, sheetHref, signals } = model();
   const on = selected === o.person;
   const action = draftAction(o);
   return (
     <>
-      {second && <h3 className="group">Also consider</h3>}
       <ul className="rows">
         <li className={'row rowlink profile-row' + (on ? ' selected' : '')}>
           <Portrait k={o.person} size={28} />

@@ -3,6 +3,7 @@
 // which lib/live-model.ts puts into the same shape. Pages and components read the model of the request they
 // serve (lib/scope.ts), so both kinds of account are drawn by the same code.
 import * as fixture from './data.ts';
+import { OUTREACH_MOST } from './outreach-deck.ts';
 import { toolMark as markFor, type ToolMark } from './tool-logos.ts';
 
 type Rec = Record<string, any>;
@@ -287,17 +288,19 @@ export function createModel(data: Dataset) {
   const suggested = (o: any): Suggestion | null =>
     o && has(people, o.person) ? { person: o.person, text: o.text, whyNow: o.whyNow, signals: (o.signals ?? []).filter((key: string) => has(signals, key)) } : null;
   const outreach = (): Suggestion | null => suggested(account.outreach);
-  // What the overview's Recommended outreach block shows: the recommended one, then at most one more
-  // for somebody else. `account.outreach` is the recommended one. `account.additionalOutreach` lists
-  // others in the same shape, and the first of them that names a person the account holds, other than the
-  // recommended one, is the second. Each keeps its own note, reason and signals. An account with no list
-  // has the one, as every account did before. When the recommended one is not shown, a suggestion beside
-  // it that stands is still shown, alone.
+  // What the overview's Recommended outreach block shows, one at a time and the strongest first: the
+  // recommended one, then the others kept beside it, up to five in all. `account.outreach` is the
+  // recommended one and always leads. `account.additionalOutreach` lists the others in the same shape and
+  // in the order they were ranked. Each is for somebody else: one person has one recommendation, so an
+  // entry for a person already shown is passed over, as is one for a person the account does not hold.
+  // Each keeps its own note, reason and signals. An account with no list has the one, as every account
+  // did before, and nothing is made up to fill the block. When the recommended one is not shown, the
+  // others that stand still are, in their order.
   const outreaches = (): Suggestion[] => {
-    const first = outreach();
+    const shown: Suggestion[] = [];
     const others: unknown[] = Array.isArray(account.additionalOutreach) ? account.additionalOutreach : [];
-    const second = others.map(suggested).find((o) => o && o.person !== first?.person);
-    return [first, second].filter((o): o is Suggestion => Boolean(o));
+    for (const o of [outreach(), ...others.map(suggested)]) if (o && !shown.some((held) => held.person === o.person)) shown.push(o);
+    return shown.slice(0, OUTREACH_MOST);
   };
   const relatedSignals = (k: string) =>
     signalKeys().filter((o) => o !== k && signals[o].evidence.some((key: string) => signals[k].evidence.includes(key)));
