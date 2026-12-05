@@ -56,8 +56,11 @@ import { plainOutcome, withoutSetup } from './run-copy.ts';
 import { logoUrl } from './tool-logos.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
-// The Logo Link service needs a public client id (lib/tool-logos.ts). Without one the account shows its monogram.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
+  // Use the sites’ own favicons where Logo Link supplies a wordmark.
+  const domain = account.domain.toLowerCase().replace(/^www\./, '');
+  if (domain === 'chainguard.dev') return { logo: '/chainguard-icon.png' };
+  if (domain === 'turso.tech') return { logo: '/turso-icon.png' };
   const logo = logoUrl(account.domain);
   return logo ? { logo } : { letter: initials(displayName(account)).slice(0, 1) };
 }
@@ -421,8 +424,10 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       // The team leads the line, since the same tool at another team is another record. For one person's
       // own use that person leads it.
       summary: [personal ? owner : scoped ? tool.team : '', tool.use].filter(Boolean).join(' · '),
-      // What tells two records of one tool apart on their tiles: the team, or the person whose use it is.
+      // What tells one observation of a tool from another: the team, or the person whose use it is.
+      // `personal` says which of the two it is, so a product's tile counts teams and people apart.
       location: personal ? (owner ?? 'Not stated') : tool.team,
+      ...(personal ? { personal: true } : {}),
       team: tool.team,
       mode: '',
       details: [
@@ -479,9 +484,23 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     return { person: saved.person, text: saved.message, whyNow, signals: (saved.findings ?? []).filter((key) => signalRecords[key]) };
   };
   const outreach = shownOutreach(account.outreach);
-  // The suggestions kept beside it, in the order saved. Which of them the page shows is decided where
-  // the sample's are (outreaches in lib/model.ts).
-  const additionalOutreach = (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : []).map(shownOutreach).filter((entry): entry is NonNullable<ReturnType<typeof shownOutreach>> => entry !== null);
+  // The suggestions kept beside it, in the order saved, which is the order they were ranked in. How many
+  // of them the page shows is decided where the sample's are (outreaches in lib/model.ts).
+  //
+  // One person has one recommendation, and which saved entry that is, is settled on the record before
+  // anything is withheld: the recommended one for its person, and otherwise the first kept for theirs.
+  // That is the entry the agent drafts from (savedOutreach in apps/agent/lib/signals.ts) and the one the
+  // draft route matches (lib/outreach.ts). So a later entry for the same person never stands in for one
+  // that is withheld, and a block never offers a draft the agent would write from different advice.
+  const taken = new Set<string>(account.outreach?.person ? [account.outreach.person] : []);
+  const additionalOutreach = (Array.isArray(account.additionalOutreach) ? account.additionalOutreach : [])
+    .filter((saved) => {
+      if (!saved?.person || taken.has(saved.person)) return false;
+      taken.add(saved.person);
+      return true;
+    })
+    .map(shownOutreach)
+    .filter((entry): entry is NonNullable<ReturnType<typeof shownOutreach>> => entry !== null);
 
   // ---------------------------------------------------------------- Org chart
   const card = (row: OrgRow, tag?: string): TierCard => {

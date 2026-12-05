@@ -52,7 +52,11 @@ const BRIEF = {
   email: 'Rewrite this email body so it reads as one person writing to another.',
   linkedin: 'Rewrite this LinkedIn connection note so it reads as one person writing to another.',
 } as const;
-const KEEP = ' Keep every name, number, date, link and claim exactly as written. Add nothing and remove nothing. Do not make it longer. Return only the rewritten text.';
+// A rewrite says when something happened only where the copy does. The copy is written without the day a
+// source was published (saveDraft in lib/outreach.ts), and a rewrite that adds one, or a “recently” the
+// copy did not have, has added a claim.
+const KEEP =
+  ' Keep every name, number, date, link and claim exactly as written. Add nothing and remove nothing: say when something happened only where the text already does, and in its words. Do not make it longer. Return only the rewritten text.';
 
 // The whole request. `copy` is the only thing in it that is not fixed here.
 export function proseRequest(copy: string, kind: CopyKind) {

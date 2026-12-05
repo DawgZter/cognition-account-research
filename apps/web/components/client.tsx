@@ -120,7 +120,10 @@ export function Overlay({ id, className, closeHref, focusKey, depth = 0, childre
       requestAnimationFrame(() => {
         if (document.querySelector(panels)) return;
         lastLayer = { panel: null, key: '', href: '', depth: 0 };
-        const opener = from?.isConnected ? from : [...document.querySelectorAll<HTMLAnchorElement>('main a[href]')].find((a) => a.href === opened);
+        // A link in a part of the page that is hidden and inert, such as a recommendation that is not the
+        // one showing, cannot take focus, so it is never the one focus is handed to.
+        const reachable = (a: HTMLAnchorElement) => !a.closest('[inert]');
+        const opener = from?.isConnected && reachable(from) ? from : [...document.querySelectorAll<HTMLAnchorElement>('main a[href]')].find((a) => a.href === opened && reachable(a));
         (opener || document.querySelector<HTMLElement>('#content'))?.focus({ preventScroll: true });
       });
     };
@@ -1098,14 +1101,24 @@ export function RowTools({ href, swap, source, sourceLabel = 'Open source', jump
           {copied ? 'Copied' : 'Copy link'}
         </span>
       </button>
-      {source && (
-        <Link className="tool" href={source} scroll={false} prefetch={false} aria-label={sourceLabel}>
-          <Line name="out" />
-          <span className="tip" aria-hidden="true">
-            {sourceLabel}
-          </span>
-        </Link>
-      )}
+      {/* A source given by the address of its own page opens that page in a new tab. One given by an
+          address in this app is its record, which opens beside the list. */}
+      {source &&
+        (/^https:\/\//.test(source) ? (
+          <a className="tool" href={source} target="_blank" rel="noreferrer" aria-label={sourceLabel}>
+            <Line name="out" />
+            <span className="tip" aria-hidden="true">
+              {sourceLabel}
+            </span>
+          </a>
+        ) : (
+          <Link className="tool" href={source} scroll={false} prefetch={false} aria-label={sourceLabel}>
+            <Line name="out" />
+            <span className="tip" aria-hidden="true">
+              {sourceLabel}
+            </span>
+          </Link>
+        ))}
     </span>
   );
 }

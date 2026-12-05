@@ -1,15 +1,59 @@
 /* ---------------------------------------------------------------- Draft outreach
-   The button under the overview's recommendation, and the popup it opens: an email and a LinkedIn note to
-   the recommended person, each copied whole. The popup is a modal dialog, so the browser draws it above the
+   The overview's recommendations, shown one at a time when there are several. Then the button under each,
+   and the popup it opens: an email and a LinkedIn note to the recommended person, each copied whole. The popup is a modal dialog, so the browser draws it above the
    page and keeps focus inside it. It takes the search dialog's surface, and its controls are the 28 and
    32px ones the record inspector uses. Loaded after live.css. */
 .outreach-actions {
   display: flex;
   padding-top: 4px;
 }
-/* The heading of a second suggestion, on the same inset as the person's row and the note around it. */
-.surface .outreach + .group {
-  padding-inline: 14px;
+/* Several recommendations, one at a time. Every one sits in the same cell, so the block is as tall as its
+   tallest and nothing under it moves when the reader steps. The ones not showing are inert as well as
+   hidden: nothing in them takes focus or is read out. */
+.outreach-slides {
+  display: grid;
+}
+.outreach-slide {
+  grid-area: 1 / 1;
+  min-width: 0;
+  transition: opacity 0.16s var(--ease);
+}
+.outreach-slide[inert] {
+  visibility: hidden;
+  opacity: 0;
+}
+/* The pager in the block's header: where the reader is, then back and forward. It is no taller than the
+   header's title, so a block with several recommendations lines up with the blocks beside it. */
+.outreach-pager {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.outreach-pager > span[aria-hidden] {
+  padding-right: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted-tray);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.outreach-pager .tool {
+  width: 24px;
+  height: 24px;
+}
+/* An arrow at the end of the list keeps its place and its focus, and answers nothing. */
+.outreach-pager .tool.off,
+.outreach-pager .tool.off:hover {
+  background: none;
+  color: rgb(25 25 25 / 24%);
+}
+@media (pointer: coarse) {
+  .outreach-pager .tool {
+    width: 36px;
+    height: 36px;
+    margin-block: -6px;
+  }
 }
 .draft-dialog {
   width: min(560px, calc(100vw - 32px));
@@ -191,5 +235,8 @@ html:has(.draft-dialog[open]) #notice {
 @media (prefers-reduced-motion: reduce) {
   .draft-dialog::backdrop {
     animation: none;
+  }
+  .outreach-slide {
+    transition: none;
   }
 }

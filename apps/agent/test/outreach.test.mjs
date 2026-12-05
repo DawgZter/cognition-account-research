@@ -1048,3 +1048,103 @@ test('a selected practitioner comparison keeps its dated signal, product angle a
   await outreach.closeRequests(domain, [next.request.id], { outcome: 'failed', error: 'Test startup failure' });
   assert.deepEqual(saved(domain).requests.filter((entry) => entry.recommendationKey === nextKey).map((entry) => entry.status), ['failed']);
 });
+
+test('copy refers to what a person said and not to the day they said it: a source’s day is refused, a deadline stays, and a date the rep asked for is kept with its reason', async () => {
+  // Seen live: “on November 2 you posted … and in a separate post on November 2 …”. Two posts from one
+  // day, each read back to its author with its date.
+  const post = (id, date, passage) => ({ url: `https://x.com/gracehopper/status/${id}`, canonical: `x.com/gracehopper/status/${id}`, publisher: 'X', date, passage, author: { name: 'Grace Hopper', key: 'grace-hopper' }, relation: 'employee_statement', supports: 'Grace Hopper says so in her own words.', readAt: at, checked: 'page' });
+  const harness = {
+    ...finding,
+    id: 'grace-built-a-harness-for-the-pilot',
+    title: 'Grace built an internal harness for the agent pilot',
+    summary: 'Two posts describe an internal harness for the agent pilot and what reviewing its output costs.',
+    kind: 'Engineering work',
+    date: '2026-11-02',
+    sources: [post('1900000000000000002', '2026-11-02', 'We built an internal harness for the agent pilot.'), post('1900000000000000003', '2026-11-02', 'Reviewing what the agent writes still takes us longer than writing it.')],
+  };
+  const DEC = Date.UTC(2026, 11, 9);
+  const days = (copy, findings = [harness], nowMs = DEC) => outreach.sourceDaysIn(copy, findings, nowMs);
+  const one = (date, passage, over = {}) => [{ ...harness, ...over, sources: [post('1900000000000000009', date, passage)] }];
+
+  // The day both posts were published, however often and however it is written.
+  assert.deepEqual(days('Grace, on November 2 you posted about the harness, and in a separate post on November 2 you said review is slow.'), ['November 2']);
+  assert.deepEqual(days('Your Nov. 2nd post, your 2 November post, the 2nd of Nov and 2026-11-02.'), ['Nov. 2nd', '2 November', '2nd of Nov', '2026-11-02']);
+  // What a person would write holds no such day. Neither does the month alone, or some other number
+  // beside the month’s name.
+  assert.deepEqual(days('Grace, you wrote that you built an internal harness for the pilot, and that reviewing what the agent writes still takes longer than writing it.'), []);
+  assert.deepEqual(days('Your post in November, 20 services in, the November 20 review, the November 2026 plan and the 12 November note.'), []);
+  assert.deepEqual([days('The other 2 may follow.', one('2026-05-02', 'We built it.')), days('Your May 2 post.', one('2026-05-02', 'We built it.'))], [[], ['May 2']]);
+  // A source dated only to a month or a year has no day to give.
+  assert.deepEqual([days('Your November 2 post.', one('2026-11', 'We built it.')), days('Your November 2 post.', one('2026', 'We built it.'))], [[], []]);
+
+  // A day the reader acts on is not the day a source was published, and stays: a deadline the page sets,
+  // the deadline’s own day, a day the source’s passage itself names, and a day still ahead.
+  assert.deepEqual(days('Ada, your March 2 post says every Java 8 service retires by June 30.', [finding]), ['March 2']);
+  assert.deepEqual(days(BODY + '\n' + NOTE, [finding]), []);
+  assert.deepEqual(days('The pilot closed to applications on November 2.', one('2026-11-02', 'Applications for the pilot close today.', { kind: 'Deadline', date: '2026-11-02' })), []);
+  assert.deepEqual(days('The pilot closed to applications on November 2.', one('2026-11-02', 'Applications for the pilot close today.')), ['November 2']);
+  assert.deepEqual(days('Grace, your cutover on November 2 went quietly.', one('2026-11-02', 'We cut the old queue over on November 2.')), []);
+  const ahead = one('2026-12-20', 'The harness goes to every team.');
+  assert.deepEqual([days('The harness goes to every team on December 20.', ahead), days('The harness went to every team on December 20.', ahead, Date.UTC(2027, 0, 5))], [[], ['December 20']]);
+
+  // A draft is held to it where every draft is saved, for the account page and for Slack alike.
+  const domain = 'dated.example';
+  await researched(domain, { findings: [harness], name: 'Dated Example' });
+  const ask = 'Would it help to compare notes on how other platform teams hand that review to an agent?';
+  const dated = {
+    person: 'grace-hopper',
+    email: { subject: 'Your pilot harness', body: 'Grace, on November 2 you posted that you built an internal harness for the agent pilot, and in a separate post on November 2 that reviewing what the agent writes still takes longer than writing it.\n\n' + ask },
+    linkedin: 'Grace, your November 2 post on the pilot harness stood out. Would value connecting.',
+    findings: [harness.id],
+  };
+  const natural = {
+    email: { subject: 'Your pilot harness', body: 'Grace, you wrote that you built an internal harness for the agent pilot, and that reviewing what the agent writes still takes longer than writing it.\n\n' + ask },
+    linkedin: 'Grace, your post on the pilot harness stood out. Would value connecting.',
+  };
+  const saveDated = (over = {}) => outreach.saveDraft(domain, { ...dated, ...over }, { knowledge: [], nowMs: DEC });
+  await assert.rejects(saveDated(), /The copy gives the day a source was published: “November 2”\. .* save again with `sourceDates` and say which\./);
+  // One part is enough, and nothing was saved or sent to Prose for a refused draft.
+  await assert.rejects(saveDated({ email: natural.email }), /The copy gives the day a source was published: “November 2”/);
+  assert.equal(existsSync(join(storeDir, 'outreach', domain + '.json')), false);
+
+  // Written as a person would, it is saved. The dates are still where a rep checks them: on the
+  // references the save answers with, and on every source in the brief.
+  const plain = await saveDated(natural);
+  assert.deepEqual([plain.saved, plain.id, plain.sourceDates], [true, 'grace-hopper-v1', undefined]);
+  assert.deepEqual(plain.references, [{ finding: harness.id, title: harness.title, url: harness.sources[0].url, date: '2026-11-02' }]);
+  const brief = await outreach.outreachBrief(domain, 'grace-hopper', DEC);
+  assert.deepEqual([brief.findings[0].date, brief.findings[0].sources.map((source) => source.date)], ['2026-11-02', ['2026-11-02', '2026-11-02']]);
+  assert.match(brief.dateGuide, /That date is a receipt, not copy/);
+
+  // The rep asked for the date: the specialist says so, the day stays, and the version keeps the reason.
+  // A word is not a reason, and a reason given for copy with no such day is not kept.
+  const why = 'The rep asked for the day of the post in so many words.';
+  await assert.rejects(saveDated({ sourceDates: 'asked' }), /Say in one plain sentence why the copy has to give the day a source was published/);
+  const asked = await saveDated({ sourceDates: why });
+  assert.deepEqual([asked.id, asked.sourceDates, asked.linkedin, saved(domain).drafts.at(-1).sourceDates], ['grace-hopper-v2', why, dated.linkedin, why]);
+  assert.equal((await saveDated({ ...natural, sourceDates: why })).sourceDates, undefined);
+  const input = { domain, ...dated };
+  assert.deepEqual([outreachTools.save_draft.inputSchema.safeParse({ ...input, sourceDates: 'asked' }).success, outreachTools.save_draft.inputSchema.safeParse({ ...input, sourceDates: why }).success, outreachTools.save_draft.inputSchema.safeParse(input).success], [false, true, true]);
+
+  // Prose and a correction can put no date in afterwards and take no deadline out: a rewrite is held to
+  // the figures of the draft it was made from, and Prose is told to say when only where the copy does.
+  assert.match(outreach.keepsFacts(natural.linkedin, dated.linkedin), /added 2/);
+  assert.match(outreach.keepsFacts('Ada, every Java 8 service retires by June 30.', 'Ada, every Java 8 service retires this summer.'), /dropped 30/);
+  assert.match(prose.proseRequest('Copy.', 'email').messages[0].content, /say when something happened only where the text already does/);
+
+  // The specialist, its guide and its tools are told the same, and the rep is still given the sources’ dates.
+  const guide = readFileSync(join(agentDir, 'subagents', 'outreach', 'instructions.md'), 'utf8');
+  assert.match(guide, /## Dates in the copy/);
+  assert.match(guide, /They are receipts, not copy/);
+  assert.match(guide, /Two sources from the same day are two things they said/);
+  assert.match(guide, /A date belongs in the copy when the reader acts on it: a deadline the source sets, a day still ahead/);
+  assert.match(guide, /When the rep asks for a date, in a direction or in feedback, give it, and pass `sourceDates` to `save_draft`/);
+  assert.match(guide, /Sources: one line per finding with its address and date, and the proof’s source and date/);
+  assert.match(guide, /\*\*When\.\*\* A date, a day or a word for when/);
+  assert.doesNotMatch(guide, /with its date when it has one/);
+  const messaging = skill('cognition-messaging');
+  assert.match(messaging, /A date goes in the message itself only when the recipient acts on it/);
+  assert.doesNotMatch(messaging, /with a source and date|evidence \+ date|on X, date\}/);
+  assert.match(outreachTools.save_draft.description, /the copy gives the day a cited source was published/);
+  assert.match(outreachTools.read_brief.description, /`dateGuide` says what the dates in it are for/);
+});

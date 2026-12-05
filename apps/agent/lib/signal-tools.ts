@@ -2,7 +2,7 @@
 // files, as eve requires, and those files take their wording and input from here, so two agents are told
 // the same thing about the same operation. The operations themselves are in lib/signals.ts.
 import { z } from 'zod';
-import { REP_CHANGES, RELATIONS, TOOL_CATEGORIES, USEFUL_DAYS } from './signals.ts';
+import { OUTREACH_OPTIONS_MOST, REP_CHANGES, RELATIONS, TOOL_CATEGORIES, USEFUL_DAYS } from './signals.ts';
 import { domainInput } from './tool-input.ts';
 
 const personInput = z.object({
@@ -238,4 +238,26 @@ export const signalTools = {
         ),
     }),
   },
+} as const;
+
+// The recommendations kept beside the first one have a tool of their own, so the first stays exactly what
+// recommend_outreach made it. Each takes the person, the note and the reason to write now as that tool
+// words them, and nothing else of it. Unlike the first, each has to cite a finding.
+const outreachOption = signalTools.recommend_outreach.inputSchema.pick({ person: true, message: true, whyNow: true }).extend({
+  findings: z
+    .array(z.string())
+    .min(1)
+    .max(4)
+    .describe('Ids of the published findings this one rests on, at least one of them a finding whose `timing` is `current` or `due`. They are linked beside it.'),
+});
+export const outreachOptionsTool = {
+  description:
+    'Record the other recommendations kept beside the first one: up to four more people a rep could write to, each with a note of their own, the strongest first. Call it once in every research run, right after `recommend_outreach`. The overview shows the first recommendation and then these, one at a time, in the order you give. Each is for a different published person, never the one `recommend_outreach` named, and cites at least one published finding whose `timing` is `current` or `due`. It is a real choice only when it is a different conversation: another finding, or another part in the same one, such as the engineer who wrote about a migration beside the leader who owns it. The same question put to a second person is not one, and neither is a person with only a title to go on. None is a complete answer, and the usual one for an account with a single finding: call it with an empty list, which also clears whatever an earlier run kept. Never add one to fill the list. Each is written as a recommendation is: a note to the rep in one or two sentences, never a message to send, with an optional reason to write now tied to one source and checked the same way. The call replaces the whole list. When one is refused nothing is recorded, and the answer says which and why. It never changes the first recommendation, and it is refused until that one is recorded in this run.',
+  inputSchema: z.object({
+    domain: domainInput,
+    options: z
+      .array(outreachOption)
+      .max(OUTREACH_OPTIONS_MOST)
+      .describe('The other recommendations, the strongest first, each for a different person. An empty list when there is none worth a rep’s time.'),
+  }),
 } as const;

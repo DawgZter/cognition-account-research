@@ -142,8 +142,8 @@ export type LiveAccount = {
   signals?: Signals;
   outreach?: Outreach;
   // Suggestions beside the recommended one, each for somebody else, in the same shape and read by the
-  // same rules. `outreach` stays the primary. The overview shows the first of these that stands, as a
-  // second suggestion. Absent on every record saved before a second one was kept.
+  // same rules, the strongest first. `outreach` stays the primary. The overview shows it and then these,
+  // one at a time and five in all at the most. Absent on a record that keeps none.
   additionalOutreach?: Outreach[];
   // The X handles the agent holds for the account, each with the evidence it was saved on. Only what the
   // authorship rule reads is described here (lib/x-authorship.ts): the page shows none of them, and reads
