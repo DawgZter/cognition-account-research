@@ -54,8 +54,9 @@
 // submissions” at the end of the file). The text is saved as a new version and goes through Prose and the
 // review like any wording, in a turn of the account's drafting session, and the review then shows the
 // checked text. The editor's own button saves that text to the rep's Gmail drafts. Nothing in it sends.
-// The review of a LinkedIn note or message is edited in the same editor, by the same road. That editor
-// has no button of its own, and nothing in it writes to LinkedIn.
+// The review of a LinkedIn note or message is edited in the same editor, by the same road. That editor's
+// own button, under the checked text, is Discard: it closes the review of that text and does nothing
+// else, and nothing in the editor writes to LinkedIn.
 //
 // An email a rep asks the agent to draft is handed to them as that review, in the same turn: the agent
 // passes the version outreach returned, and the review is of that version or is not made. So the rep has
