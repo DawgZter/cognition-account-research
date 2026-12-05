@@ -96,8 +96,12 @@ export type DraftOrigin = { signal?: string | null; post?: string | null };
 // one on the signal it supports.
 export type SheetState = { signal?: string; person?: string; evidence?: string; view?: string };
 // Who to write to and what to raise with them: one person, a short note, a reason to write now when the
-// account holds one, and the signals the note rests on.
-export type Suggestion = { person: string; text: string; whyNow?: string; signals: string[] };
+// account holds one, and the signals the note rests on. `posts` are posts that person wrote which explain
+// the note, each as it was saved with the recommendation: the address it opens, the network it is on and
+// the account there when its address names one, the day it was written, and its own words. A post is
+// no record of its own here and is on no list. It is set only when there is one.
+export type SuggestedPost = { url: string; on: string; handle?: string; date: string; when?: string; quote: string };
+export type Suggestion = { person: string; text: string; whyNow?: string; signals: string[]; posts?: SuggestedPost[] };
 // What the Signals list is narrowed by, both read from its address: `source` is where a signal's sources
 // were published, such as "x" for a post on X, and `type` is the signal's own kind. Either can be set, or
 // both. Neither changes which signals the account holds or the order they are in.
@@ -383,8 +387,12 @@ export function createModel(data: Dataset) {
   // The words for a source's date where it carries its own, such as a year alone or "Undated".
   const sourceWhen = (k: string): string | undefined => evidence[k].when;
   // Who to write to and what about, with the signals it rests on. Null when the account holds none.
-  const suggested = (o: any): Suggestion | null =>
-    o && has(people, o.person) ? { person: o.person, text: o.text, whyNow: o.whyNow, signals: (o.signals ?? []).filter((key: string) => has(signals, key)) } : null;
+  // A post it links is drawn as it comes with the suggestion: only one with words and an https address.
+  const suggested = (o: any): Suggestion | null => {
+    if (!o || !has(people, o.person)) return null;
+    const linked: SuggestedPost[] = (Array.isArray(o.posts) ? o.posts : []).filter((post: any) => post && typeof post === 'object' && typeof post.quote === 'string' && post.quote && typeof post.url === 'string' && /^https:\/\/\S+$/.test(post.url));
+    return { person: o.person, text: o.text, whyNow: o.whyNow, signals: (o.signals ?? []).filter((key: string) => has(signals, key)), ...(linked.length ? { posts: linked } : {}) };
+  };
   const outreach = (): Suggestion | null => suggested(account.outreach);
   // What the overview's Recommended outreach block shows, one at a time and the strongest first: the
   // recommended one, then the others kept beside it, up to five in all. `account.outreach` is the

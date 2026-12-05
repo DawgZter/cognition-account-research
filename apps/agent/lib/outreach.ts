@@ -642,7 +642,15 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
     // The account agent's note to the rep on who to write to and what to raise. A brief is read on any
     // later day, so a saved reason to write now comes with it only while it still rests on current
     // evidence. Otherwise the brief says it is withheld, and a draft gives no reason of that kind.
-    // A draft asked for from one signal is not handed it: that note is about another angle.
+    // The posts this person's recommendation links come with it, as `recommended.posts`: what they wrote
+    // themselves, saved from the record's verified copy, each with its address, day and words. They are
+    // the note's own supporting sources, so the draft reads the person's words and not only the note's
+    // account of them. Nothing else about a draft changes: it still cites a published finding, and every
+    // check on saving one is as it was.
+    //
+    // A draft asked for from one signal is handed neither the note nor its posts: both are the
+    // recommendation's, about another angle. That draft reads the selected finding's own sources, which
+    // are where a post it rests on is quoted.
     recommended: signal ? undefined : recommended,
     // The one signal the rep asked for a draft from, and what that asks of the draft.
     // Where the record does not tie this person to the finding, the rep chose them, and the brief says

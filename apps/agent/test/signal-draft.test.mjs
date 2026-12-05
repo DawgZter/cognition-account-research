@@ -314,6 +314,69 @@ test('a draft written from a signal is that signal’s only while the signal rea
   assert.deepEqual(saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey]), [[written.id, before.key]]);
 });
 
+test('a recommendation that links a verified post and a draft from the signal that rests on the same post are two drafts, each read by its own rule', async () => {
+  const domain = 'cited.example';
+  await researched(domain);
+  // Grace's handle stands on the company's own page, and her recommendation links her post: the same post
+  // the harness finding rests on.
+  const linked = { url: 'https://' + POST, canonical: POST, date: harness.date, passage: harness.sources[0].passage, author: { name: 'Grace Hopper', key: GRACE } };
+  const onPage = { kind: 'page', url: 'https://example.com/team', tie: 'card', shown: '### Grace Hopper [X](https://x.com/gracehopper)' };
+  const handle = (evidence) => store.updateAccount(domain, (account) => void (account.x = { handles: [{ handle: 'gracehopper', owner: 'person', person: 'Grace Hopper', evidence, verifiedAt: at, runId: account.run.id }], searches: [] }));
+  const link = (posts) => store.updateAccount(domain, (account) => void (posts ? (account.additionalOutreach[0].posts = posts) : delete account.additionalOutreach[0].posts));
+  await handle(onPage);
+  await link([linked]);
+  const account = await store.readAccount(domain);
+  const advice = signals.standingOutreach(account, today, GRACE);
+  const adviceKey = signals.recommendationKey(signals.savedOutreach(account, GRACE));
+  const bound = signals.standingSignalDraft(account, HARNESS, GRACE);
+  const from = { finding: HARNESS, version: bound.version };
+
+  // The recommendation's key carries the post it links and stays a list. The signal's is its own, and
+  // neither is ever read as the other.
+  assert.equal(adviceKey, JSON.stringify([GRACE, 'Ask Grace how the remaining Java 8 services are staffed.', [JAVA], '', '', [POST]]));
+  assert.deepEqual([rule.signalScope(adviceKey), rule.signalScope(bound.key).signal, bound.key === rule.signalDraftKey(harness, GRACE)], [undefined, HARNESS, true]);
+  assert.deepEqual(advice.posts, [{ url: 'https://' + POST, date: harness.date, passage: harness.sources[0].passage, author: 'Grace Hopper' }]);
+
+  // The recommendation's brief has its note and the post it links. The signal's brief has neither: it
+  // reads the post where the finding quotes it, as that finding's own source.
+  const adviceBrief = await outreach.outreachBrief(domain, GRACE, today, advice.version);
+  const signalBrief = await outreach.outreachBrief(domain, GRACE, today, undefined, from);
+  assert.deepEqual([adviceBrief.recommended.posts, adviceBrief.signal, adviceBrief.findings[0].id], [advice.posts, undefined, JAVA]);
+  assert.deepEqual([signalBrief.recommended, signalBrief.signal.finding, signalBrief.findings[0].id, signalBrief.findings[0].sources.map((source) => source.url)], [undefined, HARNESS, HARNESS, ['https://' + POST]]);
+
+  // One version is saved for each, under its own key.
+  await outreach.claimDraftRequest(domain, GRACE, today, adviceKey);
+  await outreach.claimDraftRequest(domain, GRACE, today, bound.key);
+  const forAdvice = await save(domain, { recommendationVersion: advice.version, findings: [JAVA], email: { subject: 'The remaining Java 8 services', body: 'Grace, your engineering blog says every Java 8 service is being retired this year. How are the remaining services staffed?' }, linkedin: 'Grace, your engineering blog says every Java 8 service is being retired this year. How are the remaining ones staffed?' });
+  const forSignal = await save(domain, { findingVersion: bound.version });
+  assert.deepEqual(saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey]), [[forAdvice.id, adviceKey], [forSignal.id, bound.key]]);
+  const last = async () => [(await outreach.outreachBrief(domain, GRACE, today, signals.standingOutreach(await store.readAccount(domain), today, GRACE)?.version)).lastDraft?.id, (await outreach.outreachBrief(domain, GRACE, today, undefined, from)).lastDraft?.id];
+  assert.deepEqual(await last(), [forAdvice.id, forSignal.id]);
+
+  // The recommendation is recorded again without the post. It is other advice now, so the version written
+  // for it with the post is not its draft. The signal's draft does not depend on the recommendation at all.
+  await link(undefined);
+  assert.notEqual(signals.recommendationKey(signals.savedOutreach(await store.readAccount(domain), GRACE)), adviceKey);
+  assert.equal((await outreach.outreachBrief(domain, GRACE, today, advice.version)).ready, false);
+  assert.deepEqual(await last(), [undefined, forSignal.id]);
+  await link([linked]);
+  assert.deepEqual(await last(), [forAdvice.id, forSignal.id]);
+
+  // The handle turns out to be held on a provider's word alone. The post is then nobody's verified words:
+  // the recommendation that links it is withheld whole, and so is the finding that rests on it, with the
+  // draft written from each. Nothing is deleted, and both read as they did once the handle stands again.
+  await handle({ kind: 'profile', provider: 'A provider', person: GRACE });
+  const doubted = await store.readAccount(domain);
+  const withheld = signals.standingOutreach(doubted, today, GRACE);
+  assert.deepEqual([typeof withheld.messageWithheld, withheld.version, withheld.posts, signals.standingSignalDraft(doubted, HARNESS, GRACE)], ['string', undefined, undefined, undefined]);
+  assert.deepEqual([(await outreach.outreachBrief(domain, GRACE, today, advice.version)).ready, (await outreach.outreachBrief(domain, GRACE, today, undefined, from)).ready], [false, false]);
+  await handle(onPage);
+  const again = await store.readAccount(domain);
+  assert.deepEqual([signals.standingOutreach(again, today, GRACE).version, signals.standingSignalDraft(again, HARNESS, GRACE).key], [advice.version, bound.key]);
+  assert.deepEqual(await last(), [forAdvice.id, forSignal.id]);
+  assert.deepEqual(saved(domain).drafts.map((entry) => [entry.id, entry.recommendationKey]), [[forAdvice.id, adviceKey], [forSignal.id, bound.key]]);
+});
+
 test('the route, the tools and the agents carry the signal through, and none of them substitutes another draft', () => {
   // What the account agent is sent names the finding and its version, and says whose draft it is.
   const version = 'a'.repeat(64);

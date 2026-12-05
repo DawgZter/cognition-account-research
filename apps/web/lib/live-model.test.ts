@@ -1237,6 +1237,73 @@ test('a suggestion written from a finding the research has since retired is not 
   assert.deepEqual(drawn(beside(second()), backAgain).outreaches(), [first, also]);
 });
 
+test('a recommendation draws the posts saved with it, each opening the post, and only while they stand as that person’s own', () => {
+  // The record as the agent saves it (apps/agent/lib/store.ts): each linked post whole, from the agent's
+  // own verified copy, and the handle it is on held for its author. This record keeps no post for
+  // anybody's page, and no finding cites any of these: they are on the recommendation and nowhere else.
+  const MAE = { name: 'Mae Jemison', key: 'mae' };
+  const ANNIE = { name: 'Annie Easley', key: 'annie' };
+  const linked = (handle: string, id: string, date: string, passage: string, author: object) => ({ url: `https://x.com/${handle}/status/${id}`, canonical: `x.com/${handle}/status/${id}`, date, passage, author });
+  const weighing = linked('maej', '41', '2026-12-03', 'Thinking about how much of our build tooling we could move without being locked in.', MAE);
+  const traced = linked('maej', '42', '2026-10-31', 'We write every rollout trace to the warehouse now, so anyone can query what a deploy did.', MAE);
+  const annies = linked('anniee', '51', '2026-12-01', 'We are trialling two review tools side by side this month.', ANNIE);
+  const held = (handle: string, who: string, evidence: object) => ({ handle, owner: 'person', person: who, evidence, verifiedAt: '2026-12-01T09:00:00.000Z', runId: 'run-1' });
+  const page = (who: string, handle: string) => ({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: `${who} → x.com/${handle}` });
+  const both = [held('maej', 'Mae Jemison', page('Mae Jemison', 'maej')), held('anniee', 'Annie Easley', page('Annie Easley', 'anniee'))];
+  // The recommendation rests on the talk, which is nobody's post, so only the linked posts are in question.
+  const holds = (posts: unknown, handles: object[] = both) => (account: any) => {
+    account.x = { handles, searches: [] };
+    account.outreach.findings = ['queue'];
+    account.outreach.posts = posts;
+  };
+  const note = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: undefined, signals: ['queue'] };
+  const shown = (post: { url: string; passage: string }, handle: string | undefined, date: string) => ({ url: post.url, on: 'x', handle, date, when: undefined, quote: post.passage });
+
+  // Two posts of hers, in the order saved: where each was posted, the day, her own words, and the address
+  // it opens. Nothing is looked up for them: the account holds neither as a source or a kept post.
+  const s = researched(holds([weighing, traced]));
+  assert.deepEqual(s.outreach(), { ...note, posts: [shown(weighing, '@maej', '3 Dec 2026'), shown(traced, '@maej', '31 Oct 2026')] });
+  assert.deepEqual([s.account.live.domain, Object.values(s.evidence).some((source: any) => String(source.path).startsWith('x.com/maej/status/4')), s.heldPosts.length], ['northwind.example', false, 1]);
+  // A record that links none has no such part, and the note, its signals and its person are what they were.
+  assert.deepEqual([researched(holds(undefined)).outreach(), researched(holds([])).outreach()], [note, note]);
+  // An address that names no account stands on any handle held for her, and is drawn with no account.
+  const unnamed = { ...weighing, url: 'https://x.com/i/status/41', canonical: 'x.com/i/status/41' };
+  assert.deepEqual(researched(holds([unnamed])).outreach(), { ...note, posts: [shown(unnamed, undefined, '3 Dec 2026')] });
+  // Only an https address is made a link, and only words are drawn. The note stands without the rest.
+  assert.deepEqual(researched(holds([{ ...weighing, url: 'javascript:void(0)' }, { ...traced, passage: '' }])).outreach(), note);
+
+  // Whose words a linked post is, is read on the day by the agent's own rule. The note was written from
+  // the post, so when it does not stand as hers the recommendation is not drawn at all: while @maej is
+  // hers only on a provider's profile, when the record holds no handle for her, when it holds that handle
+  // for somebody else, and when the post saved with it is a colleague's or is no post at all.
+  const candidate = held('maej', 'Mae Jemison', { kind: 'profile', provider: 'A provider', person: 'mae' });
+  const anothers = held('maej', 'Annie Easley', page('Annie Easley', 'maej'));
+  assert.deepEqual(
+    [holds([weighing], [candidate]), holds([weighing], []), holds([weighing], [anothers]), holds([annies]), holds([weighing, null]), holds([{ url: weighing.url, canonical: weighing.canonical, date: weighing.date }])].map((change) => researched(change).outreach()),
+    [null, null, null, null, null, null],
+  );
+  // The same recommendation with no post linked is drawn through all of it, and with the page's tie back
+  // the saved one is drawn again as it was, link and all.
+  assert.deepEqual([researched(holds(undefined, [candidate])).outreach(), researched(holds(undefined, [])).outreach(), researched(holds([weighing], [both[0]])).outreach()], [note, note, { ...note, posts: [shown(weighing, '@maej', '3 Dec 2026')] }]);
+  // The person the people list marks follows what is drawn: withheld, the buying-group pass’s contact stands.
+  const ranked = (posts: unknown, handles?: object[]) => (account: any) => {
+    holds(posts, handles)(account);
+    account.outreach.ranking = { compared: [], basis: 'research' };
+  };
+  assert.deepEqual([researched(ranked([weighing])).buyingGroup[0], researched(ranked([weighing], [candidate])).buyingGroup[0]], ['mae', 'annie']);
+
+  // Another recommendation draws its own person's posts by the same rule. One that links the first
+  // person's post as its own is not drawn, and the first is drawn as it was.
+  const beside = (posts: unknown) =>
+    researched((account) => {
+      holds([weighing])(account);
+      account.additionalOutreach = [{ person: 'annie', message: 'Annie runs tool evaluations. Ask what the side-by-side trial has to show.', findings: [], posts, at: '2026-12-07T10:04:56.000Z', runId: 'run-2' }];
+    });
+  assert.deepEqual(beside([annies]).outreaches().map((o) => [o.person, o.posts?.map((post) => post.url)]), [['mae', [weighing.url]], ['annie', [annies.url]]]);
+  assert.deepEqual(beside([annies]).outreaches()[1], { person: 'annie', text: 'Annie runs tool evaluations. Ask what the side-by-side trial has to show.', whyNow: undefined, signals: [], posts: [shown(annies, '@anniee', '1 Dec 2026')] });
+  assert.deepEqual(beside([weighing]).outreaches().map((o) => o.person), ['mae']);
+});
+
 test('a signal or a tool that rests on a post attributed on a provider’s profile alone is not drawn, and is drawn again once a public page confirms the handle', () => {
   // The agent's record of whose an X handle is, as it saves one (apps/agent/lib/x-signals.ts). Mae's post
   // is on @maej, which the record ties to her.

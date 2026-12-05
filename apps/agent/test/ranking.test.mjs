@@ -491,7 +491,9 @@ test('the agents are told the one rule, a re-evaluation is its own request, and 
   // The tool says the same, and its input names the lead and nothing a rep could send.
   const tool = signalTools.recommend_outreach;
   assert.match(tool.description, /the account’s one decision on which finding a rep raises first and who they start with/);
-  assert.match(tool.description, /It works inside a research run, and inside a re-evaluation of a saved account, where it is the only thing recorded/);
+  // The others kept beside it are decided in the same turn, by their own tool (test/outreach-options.test.mjs).
+  assert.match(tool.description, /It works inside a research run, and inside a re-evaluation of a saved account, where it and the others `recommend_outreach_options` keeps beside it are the only things recorded/);
+  assert.match(section, /Once it has answered, call `recommend_outreach_options`, as “Other recommendations” above describes\. The first recommendation and the others kept beside it are the only things recorded in this turn/);
   assert.deepEqual(Object.keys(tool.inputSchema.shape.lead.unwrap().shape), ['finding', 'why', 'setAside', 'contactWhy']);
   const parses = (lead) => tool.inputSchema.safeParse({ domain: K, person: DARA, message: daraNote, lead }).success;
   assert.deepEqual([parses({ finding: 'a' }), parses({ finding: 'a', setAside: [{ finding: 'b', because: 'The other work is larger.', ground: 'bigger' }] }), parses({ finding: 'a', setAside: [{ finding: 'b', because: 'The team says it is held up.', ground: 'team_blocker', source: 'https://example.com/blog/held-up' }] }), parses({})], [true, false, true, false]);

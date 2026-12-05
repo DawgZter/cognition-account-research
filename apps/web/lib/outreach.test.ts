@@ -484,6 +484,48 @@ test('a suggestion written from a finding the research retired offers no draft, 
   assert.deepEqual(await drafts(), ['mae-v1', 'annie-v3']);
 });
 
+test('the posts advice links are part of its key: a draft follows the set of posts and not their order, and advice that links none keeps the key it had', async () => {
+  const domain = 'linked.example';
+  // The record as Eve saves it: each linked post whole, and the handle it is on held for its author.
+  const linked = (id: string, date: string, passage: string) => ({ url: `https://x.com/maej/status/${id}`, canonical: `x.com/maej/status/${id}`, date, passage, author: { name: 'Mae Jemison', key: 'mae' } });
+  const [later, earlier] = [linked('42', '2026-12-03', 'Thinking about how much of our build tooling we could move.'), linked('41', '2026-10-31', 'We write every rollout trace to the warehouse now.')];
+  const account = record(domain);
+  account.x = { handles: [{ handle: 'maej', owner: 'person', person: 'Mae Jemison', evidence: { kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }, verifiedAt: '2026-12-01T09:00:00.000Z', runId: 'run-1' }], searches: [] };
+  const persist = (posts?: object[]) => {
+    if (posts) account.outreach.posts = posts;
+    else delete account.outreach.posts;
+    writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+  };
+  // Persisted by Eve, and explicit here as the key with no post is: the same five entries, and then the
+  // addresses the posts are compared by, sorted, whatever order they were linked in.
+  const keyWith = (...canonical: string[]) => JSON.stringify(['mae', account.outreach.message, ['java-8'], '', '', canonical]);
+  const linkedKey = keyWith('x.com/maej/status/41', 'x.com/maej/status/42');
+  put(store, domain, { drafts: [saved('mae', 1, { recommendationKey: maeKey }), saved('mae', 2, { recommendationKey: linkedKey })], requests: [] });
+  const shown = async () => (await read(get(domain, 'mae')))[1];
+
+  // Advice that links no post is matched by the key it always had, so the draft written for it is its own.
+  persist();
+  assert.equal((await shown()).draft.id, 'mae-v1');
+  // With two posts linked it is different advice: the earlier draft is not this one's, and the one written
+  // for these posts is. Saved in the other order, it is the same advice and the same draft.
+  persist([later, earlier]);
+  assert.equal((await shown()).draft.id, 'mae-v2');
+  persist([earlier, later]);
+  assert.equal((await shown()).draft.id, 'mae-v2');
+  // A different set of posts is different advice again: neither draft is shown, and the page asks Eve for
+  // one under the key of what it shows now.
+  persist([later]);
+  assert.deepEqual(await shown(), { person: 'mae', writing: false, fresh: true });
+  const admits = agent({ status: 202, body: { ok: true, request: 'request-1' } });
+  assert.equal((await post(domain, admits.ask)).status, 202);
+  assert.deepEqual(admits.calls.map((call) => call.init.body), [{ domain, person: 'mae', recommendationKey: keyWith('x.com/maej/status/42') }]);
+  // And with the links taken off it is the advice it was, under the key it had.
+  persist();
+  const plain = agent({ status: 202, body: { ok: true, request: 'request-2' } });
+  assert.equal((await post(domain, plain.ask)).status, 202);
+  assert.deepEqual([(await shown()).draft.id, plain.calls.map((call) => call.init.body)], ['mae-v1', [maePost(domain)]]);
+});
+
 test('changed advice makes the popup ask Eve once and a matching failure survives reopening', async () => {
   const domain = 'refresh.example';
   const account = record(domain);

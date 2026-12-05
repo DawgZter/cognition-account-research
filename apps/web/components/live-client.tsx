@@ -3,32 +3,101 @@
 // research, and the poller that keeps the page in step with its record. Everything else on a live account is
 // the same component the sample account uses. They receive plain values and never import the store.
 import { useRouter } from 'next/navigation';
-import { useActionState, useEffect, useState } from 'react';
+import { useActionState, useEffect, useReducer, useRef, useState } from 'react';
 import { startResearch, type StartState } from '../app/actions.ts';
+import { PREVIEW_MS, previewMark, previewOf, previewStep, type Preview, type PreviewEvent } from '../lib/domain-preview.ts';
 import { notify } from './client.tsx';
 import { Icon, Line } from './icons.tsx';
 
 const initial: StartState = {};
 
 // `saved` is the hosted copy's form: it opens research that is already saved and starts none.
-export function DomainForm({ autoFocus, saved, example = 'vercel.com' }: { autoFocus?: boolean; saved?: boolean; example?: string }) {
+// `logoClient` is the Logo Link client id the account pages use, passed by the server. With it the company
+// typed into the field is previewed with its logo, and without it with its letter.
+export function DomainForm({ autoFocus, saved, example = 'vercel.com', logoClient }: { autoFocus?: boolean; saved?: boolean; example?: string; logoClient?: string }) {
   const [state, action, pending] = useActionState(startResearch, initial);
+  // The preview listens to the field and nothing more. The field stays the browser's own, and the form is
+  // submitted from it whether or not anything was ever drawn (see lib/domain-preview.ts).
+  const field = useRef<HTMLInputElement>(null);
+  const [preview, tell] = useReducer(previewStep, state.domain ?? '', previewOf);
+  // A browser can put the text back into the field on a reload without saying so.
+  useEffect(() => {
+    tell({ type: 'typed', text: field.current?.value ?? '' });
+  }, []);
+  // A domain counts once typing has rested on it.
+  const { domain, settled } = preview;
+  useEffect(() => {
+    if (!domain || settled) return;
+    const timer = window.setTimeout(() => tell({ type: 'paused', domain }), PREVIEW_MS.settle);
+    return () => window.clearTimeout(timer);
+  }, [domain, settled]);
   return (
     <form className="entry-form" action={action}>
-      <div className="entry-line">
-        <label className="search">
-          <Icon name="search" size={14} />
-          <span className="sr">Company domain</span>
-          <input name="domain" type="text" inputMode="url" placeholder={example} defaultValue={state.domain ?? ''} autoComplete="off" autoCapitalize="none" spellCheck={false} autoFocus={autoFocus} required aria-describedby="entry-error" />
-        </label>
-        <button className="btn primary" disabled={pending}>
-          {saved ? (pending ? 'Opening…' : 'Open') : pending ? 'Starting…' : 'Research'}
-        </button>
+      <div className="entry-row">
+        <div className="entry-line">
+          <label className="search">
+            <Icon name="search" size={14} />
+            <span className="sr">Company domain</span>
+            <input
+              ref={field}
+              name="domain"
+              type="text"
+              inputMode="url"
+              placeholder={example}
+              defaultValue={state.domain ?? ''}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              autoFocus={autoFocus}
+              required
+              aria-describedby="entry-error"
+              onChange={(event) => tell({ type: 'typed', text: event.target.value })}
+            />
+          </label>
+          <button className="btn primary" disabled={pending}>
+            {saved ? (pending ? 'Opening…' : 'Open') : pending ? 'Starting…' : 'Research'}
+          </button>
+        </div>
+        <DomainLockup preview={preview} client={logoClient} tell={tell} />
       </div>
       <p id="entry-error" className="form-error" role="alert">
         {state.error}
       </p>
     </form>
+  );
+}
+
+// Cognition's mark paired with the mark of the company typed into the field. It is decoration beside a
+// field that already names the domain, so a screen reader is told nothing. Its place is always kept, so
+// the field never moves when it appears. The company's mark is its letter first, and its logo is drawn
+// over the letter only once it has loaded. A logo that fails or takes too long leaves the letter.
+function DomainLockup({ preview, client, tell }: { preview: Preview; client?: string; tell: (event: PreviewEvent) => void }) {
+  const mark = previewMark(preview, client);
+  const { domain } = preview;
+  const src = mark?.src;
+  const waiting = Boolean(src) && !mark?.ready;
+  const picture = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    if (!waiting || !domain) return;
+    // A logo the browser already holds can be complete before anything has been heard from it.
+    if (picture.current?.complete && picture.current.naturalWidth > 0) return tell({ type: 'loaded', domain });
+    const timer = window.setTimeout(() => tell({ type: 'failed', domain }), PREVIEW_MS.wait);
+    return () => window.clearTimeout(timer);
+  }, [waiting, domain, src, tell]);
+  return (
+    <span className="entry-lockup" data-on={mark ? '' : undefined} aria-hidden="true">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img className="lockup-own" src="/cognition.svg" alt="" width={20} height={23} />
+      <Line name="close" size={10} />
+      <span className="lockup-mark" data-ready={mark?.ready ? '' : undefined}>
+        {mark && <span>{mark.letter}</span>}
+        {/* Keyed by its address, so a logo is only ever the one asked for the domain now typed. */}
+        {src && domain && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img key={src} ref={picture} src={src} alt="" width={28} height={28} decoding="async" onLoad={() => tell({ type: 'loaded', domain })} onError={() => tell({ type: 'failed', domain })} />
+        )}
+      </span>
+    </span>
   );
 }
 

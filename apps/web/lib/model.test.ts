@@ -689,6 +689,16 @@ test('the recommended outreach is one person, a short note and the signals it re
   try {
     account.outreach = { ...saved, signals: ['staffing', 'gone'] };
     assert.deepEqual(sample.outreach()!.signals, ['staffing']);
+    // A recommendation that links no post has no such part, as the sample's has none. One that does is
+    // drawn with the posts that come with it, each with its own words and an https address to open. A
+    // post is no record of its own here: the key of a source, an entry with no words and one whose
+    // address is not a page are not drawn, and the note then stands as it was.
+    assert.equal('posts' in outreach, false);
+    const post = { url: 'https://x.example/marcus/status/1', on: 'x', handle: '@marcus', date: '21 Nov 2026', quote: 'If you have staffed a migration like this, I would like to hear how.' };
+    account.outreach = { ...saved, posts: [post, { ...post, url: 'javascript:void(0)' }, { ...post, quote: '' }, 'blog', null] };
+    assert.deepEqual(sample.outreach(), { ...outreach, posts: [post] });
+    account.outreach = { ...saved, posts: ['blog', null] };
+    assert.deepEqual(sample.outreach(), outreach);
     account.outreach = { ...saved, person: 'nobody' };
     assert.equal(sample.outreach(), null);
     account.outreach = undefined;

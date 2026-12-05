@@ -4,11 +4,11 @@
 // it ("Claude Code", "Cursor Bugbot"), so the name has to be read as a product first. Only a name this file
 // knows gets a logo. Any other tool keeps its letter: a letter is never wrong, and somebody else's logo is.
 // This is product knowledge, the same for every account. Nothing here is about one account.
+import { logoClient, logoLink } from './domain.ts';
 
 // The Logo Link service needs a public client id. Without one nothing has a logo, and every mark is a letter.
 export function logoUrl(domain: string): string | undefined {
-  const client = process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
-  return client ? `https://logos.context.dev/?${new URLSearchParams({ publicClientId: client, domain, type: 'icon', theme: 'light' })}` : undefined;
+  return logoLink(logoClient(), domain);
 }
 
 // A product's domain and the names it goes by, in lower case with spaces for punctuation. `lead` is for a
