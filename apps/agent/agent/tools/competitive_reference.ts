@@ -1,6 +1,7 @@
 import { defineTool } from 'eve/tools';
 import landscape from '../../knowledge/competition/competitive-landscape.md?raw';
 import byProduct from '../../knowledge/competition/competitive-landscape-by-product.md?raw';
+import playbook from '../skills/cognition-competition/SKILL.md?raw';
 import roster from '../../knowledge/competition/competitor-roster.md?raw';
 import { competitionLibrary, readCompetition } from '../../lib/competition.ts';
 import { competitionTools } from '../../lib/competition-tools.ts';
@@ -10,7 +11,7 @@ import { competitionTools } from '../../lib/competition-tools.ts';
 // parsed once, when the tool is loaded: a document that is missing, empty or undated stops the build.
 // The signals specialist has the same tool. A call reads this text and nothing else, so it is never a
 // search (lib/competition.ts).
-const library = competitionLibrary({ landscape, 'by-product': byProduct, roster });
+const library = competitionLibrary({ landscape, 'by-product': byProduct, roster }, playbook);
 
 export default defineTool({
   description: competitionTools.competitive_reference.description,

@@ -111,9 +111,8 @@ export function withoutContacts(text: string): string {
 // answer the server still has time to give, and never waits on a server that has already given up.
 // A search route's `maxDuration`, in seconds, is set above `serverMs`: the platform ends a request there.
 // The matches on the text typed never wait on any of this. They are found in the browser as each key is pressed.
-// The server's time is set from what the model was measured to take, with room over it: on 9 Dec 2026 it
-// answered two searches of an account of 123 options in 16.5 and 17.6 seconds, both rightly. A larger
-// account has not been measured, and one that takes longer than this is told it ran out of time.
+// Two searches across 123 options returned the correct matches in 16.5 and 17.6 seconds.
+// The server deadline leaves headroom above those measurements. Larger accounts were not benchmarked.
 export const semanticDeadline = { serverMs: 25_000, browserMs: 28_000 };
 
 // The search to ask the model, or '' when it is not worth a call: too short to mean anything, too long to be

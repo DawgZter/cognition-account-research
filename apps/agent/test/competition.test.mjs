@@ -254,7 +254,7 @@ test('a document that is empty, undated, without headings or without its table s
 // Read when a test first asks, so a checkout that does not hold them yet fails those tests by name and
 // still runs the ones above.
 let parsed;
-const realLibrary = () => (parsed ??= competitionLibrary(Object.fromEntries(COMPETITION_IDS.map((id) => [id, read(COMPETITION_DIR, COMPETITION_DOCS[id].file)]))));
+const realLibrary = () => (parsed ??= competitionLibrary(Object.fromEntries(COMPETITION_IDS.map((id) => [id, read(COMPETITION_DIR, COMPETITION_DOCS[id].file)])), read('agent/skills/cognition-competition/SKILL.md')));
 
 test('the three documents are in place, whole, and each part of them can be asked for', () => {
   assert.deepEqual(COMPETITION_IDS, ['landscape', 'by-product', 'roster']);
@@ -338,7 +338,7 @@ test('the account agent and the signals specialist have the tool over the same t
     // The documents are imported as text from where they are kept, and none of their content is in the file.
     for (const [name, id] of [['landscape', 'landscape'], ['byProduct', 'by-product'], ['roster', 'roster']])
       assert.ok(tool.includes(`import ${name} from '${up}${COMPETITION_DIR}/${COMPETITION_DOCS[id].file}?raw';`), dir.join('/') + ' ' + id);
-    assert.ok(tool.includes("const library = competitionLibrary({ landscape, 'by-product': byProduct, roster });"));
+    assert.ok(tool.includes("const library = competitionLibrary({ landscape, 'by-product': byProduct, roster }, playbook);"));
     assert.ok(tool.includes('description: competitionTools.competitive_reference.description,') && tool.includes('inputSchema: competitionTools.competitive_reference.inputSchema,'));
     assert.match(tool, /execute: async \(input\) => readCompetition\(library, input\),/);
     // It reads text held on the server. It cannot reach a page, a provider, an account or a channel.

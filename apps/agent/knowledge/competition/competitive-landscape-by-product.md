@@ -1,6 +1,7 @@
 ---
 title: Competitive landscape by Devin product (deep dive)
-snapshot: 2026-12-09 (research cutoff 2026-12-08 UTC)
+snapshot_from: cognition-competition/SKILL.md
+research_cutoff: 2026-12-08 UTC
 ---
 
 # Competitive landscape by Devin product
@@ -144,7 +145,7 @@ Use this guide when an account signal points to a specific workflow. The [compan
 
 | Competitor | Latest dated move | Price | Traction | Threat |
 |---|---|---|---|---|
-| **GitHub Copilot code review** | Max tier + approvals GA, 2026-10-28 ([changelog](https://blog.github.com/changelog/2026-10-28-copilot-code-review-merge-with-confidence-with-max-and-approvals/)). Multi-model rebuild of the tiers: Max runs 8 reviewers across 3 models, ~12 min ([Help Net Security, 2026-12-01](https://www.helpnetsecurity.com/2026/12/01/github-ai-code-review-agents/)). Dependency scans 2026-12-03 | GitHub-reported medians: Lite $0.19, Balanced $1.18, Max $7.90 per review | 60M+ reviews; more than 1 in 5 GitHub reviews ([GitHub](https://github.blog/ai-and-ml/github-copilot/60-million-copilot-code-reviews-and-counting/)). `copilot-pull-request-reviewer[bot]` commented on ~7.4M public PRs (GitHub search 2026-12-09) | **Very high** |
+| **GitHub Copilot code review** | Max tier + approvals GA, 2026-10-28 ([changelog](https://blog.github.com/changelog/2026-10-28-copilot-code-review-merge-with-confidence-with-max-and-approvals/)). Multi-model rebuild of the tiers: Max runs 8 reviewers across 3 models, ~12 min ([Help Net Security, 2026-12-01](https://www.helpnetsecurity.com/2026/12/01/github-ai-code-review-agents/)). Dependency scans 2026-12-03 | GitHub-reported medians: Lite $0.19, Balanced $1.18, Max $7.90 per review | 60M+ reviews; more than 1 in 5 GitHub reviews ([GitHub](https://github.blog/ai-and-ml/github-copilot/60-million-copilot-code-reviews-and-counting/)). `copilot-pull-request-reviewer[bot]` commented on ~7.4M public PRs (GitHub search at the research snapshot) | **Very high** |
 | **CodeRabbit** | v2 harness + "Carrots" usage pricing, 2026-12-07 ([CodeRabbit](https://www.coderabbit.ai/blog/v2-review-harness-usage-based-pricing-model)). Verify beta (runs the app), 2026-11-18 | Usage-based ("Carrots", $1 each) | $100M ARR, 20k customers (2026-11-12) ([CodeRabbit](https://www.coderabbit.ai/blog/coderabbit-100-million-arr)). $143M at $1.5B (2026-08-12) ([BusinessWire](https://www.businesswire.com/news/home/20260812311754/en/CodeRabbit-Raises-%24143-Million-at-%241.5-Billion-Valuation-and-Introduces-Agentic-Change-Management)). ~11.3M public PRs with `coderabbitai[bot]` comments | **High** |
 | **Greptile** | Cloud Environments (TREX runs the whole app), 2026-11-30. Codex partner plugin ([OpenAI](https://openai.com/index/greptile-code-review-codex-astra/)) | Credits $1/$3/$10 per review | $50M Series B at $750M (2026-10-19) ([Greptile](https://www.greptile.com/blog/series-b)). Reviews more than 1% of GitHub PRs daily (vendor). Nvidia, Coinbase. Martian F1 #1 | **High** |
 | **Claude Code Review → Claude Ship** | Review GA 2026-10-15 ([Claude](https://claude.com/resources/articles/code-review-is-now-generally-available)). **Ship beta 2026-11-23**: Review + PR Steward + Claude Approvals (a policy file auto-approves) ([Claude](https://claude.com/resources/articles/introducing-claude-ship)) | Token-billed. Launched at ~$15–25 per review (Exa estimate, unverified). Enterprise promo: at least $10k credits, claim by 2027-01-15 | `claude[bot]` commented on ~1.16M public PRs. **Not available under ZDR/HIPAA/CMK**; criticized on HN ([HN](https://news.ycombinator.com/item?id=50626520)) | **High** at Anthropic-standardized accounts |
@@ -527,7 +528,7 @@ Exa’s comparison identified no equivalent annual engineering-value test with a
 
 ## 16a. Long-tail and emerging agents
 
-The examples below were checked against primary pages on 2026-12-09. See the [roster](competitor-roster.md) for other tools in each category.
+The examples below were checked against primary sources. See the [roster](competitor-roster.md) for other tools in each category.
 
 | Tool | Devin product hit | What's new (dated) | Price / funding (sourced) | Threat | Detect |
 |---|---|---|---|---|---|
@@ -599,7 +600,7 @@ Ranking blends four things: product overlap, distribution, momentum in the last 
 
 **Source and method**
 
-Exa indexed 85 public posts (46 on X, 22 on Hacker News and 17 on Reddit). Additional Hacker News items came from Algolia. The Hacker News API checks date to 2026-12-09. Open the original X posts before quoting them.
+Exa indexed 85 public posts (46 on X, 22 on Hacker News and 17 on Reddit). Additional Hacker News items came from Algolia. The Hacker News API checks are part of the same research snapshot. Open the original X posts before quoting them.
 
 **Devin launches (reaction)**
 
@@ -672,7 +673,7 @@ Exa indexed 85 public posts (46 on X, 22 on Hacker News and 17 on Reddit). Addit
 | Greptile | `greptile-apps[bot]` (1.35M commented) | `greptile.json` (UNVERIFIED) | — |
 | cubic / Graphite / Qodo | `cubic-dev-ai[bot]` (471k), `graphite-app[bot]` (95k), Qodo bots (names vary; UNVERIFIED) | `.pr_agent.toml` (Qodo Merge OSS) | cubic is now Cohere: watch for churn |
 | SRE (Resolve, Traversal, Datadog Bits, PagerDuty Paige) | n/a | n/a | SRE JDs naming the tool; vendor case studies; on-call blog posts |
-| Long tail (2026-12-09 counts) | `capy-ai[bot]` (1,870 authored / 35,242 commented), `tembo[bot]` (3,296 / 3,482), `kilo-code-bot[bot]` (7,556 / 148,622), `macroscopeapp[bot]` (413 / 75,632), `openhands-ai[bot]` (0 / 13,001), `mesa-dot-dev[bot]` (0 / 5,600); `hoplite-sh[bot]` and `omnara[bot]` exist with ≈0 | `.clinerules` (Cline), `opencode.json` (OpenCode), `.agents/daemons/` (Charlie Daemons, defunct) | `@tembo` / `@Capy` mentions in issues; Capy "Switch from Devin" page shared in evals |
+| Long tail (counts at the research snapshot) | `capy-ai[bot]` (1,870 authored / 35,242 commented), `tembo[bot]` (3,296 / 3,482), `kilo-code-bot[bot]` (7,556 / 148,622), `macroscopeapp[bot]` (413 / 75,632), `openhands-ai[bot]` (0 / 13,001), `mesa-dot-dev[bot]` (0 / 5,600); `hoplite-sh[bot]` and `omnara[bot]` exist with ≈0 | `.clinerules` (Cline), `opencode.json` (OpenCode), `.agents/daemons/` (Charlie Daemons, defunct) | `@tembo` / `@Capy` mentions in issues; Capy "Switch from Devin" page shared in evals |
 | Pentest (XBOW, Horizon3, Pentera) | n/a | n/a | Security trust pages ("tested by XBOW"); HackerOne leaderboard; CISO posts |
 
 **Displacement triggers with dates (high-priority outreach windows)**

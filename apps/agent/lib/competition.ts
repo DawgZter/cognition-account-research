@@ -74,21 +74,22 @@ type ParsedDoc = { id: CompetitionDoc; snapshot: string; lines: string[]; sectio
 export type CompetitionLibrary = { docs: Record<CompetitionDoc, ParsedDoc>; rows: RosterRow[] };
 
 const FRONTMATTER = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n?/;
+const snapshotDate = (front: string) => /^\s*snapshot:\s*"?(\d{4}-\d\d-\d\d)/m.exec(front)?.[1];
 const TABLE_HEAD = /^\|\s*Tool\s*\|\s*Category\s*\|/i;
 
 // One document as its lines and its sections. A `##` heading opens a section, addressed by its number
 // (“## 16a. Long tail” is `by-product/16a`) or by its words when it has none. A `###` heading opens a
 // part of the section above it (`landscape/2/factory-droids`). What comes before the first heading is the
 // document's own account of its conventions, as `intro`.
-function parseDoc(id: CompetitionDoc, source: string, prose: (lines: string[]) => string[] = (lines) => lines, companionSnapshot?: string): ParsedDoc & { all: string[] } {
+function parseDoc(id: CompetitionDoc, source: string, prose: (lines: string[]) => string[] = (lines) => lines, companion?: { file: string; snapshot?: string }): ParsedDoc & { all: string[] } {
   const file = `${COMPETITION_DIR}/${COMPETITION_DOCS[id].file}`;
   const front = FRONTMATTER.exec(source);
   const body = (front ? source.slice(front[0].length) : source).trim();
   // An empty document would leave the tool answering from nothing. Better that the build says so.
   if (!body) throw new Error(`The competitive reference ${file} is empty. Copy the document there as it was written.`);
-  const ownSnapshot = /^\s*snapshot:\s*"?(\d{4}-\d\d-\d\d)/m.exec(front?.[1] ?? '')?.[1];
-  const usesCompanion = /^snapshot_from:[ \t]*competitive-landscape-by-product\.md[ \t]*\r?$/m.test(front?.[1] ?? '');
-  const snapshot = ownSnapshot ?? (usesCompanion ? companionSnapshot : undefined);
+  const metadata = front?.[1] ?? '';
+  const sourceFile = /^snapshot_from:[ \t]*(\S+)[ \t]*\r?$/m.exec(metadata)?.[1];
+  const snapshot = snapshotDate(metadata) ?? (companion && sourceFile === companion.file ? companion.snapshot : undefined);
   if (!snapshot) throw new Error(`The competitive reference ${file} carries no snapshot date in its frontmatter, so nothing in it could be dated. Keep the frontmatter it was written with.`);
 
   const all = body.split(/\r?\n/);
@@ -151,14 +152,17 @@ function parseRows(lines: string[]): RosterRow[] {
 
 // The three documents, parsed once. A document that is empty, undated or has lost its table stops the
 // build, since every later answer would be wrong in the same way.
-export function competitionLibrary(texts: CompetitionTexts): CompetitionLibrary {
+export function competitionLibrary(texts: CompetitionTexts, playbook = ''): CompetitionLibrary {
   const landscape = parseDoc('landscape', texts.landscape);
-  const byProduct = parseDoc('by-product', texts['by-product']);
+  const byProduct = parseDoc('by-product', texts['by-product'], undefined, {
+    file: 'cognition-competition/SKILL.md',
+    snapshot: snapshotDate(FRONTMATTER.exec(playbook)?.[1] ?? ''),
+  });
   // The roster's prose stops where its table starts. The table is read as rows, never as text.
   const roster = parseDoc('roster', texts.roster, (lines) => {
     const head = lines.findIndex((line) => TABLE_HEAD.test(line));
     return head < 0 ? lines : lines.slice(0, head);
-  }, byProduct.snapshot);
+  }, { file: COMPETITION_DOCS['by-product'].file, snapshot: byProduct.snapshot });
   const rows = parseRows(roster.all);
   if (!rows.length) throw new Error(`The competitor roster ${COMPETITION_DIR}/${COMPETITION_DOCS.roster.file} holds no table of tools that could be read. Copy the document there as it was written.`);
   for (const doc of [landscape, byProduct]) if (doc.sections.length < 2) throw new Error(`The competitive reference ${COMPETITION_DIR}/${COMPETITION_DOCS[doc.id].file} has no section headings, so no part of it could be asked for.`);
