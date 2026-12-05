@@ -4,7 +4,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from 'react';
-import { entryId, searchOrder, semanticOrder, semanticQuery } from '../lib/search.ts';
+import { entryId, searchOrder, semanticOrder, semanticQuery, shownDetail, snippet } from '../lib/search.ts';
 import { sheetWidth } from '../lib/sheet.ts';
 import { Icon, Line, RailGlyph } from './icons.tsx';
 
@@ -1134,6 +1134,8 @@ export type SearchEntry = {
   key: string;
   title: string;
   details: string[];
+  // Text the row shows only where it holds the search, such as the whole of a post (lib/search.ts).
+  more?: string[];
   meta?: string;
   tag?: string;
   tone?: string;
@@ -1141,6 +1143,7 @@ export type SearchEntry = {
   photo?: string;
   initials?: string;
   href?: string;
+  // Where “Open source” leads: a record in this app, or the address of the page a source was read from.
   source?: string;
 };
 const openSearch = () => window.dispatchEvent(new Event('account-search'));
@@ -1175,13 +1178,6 @@ function Marked({ text, needle }: { text: string; needle: string }) {
       {text.slice(from)}
     </>
   );
-}
-// A long excerpt starts a few words before its match, so the match is on screen.
-function excerpt(text: string, needle: string) {
-  const at = needle ? text.toLowerCase().indexOf(needle) : -1;
-  if (at < 36) return text;
-  const start = text.lastIndexOf(' ', at - 20);
-  return '…' + text.slice(start + 1);
 }
 // Semantic search also finds records that mean what was typed without holding its words. The sparkles
 // control turns it off, and the choice is kept in this browser. It is on until someone turns it off.
@@ -1325,7 +1321,12 @@ export function AccountSearch({ entries, scopes, name, semantic }: { entries: Se
   const go = (entry: SearchEntry | undefined, toSource = false) => {
     if (!entry) return;
     const href = toSource ? entry.source : entry.href;
-    if (href) {
+    if (href && /^https:\/\//.test(href)) {
+      // A source given by the address of its own page opens that page in a new tab, as it does from a
+      // row's tools, and the account stays where it was.
+      window.open(href, '_blank', 'noopener,noreferrer');
+      close();
+    } else if (href) {
       close(false);
       router.push(href, { scroll: false });
     } else if (!toSource) {
@@ -1416,7 +1417,9 @@ export function AccountSearch({ entries, scopes, name, semantic }: { entries: Se
                 {rows.map((entry) => {
                   const index = shown.indexOf(entry);
                   const on = entry === current;
-                  const detail = entry.details.find((text) => needle && text.toLowerCase().includes(needle)) ?? entry.details[0];
+                  // The line that holds the search, a passage of a source or the whole of a post among
+                  // them, cut to the stretch around the match.
+                  const detail = shownDetail(entry, needle);
                   return (
                     <div
                       key={entry.key}
@@ -1443,7 +1446,7 @@ export function AccountSearch({ entries, scopes, name, semantic }: { entries: Se
                       {entry.tag && <span className={('pill ' + (entry.tone || '')).trim()}>{entry.tag}</span>}
                       {detail && (
                         <span className="search-detail">
-                          <Marked text={excerpt(detail, needle)} needle={needle} />
+                          <Marked text={snippet(detail, needle)} needle={needle} />
                         </span>
                       )}
                       <span className="grow" />

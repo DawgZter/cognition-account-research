@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { found, legacyPath, movedSignals, sample, section, sheetStack } from './model.ts';
 import { OUTREACH_MOST, deckPlace, deckStart, deckStep } from './outreach-deck.ts';
-import { searchOrder } from './search.ts';
+import { SNIPPET, searchOrder, searchRank, shownDetail, snippet } from './search.ts';
 import { logoUrl, toolDomain, toolMark as markFor } from './tool-logos.ts';
 
 // These checks read the sample account's model.
@@ -578,9 +578,20 @@ test('account search covers every record kind, and every result opens a record t
   const hits = (term: string) => index.filter((e) => [e.title, ...e.details].some((text) => text.toLowerCase().includes(term)));
   const scopes = (term: string) => hits(term).map((e) => e.scope + ':' + e.key);
   assert.deepEqual(scopes('java'), ['signals:deadline', 'people:marcus', 'people:priya', 'posts:dates', 'workflows:migration', 'facts:Tech stack']);
-  assert.deepEqual(scopes('droid'), ['people:wen', 'posts:factory', 'tools:factory', 'workflows:remote']);
+  // A source is found by the passage it is cited for: the build queue's own count of what Droid opened.
+  assert.deepEqual(scopes('droid'), ['people:wen', 'posts:factory', 'tools:factory', 'workflows:remote', 'sources:build']);
   assert.equal(index.filter((e) => e.scope === 'people').length, Object.keys(people).length);
-  assert.equal(index.filter((e) => e.scope === 'posts').length, posts.length);
+  // Every post the account holds is found by its words, also the one nothing rests on.
+  assert.deepEqual(index.filter((e) => e.scope === 'posts').map((e) => e.key), heldPosts);
+  assert.ok(heldPosts.includes('metric') && !posts.includes('metric'));
+  // Every source the account holds is found once: a post as a post, a profile as its person, and every
+  // other one as a source, under the name the pages give it.
+  const profiles = Object.values(people).flatMap((p) => p.profiles);
+  assert.deepEqual(index.filter((e) => e.scope === 'sources').map((e) => e.key), Object.keys(evidence).filter((k) => !heldPosts.includes(k) && !profiles.includes(k)));
+  assert.deepEqual(index.filter((e) => e.scope === 'sources').map((e) => e.key), ['jobs', 'queue', 'rabbit', 'procurement', 'policy', 'org', 'build', 'sandboxes', 'workspaceStats', 'greptile', 'attribution', 'gateway']);
+  for (const entry of index.filter((e) => e.scope === 'sources')) assert.deepEqual([entry.title, entry.details[0]], [sourceName(entry.key), evidence[entry.key].quote.replace(/\s+/g, ' ')], entry.key);
+  assert.deepEqual(scopes('openrouter_api_key'), ['sources:gateway']);
+  assert.deepEqual(scopes('awaiting review: 15'), ['sources:queue']);
   // Every tool observed is listed, confirmed or not, with every workflow and every vendor reference.
   assert.equal(index.filter((e) => e.scope === 'tools').length, Object.keys(toolsUsed).length);
   assert.deepEqual(unverifiedTools().map(([k]) => k), ['gateway']);
@@ -601,9 +612,12 @@ test('account search covers every record kind, and every result opens a record t
       assert.notEqual(name, 'post', entry.key);
     }
     if (entry.scope === 'posts') {
-      const home = postHome(entry.key)!;
-      assert.equal(entry.href, home.section === 'tools' ? `/halden-freight/tools/${home.key}?evidence=${entry.key}` : `/halden-freight?signal=${home.key}&evidence=${entry.key}`, entry.key);
+      // On the signal or the tool that rests on it. One nothing rests on opens as a source by itself.
+      const home = postHome(entry.key);
+      assert.equal(entry.href, !home ? `/halden-freight?evidence=${entry.key}` : home.section === 'tools' ? `/halden-freight/tools/${home.key}?evidence=${entry.key}` : `/halden-freight?signal=${home.key}&evidence=${entry.key}`, entry.key);
     }
+    // A source opens the passage it was found by, wherever it is read: its own key is the one in the address.
+    if (entry.scope === 'sources' || entry.scope === 'posts') assert.equal(address.searchParams.get('evidence'), entry.key, entry.key);
     if (['tools', 'workflows', 'vendors'].includes(entry.scope)) {
       assert.equal(address.pathname, '/halden-freight/tools/' + entry.key);
       assert.ok(hasRecord('tools', entry.key), entry.key);
@@ -633,9 +647,18 @@ test('account search lists an exact record title first, and that first row is th
   // A title match outranks text under a title, and a title that starts with the search outranks one that holds it.
   assert.equal(first('droid').href, '/halden-freight/tools/factory');
   assert.equal(first('devin').href, '/halden-freight/tools/devin');
+  // A record's own title still leads, and records come before the sources that mention them: the tool,
+  // the workflow that names it, then the CI file whose passage holds its key.
+  assert.deepEqual(results('openrouter').map((e) => e.scope + ':' + e.key), ['tools:gateway', 'workflows:routing', 'sources:gateway']);
+  // A signal is found by what its sources add up to. Its row shows that line for that search and no
+  // other: at rest the row is as it was.
+  assert.deepEqual(results('staffing options').map((e) => e.scope + ':' + e.key), ['signals:staffing']);
+  assert.deepEqual([shownDetail(first('staffing options'), 'staffing options'), shownDetail(first('staffing options'), '')], ['Marcus is evaluating staffing options for the migration.', undefined]);
+  // A post nothing rests on is found by its own words, and opens as a source by itself.
+  assert.deepEqual(results('one number').map((e) => [e.scope + ':' + e.key, e.href]), [['posts:metric', '/halden-freight?evidence=metric']]);
   // Ordering never drops or adds a match, and each scope's rows stay together so the list reads as it is stepped.
-  for (const term of ['', 'java', 'droid', 'review', 'e', 'absent']) {
-    const plain = index.filter((e) => [e.title, ...e.details].some((text) => text.toLowerCase().includes(term)));
+  for (const term of ['', 'java', 'droid', 'review', 'e', 'absent', 'staffing options']) {
+    const plain = index.filter((e) => [e.title, ...e.details, ...(e.more ?? [])].some((text) => text.toLowerCase().includes(term)));
     const ordered = results(term);
     assert.deepEqual(new Set(ordered), new Set(plain), term);
     assert.equal(ordered.length, plain.length, term);
@@ -644,6 +667,36 @@ test('account search lists an exact record title first, and that first row is th
   }
   // With nothing typed the list is the index as built.
   assert.deepEqual(results(''), index);
+});
+
+test('a row is found by text it shows only on a match, and shows the stretch of a long text around that match', () => {
+  // A post as search holds it: the passage it is cited for as its own line, and its whole text beside it.
+  const post = { scope: 'posts', title: 'Mae Jemison', details: ['The first line.'], more: ['The first line. Then the rest of the post.'] };
+  assert.deepEqual([searchRank(post, 'mae jemison'), searchRank(post, 'first line'), searchRank(post, 'rest of the post'), searchRank(post, 'absent')], [0, 3, 3, -1]);
+  // The row shows the first text that holds the search, and its own first line for a match on its title,
+  // for a row found by meaning and at rest.
+  assert.deepEqual(
+    [shownDetail(post, 'first line'), shownDetail(post, 'rest of the post'), shownDetail(post, 'mae'), shownDetail(post, 'absent'), shownDetail(post, '')],
+    ['The first line.', 'The first line. Then the rest of the post.', 'The first line.', 'The first line.', 'The first line.'],
+  );
+  assert.equal(shownDetail({ scope: 'signals', title: 'A signal with no line of its own', details: [] }, 'absent'), undefined);
+
+  // A text that fits is shown whole. One hundred words of three letters: w00 starts at 0, w50 at 200.
+  assert.equal(snippet('Platform team reopens six roles', 'six'), 'Platform team reopens six roles');
+  const text = Array.from({ length: 100 }, (_, n) => 'w' + String(n).padStart(2, '0')).join(' ');
+  assert.equal(text.indexOf('w50'), 200);
+  // With no match, or one near the start, it is the start of the text, cut at a word and marked.
+  assert.equal(snippet(text, '', 40), 'w00 w01 w02 w03 w04 w05 w06 w07 w08 w09…');
+  assert.equal(snippet(text, 'w02', 40), 'w00 w01 w02 w03 w04 w05 w06 w07 w08 w09…');
+  // A match further in is led up to by a few words, and the stretch is marked at both ends.
+  assert.equal(snippet(text, 'w50', 40), '…w45 w46 w47 w48 w49 w50 w51 w52 w53 w54…');
+  // At the end of the text there is nothing after it to mark.
+  assert.equal(snippet(text, 'w99', 40), '…w94 w95 w96 w97 w98 w99');
+  // A match longer than a row has room for is shown whole all the same.
+  const long = 'w50 w51 w52 w53 w54 w55 w56 w57 w58 w59 w60 w61';
+  assert.equal(snippet(text, long, 40), '…w45 w46 w47 w48 w49 ' + long + '…');
+  // What a row shows always holds the match, so the dialog has it to mark.
+  for (const needle of ['w00', 'w09', 'w10', 'w37', 'w63 w64', 'w98 w99']) assert.ok(snippet(text, needle).includes(needle) && snippet(text, needle).length <= SNIPPET + 2, needle);
 });
 
 test('Signals is one tab and one list, and an address under either old tab has one to land on', () => {

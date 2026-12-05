@@ -52,6 +52,8 @@ import {
 // carried by what it was recorded on: the agent's own rule, word for word.
 import { leadOf, ranked, rankedLead, reasonStands, retiredSupport } from './finding-end.ts';
 import { holderKey, independent, outreachPostWithheld, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
+// The job posts and the LinkedIn posts and comments a search of the provider's index returned, for account search.
+import { sourceReceipts, type CapturedSource } from './source-receipts.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
 import { domainLogo, logoClient } from './domain.ts';
@@ -190,6 +192,71 @@ const adviceDrawn = (account: LiveAccount, saved: Outreach | undefined | null): 
 export const firstContactOf = (account: LiveAccount): string | undefined => (adviceDrawn(account, account.outreach) && ranked(account.outreach) ? account.outreach.person : account.recommendation?.person);
 // The finding that recommendation was recorded to lead with, while it is drawn. None otherwise.
 export const namedLeadOf = (account: LiveAccount): string | undefined => (adviceDrawn(account, account.outreach) ? rankedLead(account.outreach) : undefined);
+
+// ---------------------------------------------------------------- Posts a search of X returned
+// The posts the latest research run's searches of X returned, as the record keeps them: X's own words
+// for each post, saved as a receipt under the address X returned it for (saveReceipts in
+// apps/agent/lib/signals.ts). Account search finds these by their words, cited or not. Nothing here
+// publishes a post, lists it on a page or makes a signal of it.
+//
+// Whose words a post is, is read from the record as it stands on the day, the way the agent reads it
+// when it offers a person's own posts (ownPosts and postsLedger in apps/agent/lib/signals.ts):
+//   - the receipt is the search of X's own, and its address names the account the post is on
+//   - the link a rep is sent to is that same post: an address on X that names the same account and the
+//     same post as the address the receipt is held under. The two are saved side by side and nothing
+//     else ties them, so a link to another account's post, or to another post, is never shown under
+//     this one's author. X's other names for itself (twitter.com, www., mobile., m.) are the same
+//     site, as the agent reads them (hostOf in apps/agent/lib/signals.ts), and what follows the `?` is
+//     left as it was saved
+//   - that handle stands on evidence this server read for itself (lib/x-authorship.ts). A post on a
+//     handle that is only a candidate, or that the record does not hold, is nobody's here
+//   - a person's handle is a published person's, and the search saved the post under their name
+//   - a post on the company's own handle is the company's, and is named as that
+// Everything else is left out on purpose. A receipt of another provider (a LinkedIn post, comment or
+// job post) carries a name and nothing that ties it to a person on the account, and the agent reads none
+// of those back as anybody's either. The searches saved under `x` are not read: a post X later showed
+// on another account is taken out of the receipts and stays in the saved search. The search model's
+// own sentence about a post, and the research's note on a post it left out, are not a post's words.
+export type XPost = { url: string; canonical: string; text: string; date?: string; reply: boolean; person?: string };
+// The name the agent's search of X saves its receipts under (X_POST_SOURCE in apps/agent/lib/signals.ts).
+const X_RECEIPT = 'X';
+// The account and the post an address names: in the address a receipt is held under, and in the path of
+// the link saved beside it. The post's number ends where the address does, or at what follows it.
+const X_STATUS = /^x\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?=[/?]|$)/i;
+const X_LINK = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/;
+export function xPosts(account: LiveAccount): XPost[] {
+  const handles = account.x?.handles ?? [];
+  const found = new Map<string, XPost>();
+  for (const receipt of account.signals?.receipts ?? []) {
+    if (receipt?.provider !== X_RECEIPT || typeof receipt.canonical !== 'string' || typeof receipt.text !== 'string' || !receipt.text.trim()) continue;
+    // Only an https address is ever made a link, and a post is held once, by its address.
+    if (typeof receipt.url !== 'string' || !/^https:\/\/\S+$/.test(receipt.url) || found.has(receipt.canonical)) continue;
+    const held = X_STATUS.exec(receipt.canonical);
+    const named = held?.[1].toLowerCase();
+    // The link opens the post the receipt is held under, on the account it is held under, and on X.
+    let link: URL;
+    try {
+      link = new URL(receipt.url);
+    } catch {
+      continue;
+    }
+    const host = link.hostname.toLowerCase().replace(/^(www|mobile|m)\./, '').replace(/^twitter\.com$/, 'x.com');
+    const opened = X_LINK.exec(link.pathname);
+    if (!held || !opened || host !== 'x.com' || link.username || link.password || link.port) continue;
+    if (opened[1].toLowerCase() !== named || opened[2] !== held[2]) continue;
+    const record = named && named !== 'i' ? handles.find((entry) => (entry.handle ?? '').toLowerCase() === named) : undefined;
+    if (!record || !independent(record, account.people)) continue;
+    let person: string | undefined;
+    if (record.owner !== 'account') {
+      person = holderKey(record, account.people);
+      const holder = person ? account.people[person] : undefined;
+      if (!holder?.publishedAt || !sameName(receipt.author?.name ?? '', holder.name)) continue;
+    }
+    found.set(receipt.canonical, { url: receipt.url, canonical: receipt.canonical, text: receipt.text.trim(), date: receipt.date, reply: receipt.kind === 'reply', ...(person ? { person } : {}) });
+  }
+  // The latest first. A post is dated by X, so one with no day is not expected, and would come last.
+  return [...found.values()].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+}
 
 // `nowMs` is the moment the page is read. Two things depend on it, and neither is decided by anything
 // written in this file. Which finding leads the Signals list (lib/finding-end.ts, above). And whether a
@@ -350,9 +417,12 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   };
   const readDay = day(run.finishedAt ?? account.updatedAt);
   // One record per page and passage, so a source two findings share is the same record under both.
+  // `citedAt` is the first record made for each address.
+  const citedAt = new Map<string, string>();
   const cite = (source: SignalSource): string => {
     const key = 'src-' + hash(source.canonical + '|' + source.passage);
     if (evidence[key]) return key;
+    if (!citedAt.has(source.canonical)) citedAt.set(source.canonical, key);
     const when = stated(source.date, source.readAt, readDay);
     const author = personKeyOf(source.author);
     evidence[key] = {
@@ -465,6 +535,42 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   for (const post of held?.posts ?? []) if (published.has(post.person.key) && !unconfirmedPost(post.source, account.x?.handles ?? [], account.people)) ownPost(post.source);
   const postKeys = [...postDates.values()].sort((a, b) => b.date.localeCompare(a.date)).map((post) => post.key);
 
+  // What a search of X returned under a handle that stands as its author's (xPosts, above), for account
+  // search. A post the account already holds as a source keeps that one record, and gains the rest of
+  // its words for search to find it by: the record's excerpt stays the passage it is cited for. A post
+  // nothing cites becomes a source of its own, in its author's words, with the address it opens. Such a
+  // source is part of nothing else: it is not among the posts above, which are what a page counts and
+  // filters by, and no signal or tool rests on it. It is there to be found and opened.
+  const corpus: string[] = [];
+  for (const post of xPosts(account)) {
+    const known = postDates.get(post.canonical)?.key ?? citedAt.get(post.canonical);
+    if (known) {
+      Object.assign(evidence[known], { whole: post.text }, post.reply ? { reply: true } : {});
+      continue;
+    }
+    // A person's post names them only while they are one of the people published.
+    if (post.person && !people[post.person]) continue;
+    const when = stated(post.date, '', readDay);
+    const key = 'src-' + hash(post.canonical + '|' + post.text);
+    evidence[key] = {
+      source: 'X',
+      label: `${post.person ? people[post.person].name : name} on X`,
+      path: post.canonical,
+      url: post.url,
+      date: when.date,
+      when: when.when,
+      dateText: when.text,
+      author: post.person,
+      // The company's own account has no person behind it, and is named as the company.
+      byline: post.person ? undefined : name,
+      type: post.person ? relationWords.employee_statement : 'Company post',
+      quote: post.text,
+      context: '',
+      ...(post.reply ? { reply: true } : {}),
+    };
+    corpus.push(key);
+  }
+
   // What the latest run recorded here, for its record on Activity.
   const signalOutputs: [string, string][] = [
     ...(held?.findings ?? []).filter((finding) => finding.runId === run.id && signalRecords[finding.id]).map((finding): [string, string] => ['intent', finding.id]),
@@ -526,6 +632,58 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     })
     .map(shownOutreach)
     .filter((entry): entry is NonNullable<ReturnType<typeof shownOutreach>> => entry !== null);
+
+  // ---------------------------------------------------------------- Other sources a search returned
+  // What the run's searches of the provider's index returned (sourceReceipts in lib/source-receipts.ts),
+  // for account search: a job post of the company's, and a LinkedIn post or comment. They are read after
+  // everything above, and change none of it.
+  //
+  // One the account already holds as a source keeps that one record: its excerpt stays the passage it is
+  // cited for, and its name and its author stay what the citation gave it. It gains the words the provider
+  // captured (`whole`), which search finds it by, and `receipt` says what kind of item they are of. A
+  // comment answers somebody else, whose words the account does not hold, and is marked as a reply is.
+  //
+  // One nothing cites becomes a source of its own: the captured words, the address they open and the day,
+  // named for what it is. It has no author. The name a receipt carries is not read, since nothing on the
+  // record ties it to a person here, so a post is nobody's and a job post is the page it is on. The same
+  // words captured at a second address, as a listing posted twice is, are one source: the first of them,
+  // and a cited one before any other. Such a source is part of nothing else. No signal or tool rests on
+  // it, it is not among the posts, and it is on no page or list. It is there to be found and opened.
+  const captured = sourceReceipts(account);
+  const capturedNames: Record<CapturedSource['kind'], { label: string; type: string }> = {
+    job: { label: 'Job post', type: relationWords.job_posting },
+    post: { label: 'LinkedIn post', type: 'Post' },
+    comment: { label: 'LinkedIn comment', type: 'Comment' },
+  };
+  const citedAs = (item: CapturedSource) => postDates.get(item.canonical)?.key ?? citedAt.get(item.canonical);
+  const wordsOf = (item: CapturedSource) => item.kind + '|' + item.text.replace(/\s+/g, ' ').toLowerCase();
+  const wordsHeld = new Set<string>();
+  for (const item of captured) {
+    const known = citedAs(item);
+    if (!known) continue;
+    wordsHeld.add(wordsOf(item));
+    if (evidence[known].whole === undefined) Object.assign(evidence[known], { whole: item.text, receipt: item.kind }, item.kind === 'comment' ? { reply: true } : {});
+  }
+  for (const item of captured) {
+    const key = 'src-' + hash(item.canonical + '|' + item.text);
+    if (citedAs(item) || wordsHeld.has(wordsOf(item)) || evidence[key]) continue;
+    wordsHeld.add(wordsOf(item));
+    const when = stated(item.date, '', readDay);
+    evidence[key] = {
+      source: item.publisher,
+      label: capturedNames[item.kind].label,
+      path: item.canonical,
+      url: item.url,
+      date: when.date,
+      when: when.when,
+      dateText: when.text,
+      type: capturedNames[item.kind].type,
+      quote: item.text,
+      context: '',
+      receipt: item.kind,
+      ...(item.kind === 'comment' ? { reply: true } : {}),
+    };
+  }
 
   // ---------------------------------------------------------------- Org chart
   const card = (row: OrgRow, tag?: string): TierCard => {
@@ -913,6 +1071,8 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
     // The categories head the Agentic tools tab once tools are researched, also the ones nothing was found in.
     agenticCategories: held ? TOOL_CATEGORIES.map((name) => ({ name })) : [],
     posts: postKeys,
+    // Set only when a search of X returned a post nothing cites.
+    ...(corpus.length ? { corpus } : {}),
     runs,
     // Everyone else on the org chart is found by search too, and opens where the chart shows them.
     search: { scopes: [['org', 'Org chart']], entries: liveSearchIndex(account).filter((entry) => entry.scope === 'org') },

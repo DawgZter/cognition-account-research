@@ -13,6 +13,10 @@ type Query = Record<string, string | null | undefined>;
 export type Dataset = {
   account: any;
   people: Rec;
+  // Every source the account holds, by key. A record that carries `receipt` holds words a provider
+  // captured of a job post or of a LinkedIn post or comment (lib/source-receipts.ts): as `whole` beside
+  // the passage it is cited for, or, where nothing cites it, as its `quote`, with no author. One nothing
+  // cites is found by account search and opens as a source. It is on no page and no list.
   evidence: Rec;
   signals: Rec;
   toolsUsed: Rec;
@@ -22,6 +26,10 @@ export type Dataset = {
   // Every post the account holds in its author's own words, by its source's key. Holding one puts it on
   // no list: a post is shown as a source of the signal or the tool that rests on it (createModel).
   posts: string[];
+  // Sources nothing on a page rests on, by key: posts a search returned under an account that stands as
+  // their author's (xPosts in lib/live-model.ts). Account search finds them and each opens as a source.
+  // They are on no page and no list, and none is a signal for having been read. The sample has none.
+  corpus?: string[];
   buyingGroup: string[];
   agenticCategories: any[];
   // The run a local refresh replays. Only the sample has one.
@@ -143,12 +151,16 @@ export function sheetStack(state: SheetState) {
 // Built on the server and handed to the search dialog, so the account's data itself stays out of the browser bundle.
 // Only text the result row can show is searchable, so every match can be seen and highlighted.
 // Everything with a record of its own is here: signals, people, posts, every tool observed whether or not it
-// is confirmed, the workflows they run in, and the vendor references. lib/search.ts orders the matches.
+// is confirmed, the workflows they run in, and the vendor references. So is every source the account
+// holds, by the passage it is cited for: a result there is evidence to open, not a record of its own.
+// lib/search.ts orders the matches.
 export type SearchEntry = {
   scope: string;
   key: string;
   title: string;
   details: string[];
+  // Text the row shows only where it holds the search (lib/search.ts).
+  more?: string[];
   meta?: string;
   tag?: string;
   tone?: string;
@@ -218,8 +230,30 @@ const allScopes: [string, string][] = [
   ['tools', 'Tools'],
   ['workflows', 'Workflows'],
   ['vendors', 'Vendors'],
+  ['sources', 'Sources'],
   ['facts', 'Facts'],
 ];
+// The most of one text the search index carries. A post as an account holds it is no longer than this,
+// so a post is searched whole, and a page's passage is never what makes the index large.
+const SEARCH_TEXT = 1200;
+const searchLine = (text: unknown) => (typeof text === 'string' ? text : '').replace(/\s+/g, ' ').trim().slice(0, SEARCH_TEXT);
+// A text that runs past one line of the index, as the lines that carry all of it. What a provider
+// captured of a job post or a LinkedIn post is several times a line. The first line is the one
+// searchLine gives. Each one after starts at a word a little before the last one ended, so words typed
+// together are together in one of them wherever a line ends.
+const SEARCH_OVERLAP = 120;
+function searchLines(text: unknown): string[] {
+  const flat = (typeof text === 'string' ? text : '').replace(/\s+/g, ' ').trim();
+  const lines: string[] = [];
+  for (let from = 0; from < flat.length; ) {
+    const to = from + SEARCH_TEXT;
+    lines.push(flat.slice(from, to));
+    if (to >= flat.length) break;
+    const word = flat.lastIndexOf(' ', to - SEARCH_OVERLAP) + 1;
+    from = word > from ? word : to - SEARCH_OVERLAP;
+  }
+  return lines;
+}
 
 // ---------------------------------------------------------------- One account
 export function createModel(data: Dataset) {
@@ -235,12 +269,15 @@ export function createModel(data: Dataset) {
   const categories: any[] = data.agenticCategories;
   // What the account's people posted reaches a page in one way: as a source of a signal or of a tool.
   // `heldPosts` is every post the account holds in its author's own words. `posts` are the ones something
-  // rests on, which are the only ones a page shows or search finds. A post nothing rests on, such as one
-  // an earlier run kept for its author's page, is not a signal for having been collected and is on no
-  // list. It stays a source the account holds, so an address that named it still opens it.
+  // rests on, which are the only ones a page shows. A post nothing rests on, such as one an earlier run
+  // kept for its author's page, is not a signal for having been collected and is on no list. It stays a
+  // source the account holds, so an address that named it still opens it, and account search finds it
+  // by its words as the source it is (searchIndex). `corpus` are posts a search returned that the
+  // account holds in no other way: found by search too, and part of nothing else here.
   const heldPosts: string[] = data.posts;
   const postTool = (k: string) => Object.entries(toolsUsed).find(([, t]) => t.feedbackPost === k || t.evidence.includes(k));
   const posts: string[] = heldPosts.filter((k) => Object.values(signals).some((s) => s.evidence.includes(k)) || Boolean(postTool(k)));
+  const corpus: string[] = (data.corpus ?? []).filter((k) => has(evidence, k) && !heldPosts.includes(k));
 
   // A local refresh replays the saved snapshot as one more run. An account without one has only its own runs.
   const replayRun = data.replayRun;
@@ -743,16 +780,46 @@ export function createModel(data: Dataset) {
   const facts = (): [string, string, string?][] => [['Website', account.domain, account.website], ...account.facts];
 
   // ---------------------------------------------------------------- Account search
+  // Where a source is read: on the signal or the tool that rests on it, then on the workflow or the
+  // person whose record cites it, and failing all of those by itself over the overview. Every source
+  // has such a place, so a result that is a source always opens the passage it was found by.
+  const sourceHref = (k: string): string => {
+    if (postHome(k)) return postSheetHref(k);
+    const workflow = Object.keys(workflows).find((key) => (workflows[key].evidence ?? []).includes(k));
+    if (workflow) return to('tools', workflow, { evidence: k });
+    return sheetHref({ person: Object.keys(people).find((key) => (people[key].evidence ?? []).includes(k)), evidence: k });
+  };
+  // Who a post is by, as its row names them: the person on the account, or for an account that is no
+  // person's, such as the company's own, the name its source carries.
+  const postedBy = (k: string): string => {
+    const s = evidence[k];
+    if (has(people, s.author)) return people[s.author].name;
+    return (typeof s.byline === 'string' && s.byline.split(',')[0].trim()) || sourceHandle(k) || sourceName(k);
+  };
   function searchIndex(): SearchEntry[] {
     const face = (k: string) => ({ photo: portrait(k) ?? undefined, initials: initials(people[k].name) });
+    // The whole of a post, where the account holds more of it than the passage it is cited for.
+    const whole = (k: string): string[] => {
+      // What a provider captured of a job post or a LinkedIn post is carried in full, as the lines past
+      // the one the row already shows: beside the passage it is cited for, or after its own first line.
+      if (evidence[k].receipt) return searchLines(evidence[k].whole ?? evidence[k].quote).filter((line) => line !== searchLine(evidence[k].quote));
+      const text = searchLine(evidence[k].whole);
+      return text && text !== searchLine(evidence[k].quote) ? [text] : [];
+    };
+    const posted = [...heldPosts, ...corpus];
+    // A person's profile is found as that person, and a post as a post.
+    const elsewhere = new Set<string>([...posted, ...Object.values(people).flatMap((p) => (p.profiles ?? []) as string[])]);
     return [
       ...intentKeys().map((k): SearchEntry => {
         const s = signals[k];
+        // What the sources add up to and what they leave open, as the signal's own record says them.
+        const reading = [searchLine(s.reading), searchLine(s.gap)].filter(Boolean);
         return {
           scope: 'signals',
           key: k,
           title: s.title,
           details: s.qualifier ? [s.qualifier] : [],
+          ...(reading.length ? { more: reading } : {}),
           tag: s.kind,
           tone: kindTone(s.kind),
           meta: shortDate(s.date),
@@ -774,18 +841,28 @@ export function createModel(data: Dataset) {
         };
       }),
       // A post is found by its author and its words, and opens where it is read: as a source on the
-      // signal, or the tool, that rests on it. A post nothing rests on is not listed.
-      ...posts.map((k): SearchEntry => {
+      // signal, or the tool, that rests on it. One nothing rests on is on no page and is found here all
+      // the same, as a source by itself: what somebody wrote can be found by its words whether or not
+      // anything was made of it. Finding one makes no signal of it and lists it nowhere else.
+      // Enter opens the record of the post. “Open source” opens the post itself where the account
+      // holds its address, as it does from a signal's row.
+      ...posted.map((k): SearchEntry => {
         const s = evidence[k];
+        const author = has(people, s.author) ? (s.author as string) : undefined;
+        const by = postedBy(k);
+        const record = postSheetHref(k);
         return {
           scope: 'posts',
           key: k,
-          title: people[s.author].name,
-          details: [s.quote.replace(/\s+/g, ' ')],
+          title: by,
+          details: [searchLine(s.quote)].filter(Boolean),
+          ...(whole(k).length ? { more: whole(k) } : {}),
+          // A reply answers somebody else, whose words the account does not hold.
+          ...(s.reply ? { tag: 'Reply' } : {}),
           meta: age(s.date),
-          ...face(s.author),
-          href: postSheetHref(k),
-          source: postSheetHref(k),
+          ...(author ? face(author) : { initials: initials(by) }),
+          href: record,
+          source: sourceOpen(k, record).href,
         };
       }),
       ...confirmedTools().map(([k, t]): SearchEntry => ({
@@ -828,6 +905,28 @@ export function createModel(data: Dataset) {
         tone: 'hollow',
         href: to('tools', k),
       })),
+      // Every other source the account holds: a page, a repository file, a job post, a talk, what the
+      // press or a vendor wrote. It is found by the passage it is cited for and by what that passage
+      // supports, under the name the pages give it, with where and when it was published. Enter opens
+      // it where it is read, and “Open source” the page it was read from. What a provider captured of
+      // a job post or a LinkedIn post that nothing cites is one of these too, found by its own words.
+      ...Object.keys(evidence)
+        .filter((k) => !elsewhere.has(k))
+        .map((k): SearchEntry => {
+          const s = evidence[k];
+          const title = sourceName(k) || String(s.path ?? k);
+          const record = sourceHref(k);
+          return {
+            scope: 'sources',
+            key: k,
+            title,
+            details: [searchLine(s.quote), searchLine(s.context)].filter(Boolean),
+            ...(whole(k).length ? { more: whole(k) } : {}),
+            meta: [s.source !== title ? s.source : '', sourceWhen(k) ?? s.date].filter(Boolean).join(' · ') || undefined,
+            href: record,
+            source: sourceOpen(k, record).href,
+          };
+        }),
       ...(data.search?.entries ?? []),
       ...facts().map(([label, value]): SearchEntry => ({ scope: 'facts', key: label, title: label, details: [value] })),
     ];

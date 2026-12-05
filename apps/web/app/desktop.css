@@ -417,6 +417,16 @@ blockquote.sheet-quote {
   line-height: 20px;
   color: var(--ink-body);
 }
+/* The passage a post is cited for, inside the post shown in full. It is set apart in the sheet's own
+   greys, on every line it runs over. */
+.sheet-quote mark {
+  padding-block: 2px;
+  border-radius: 3px;
+  background: var(--fill-2);
+  color: var(--ink);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
 .sheet-fields {
   border-top: 1px solid var(--edge);
 }
