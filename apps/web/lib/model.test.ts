@@ -26,18 +26,19 @@ const {
   fallsDue,
   filters,
   hasRecord,
+  heldPosts,
   intentKeys,
   matchPeople,
-  matchPosts,
   orgKeys,
   orgLoose,
   orgPlaced,
   orgSource,
   otherKeys,
-  overviewPosts,
   pendingLookups,
   people,
-  postAuthors,
+  personSignals,
+  postHome,
+  postSheetHref,
   posts,
   relatedPosts,
   relatedSignals,
@@ -75,7 +76,7 @@ test('every fixture reference resolves and sources keep dates, excerpts and path
     assert.ok(!w.owner || people[w.owner], w.name);
     assert.ok(w.tools.every((key: string) => toolsUsed[key]), w.name);
   }
-  for (const key of posts) assert.ok(people[evidence[key]?.author], key);
+  for (const key of heldPosts) assert.ok(people[evidence[key]?.author], key);
   // A signal names its owner and its workflow, and brings the outreach a draft opened from it carries.
   for (const s of Object.values(signals)) {
     assert.ok(people[s.person] && workflows[s.workflow], s.title);
@@ -218,7 +219,7 @@ test('Hone Engines is drawn with Hone’s logo, by the name its source gives it 
   }
 });
 
-test('people and post filters count from the fixture and combine with search', () => {
+test('people filters count from the fixture and combine with search', () => {
   assert.equal(matchPeople('', '').length, 8);
   assert.deepEqual(matchPeople('', 'buying'), buyingGroup);
   assert.deepEqual(matchPeople('', 'missing'), ['priya', 'tomas', 'lena']);
@@ -227,8 +228,9 @@ test('people and post filters count from the fixture and combine with search', (
   assert.deepEqual(matchPeople('security', 'buying'), ['ingrid']);
   assert.deepEqual(matchPeople('security', 'missing'), []);
   assert.equal(matchPeople('nobody', '').length, 0);
-  assert.equal(posts.filter(filters.posts.tools[1]).length, 3);
-  assert.equal(posts.filter(filters.posts.x[1]).length, 3);
+  // The people a signal or a tool quotes from X. Posts themselves have no filter, since they have no list.
+  assert.deepEqual(matchPeople('', 'x'), ['priya', 'tomas']);
+  assert.deepEqual(Object.keys(filters), ['people', 'org']);
   assert.equal(contactFields().filter(found).length, 4);
   assert.equal(contactFields().length, 10);
 });
@@ -259,29 +261,33 @@ test('only a deadline is labelled due, and other signals keep their plain dates'
   assert.equal(signalWhen('cto'), 'Aug');
 });
 
-test('posts narrow by channel, author and search together', () => {
-  assert.deepEqual(matchPosts('', ''), posts);
-  assert.deepEqual(matchPosts('java', ''), ['dates']);
-  // A search reads the author as well as the excerpt.
-  assert.deepEqual(matchPosts('Marcus', ''), ['blog', 'staffing']);
-  assert.deepEqual(matchPosts('', '', 'marcus'), ['blog', 'staffing']);
-  assert.deepEqual(matchPosts('', 'linkedin', 'marcus'), ['staffing']);
-  assert.deepEqual(matchPosts('', 'x', 'marcus'), []);
-  assert.deepEqual(matchPosts('nothing like this', ''), []);
-  // The Posts tab counts each control inside the other two: a channel within the chosen author and the search,
-  // an author within the chosen channel and the search.
-  const marcus = matchPosts('', '', 'marcus');
-  assert.equal(marcus.filter(filters.posts.x[1]).length, 0);
-  assert.equal(marcus.filter(filters.posts.linkedin[1]).length, 1);
-  assert.equal(marcus.filter(filters.posts.articles[1]).length, 1);
+test('a post is read on the signal or the tool that rests on it, and one nothing rests on is on no list', () => {
+  // The sample holds nine posts in their authors' own words. Eight are a source of a signal or of a tool.
+  assert.deepEqual(heldPosts, ['factory', 'dates', 'workspace', 'claude', 'blog', 'review', 'metric', 'interview', 'staffing']);
+  assert.deepEqual(posts, ['factory', 'dates', 'workspace', 'claude', 'blog', 'review', 'interview', 'staffing']);
+  // Each is read where it is cited: on the first signal that rests on it, in the tab's order, and failing
+  // that on the tool. So every post a page shows has exactly one place, and that place cites it.
   assert.deepEqual(
-    postAuthors().map(([k]) => [k, matchPosts('', 'x', k).length]),
-    [['priya', 1], ['tomas', 2], ['marcus', 0], ['wen', 0], ['jude', 0], ['dana', 0]],
+    posts.map((key) => [key, postHome(key)!.section, postHome(key)!.key]),
+    [['factory', 'tools', 'factory'], ['dates', 'signals', 'deadline'], ['workspace', 'tools', 'devin'], ['claude', 'tools', 'claude'], ['blog', 'signals', 'staffing'], ['review', 'signals', 'backlog'], ['interview', 'signals', 'cto'], ['staffing', 'signals', 'staffing']],
   );
-  assert.deepEqual(matchPosts('dependency', '', 'tomas'), ['review']);
-  const authors = postAuthors();
-  assert.deepEqual(authors.map(([k]) => k), ['priya', 'tomas', 'marcus', 'wen', 'jude', 'dana']);
-  assert.equal(authors.reduce((n, [, count]) => n + count, 0), posts.length);
+  for (const key of posts) {
+    const home = postHome(key)!;
+    const record = home.section === 'signals' ? signals[home.key] : toolsUsed[home.key];
+    assert.ok(record.evidence.includes(key) || record.feedbackPost === key, key);
+  }
+  // Dana's post about her pilot metric supports no signal and no tool. Having been collected does not make
+  // it a signal: no signal is added for it, it has no place, and it is not among the posts a page shows.
+  assert.deepEqual([posts.includes('metric'), postHome('metric'), signalKeys().length, signalKeys().some((key) => signals[key].evidence.includes('metric'))], [false, undefined, 6, false]);
+  // It is still a source the account holds, in her own words, so an address that named it has a record.
+  assert.deepEqual([hasRecord('posts', 'metric'), evidence.metric.author, hasRecord('posts', 'queue'), hasRecord('posts', 'build')], [true, 'dana', false, false]);
+  // A person's record lists their signals: the ones about them and the ones that rest on what they wrote.
+  // That is where their posts are read. Priya owns one signal and her post on X supports another.
+  assert.deepEqual(personSignals('priya'), ['deadline', 'cto']);
+  assert.deepEqual(personSignals('marcus'), ['staffing', 'deadline', 'hiring', 'backfill']);
+  assert.deepEqual(personSignals('tomas'), ['backlog']);
+  assert.deepEqual([personSignals('dana'), personSignals('wen'), personSignals('lena')], [[], [], []]);
+  for (const k of Object.keys(people)) assert.ok(personSignals(k).every((key) => intentKeys().includes(key)), k);
 });
 
 test('the org chart orders people top-down and keeps the unplaced apart', () => {
@@ -340,7 +346,9 @@ test('a draft opened from a signal or a post carries it into the copy and its so
   assert.match(draftBasis('marcus', { post: 'blog' }).opening, /^On 21 Nov you wrote in the Engineering blog: “Retiring Dispatch v1/);
   // Only the first paragraph of a long note is quoted.
   assert.ok(!draftBasis('wen', { post: 'factory' }).opening.includes('\n'));
-  for (const key of posts) assert.ok(draftText(evidence[key].author, 'linkedin', { post: key }).includes(evidence[key].quote.split('\n')[0]), key);
+  // No page offers a draft from a post any more. An address that carries one still opens the draft it
+  // named, for every post the account holds.
+  for (const key of heldPosts) assert.ok(draftText(evidence[key].author, 'linkedin', { post: key }).includes(evidence[key].quote.split('\n')[0]), key);
   // An origin counts only for the person it concerns. Anything else is that person's general draft.
   assert.deepEqual(draftOrigin('marcus', { signal: 'hiring' }), { signal: 'hiring' });
   assert.deepEqual(draftOrigin('dana', { signal: 'staffing' }), {});
@@ -381,7 +389,7 @@ test('an account with no intent signals still derives cleanly', () => {
   }
 });
 
-test('the overview sheet address stacks a source on a post, a post on a person, and a person on a signal', () => {
+test('the overview sheet address stacks a source on a person and a person on a signal, and a post opens as a source', () => {
   assert.equal(sheetHref({}), '/halden-freight');
   assert.equal(sheetHref({ signal: 'deadline', person: 'marcus' }), '/halden-freight?signal=deadline&person=marcus');
   assert.deepEqual(sheetStack({}), { top: undefined, under: undefined, below: {} });
@@ -393,6 +401,17 @@ test('the overview sheet address stacks a source on a post, a post on a person, 
     below: { signal: 'deadline', person: 'marcus' },
   });
   assert.equal(sheetStack({ signal: 'deadline', view: 'related' }).top, 'signal');
+  // A post is not a layer. An address that still names one is sent on to the post as a source: on the
+  // signal that rests on it, with the way back to that signal.
+  assert.equal(postSheetHref('dates'), '/halden-freight?signal=deadline&evidence=dates');
+  assert.deepEqual(sheetStack({ signal: 'deadline', evidence: 'dates' }), { top: 'evidence', under: 'signal', below: { signal: 'deadline' } });
+  // On the signal or the person the address already had open, it stays there.
+  assert.equal(postSheetHref('dates', { signal: 'staffing' }), '/halden-freight?signal=staffing&evidence=dates');
+  assert.equal(postSheetHref('blog', { person: 'marcus' }), '/halden-freight?person=marcus&evidence=blog');
+  assert.equal(postSheetHref('review', { signal: 'backlog', person: 'tomas' }), '/halden-freight?signal=backlog&person=tomas&evidence=review');
+  // One only a tool rests on opens on that tool, on its tab. One nothing rests on opens as a source alone.
+  assert.equal(postSheetHref('claude'), '/halden-freight/tools/claude?evidence=claude');
+  assert.equal(postSheetHref('metric'), '/halden-freight?evidence=metric');
 });
 
 test('a signal sheet steps in Intent order and relates signals and posts beyond its first source', () => {
@@ -400,11 +419,8 @@ test('a signal sheet steps in Intent order and relates signals and posts beyond 
   assert.deepEqual(relatedSignals('deadline'), ['staffing']);
   assert.deepEqual(relatedPosts('deadline'), ['dates']);
   for (const key of signalKeys()) assert.ok(!relatedPosts(key).includes(signals[key].evidence[0]), key);
-});
-
-test('the overview lists buyer posts and leaves tool feedback to Agentic tools', () => {
-  assert.deepEqual(overviewPosts(), ['dates', 'blog', 'review', 'metric', 'interview', 'staffing']);
-  assert.ok(overviewPosts().every((key) => posts.includes(key)));
+  // Every post a signal rests on is one of that signal's own sources, and is shown on it.
+  for (const key of signalKeys()) assert.ok(relatedPosts(key).every((post: string) => posts.includes(post) && signals[key].evidence.includes(post)), key);
 });
 
 test('account search covers every record kind, and every result opens a record that exists', () => {
@@ -431,7 +447,12 @@ test('account search covers every record kind, and every result opens a record t
     for (const [name, key] of address.searchParams) {
       if (name === 'signal') assert.ok(signals[key], key);
       if (name === 'person') assert.ok(people[key], key);
-      if (name === 'post') assert.ok(posts.includes(key), key);
+      // A post is found by its words and opens as a source. No result opens a post as a record of its own.
+      assert.notEqual(name, 'post', entry.key);
+    }
+    if (entry.scope === 'posts') {
+      const home = postHome(entry.key)!;
+      assert.equal(entry.href, home.section === 'tools' ? `/halden-freight/tools/${home.key}?evidence=${entry.key}` : `/halden-freight?signal=${home.key}&evidence=${entry.key}`, entry.key);
     }
     if (['tools', 'workflows', 'vendors'].includes(entry.scope)) {
       assert.equal(address.pathname, '/halden-freight/tools/' + entry.key);
@@ -475,7 +496,7 @@ test('account search lists an exact record title first, and that first row is th
   assert.deepEqual(results(''), index);
 });
 
-test('signals and posts share the Signals tab, and an address under either old tab has one to land on', () => {
+test('Signals is one tab and one list, and an address under either old tab has one to land on', () => {
   // One tab where there were two. No tab is called Intent or Posts.
   assert.deepEqual(sample.tabs.map(([key, label]) => key + ':' + label), [':Overview', 'signals:Signals', 'tools:Agentic tools', 'people:People', 'org:Org chart', 'activity:Activity']);
   // A signal is the tab's own record. Records filed under `intent` get the same address.
@@ -483,15 +504,20 @@ test('signals and posts share the Signals tab, and an address under either old t
   assert.equal(to('signals', 'deadline'), '/halden-freight/signals/deadline');
   assert.equal(to('intent', 'deadline', { evidence: 'blog' }), '/halden-freight/signals/deadline?evidence=blog');
   assert.equal(to('intent'), '/halden-freight/signals');
-  // A post opens over the tab and keeps whatever the list was narrowed by.
+  // A post has no address of its own. It opens as a source on the signal that rests on it, failing that
+  // on the tool, and failing both over the Signals list. No address opens a post as a post.
   assert.equal(to('posts'), '/halden-freight/signals');
-  assert.equal(to('posts', 'dates'), '/halden-freight/signals?post=dates');
-  assert.equal(to('posts', 'dates', { filter: 'x', author: 'priya' }), '/halden-freight/signals?filter=x&author=priya&post=dates');
-  assert.equal(to('posts', null, { filter: 'x', q: 'java' }), '/halden-freight/signals?filter=x&q=java');
+  assert.equal(to('posts', 'dates'), '/halden-freight/signals/deadline?evidence=dates');
+  assert.equal(to('posts', 'blog'), '/halden-freight/signals/staffing?evidence=blog');
+  assert.equal(to('posts', 'factory'), '/halden-freight/tools/factory?evidence=factory');
+  assert.equal(to('posts', 'metric'), '/halden-freight/signals?evidence=metric');
+  for (const key of heldPosts) assert.doesNotMatch(to('posts', key), /[?&]post=/, key);
+  for (const key of heldPosts) assert.equal(new URL(to('posts', key), 'http://x').searchParams.get('evidence'), key);
   // Every other section is addressed as before.
   assert.equal(to('tools', 'factory', { evidence: 'build' }), '/halden-freight/tools/factory?evidence=build');
-  // Run records and sources name a section by what its record is filed under. Each reads as Signals.
-  for (const run of Object.values(runs)) for (const [name, key] of run.outputs) if (['intent', 'posts'].includes(section(name))) assert.match(to(section(name), key), /^\/halden-freight\/signals(\/|\?post=)/);
+  // Run records and sources name a section by what its record is filed under. Each reads as Signals, and
+  // a post a run recorded opens on the signal it supports.
+  for (const run of Object.values(runs)) for (const [name, key] of run.outputs) if (['intent', 'posts'].includes(section(name))) assert.match(to(section(name), key), /^\/halden-freight\/signals\//);
   assert.equal(hasRecord('signals', 'deadline'), true);
   assert.equal(hasRecord('signals', 'dates'), false);
 });

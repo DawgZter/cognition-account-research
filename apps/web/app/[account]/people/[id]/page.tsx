@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Body, StepKeys } from '../../../../components/client.tsx';
 import { More, Panel, Portrait, Role, SheetStepper, Who, type Keep } from '../../../../components/parts.tsx';
-import { ContactRows, DraftLinks, DraftSheet, FactPanels, OwnPostRow, ProfileRows, SignalHead, SignalRow, SourceSheet, StatedManager, contactMeta, extraRows, hasProfiles } from '../../../../components/records.tsx';
+import { ContactRows, DraftLinks, DraftSheet, FactPanels, ProfileRows, SignalHead, SignalRow, SourceSheet, StatedManager, contactMeta, extraRows, hasProfiles } from '../../../../components/records.tsx';
 import { Foot, PersonTrail, TopBar, readSearch, type Search } from '../../../../components/shell.tsx';
 import { has, one } from '../../../../lib/model.ts';
 import { accountFor } from '../../../../lib/scope.ts';
@@ -19,12 +19,14 @@ export async function generateMetadata({ params }: Props) {
   return { title: m.people[k].name };
 }
 
-// A person's own page. It reads like the overview: the context straight on the canvas, then what they said
-// and how to reach them. The header steps through the People list in the order that list shows.
+// A person's own page. It reads like the overview: the context straight on the canvas, then the signals
+// that concern them and how to reach them. The header steps through the People list in the order that list
+// shows. What they posted has no list of its own here: a post that bears on what a rep does is read on the
+// signal it supports, which is one of their signals.
 // What an account does not hold for the person (a workflow, an open question, outreach to draft) is left out.
 export default async function Person({ params, searchParams }: Props) {
   const { m, k } = await load(params);
-  const { account, base, buyingGroup, draftOrigin, evidence, hasDraft, matchPeople, orgRoot, people, posts, reportsOf, signalKeys, signals, to, toolsUsed, workflows } = m;
+  const { account, base, buyingGroup, draftOrigin, hasDraft, matchPeople, orgRoot, people, personSignals, reportsOf, to, toolsUsed, workflows } = m;
   const { source, draft, q, filter, keep, sp } = await readSearch(searchParams, 'people');
   // A draft opens only for a person the account holds outreach for.
   const channel = hasDraft(k) && ['email', 'linkedin'].includes(draft) ? draft : '';
@@ -43,8 +45,7 @@ export default async function Person({ params, searchParams }: Props) {
     w = has(workflows, p.workflow) ? workflows[p.workflow] : null,
     reports = reportsOf(k);
   // The signals that are about this person, and the ones that rest on something they wrote or said.
-  const own = signalKeys().filter((key) => signals[key].person === k || (signals[key].people ?? []).includes(k) || signals[key].evidence.some((ev: string) => evidence[ev].author === k));
-  const ownPosts = posts.filter((key) => evidence[key].author === k);
+  const own = personSignals(k);
   // A manager a provider states for this person is shown as stated. An account with no line for them says
   // so. Otherwise everyone but the top of the chart has a line, confirmed or not.
   const top = k === orgRoot();
@@ -145,15 +146,6 @@ export default async function Person({ params, searchParams }: Props) {
                   <ul className="rows">
                     {own.map((key) => (
                       <SignalRow k={key} jump keep={list} key={key} />
-                    ))}
-                  </ul>
-                </Panel>
-              )}
-              {ownPosts.length > 0 && (
-                <Panel title="Posts" kind="posts" n={ownPosts.length}>
-                  <ul className="rows">
-                    {ownPosts.map((key) => (
-                      <OwnPostRow k={key} keep={list} key={key} />
                     ))}
                   </ul>
                 </Panel>

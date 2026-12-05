@@ -1,18 +1,17 @@
 import { notFound, redirect } from 'next/navigation';
-import type { Search } from '../../../../../components/shell.tsx';
-import { one } from '../../../../../lib/model.ts';
 import { accountFor } from '../../../../../lib/scope.ts';
 
-type Props = { params: Promise<{ account?: string; domain?: string; id?: string[] }>; searchParams: Search };
+type Props = { params: Promise<{ account?: string; domain?: string; id?: string[] }> };
 export const metadata = { title: 'Signals' };
 
-// Posts was a tab of its own. What an account's people posted is listed on Signals now, and every address
-// under the old tab still lands: the list on Signals with its channel, author and search kept, and a post
-// on that post, open over the list. A post the account does not hold is an unknown record, as it was.
-export default async function Posts({ params, searchParams }: Props) {
+// Posts was a tab of its own, and then a list under Signals. It is neither now: a post is read as a source
+// of the signal it supports. Every address under the old tab still lands. The tab itself lands on Signals,
+// and a post on the record that rests on it, with the post open as a source: a signal, failing that a tool,
+// and failing both the Signals list. What the old list was narrowed by is not carried, since there is no
+// list to narrow. A post the account does not hold is an unknown record, as it was.
+export default async function Posts({ params }: Props) {
   const m = await accountFor(params);
   const id = (await params).id;
-  if (id && (id.length > 1 || !m.posts.includes(id[0]))) notFound();
-  const query = Object.fromEntries(Object.entries(await searchParams).map(([name, value]) => [name, one(value)]));
-  redirect(m.to('posts', id?.[0], query));
+  if (id && (id.length > 1 || !m.heldPosts.includes(id[0]))) notFound();
+  redirect(m.to('posts', id?.[0]));
 }

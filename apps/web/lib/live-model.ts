@@ -410,12 +410,18 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       evidence: tool.sources.map(cite),
     };
   }
-  // What published people posted in their own words, for their own pages and the list under Signals: each
-  // post a finding or a tool cites, and each the research kept for its author's page because it says what
-  // they work on. A post is here only as its author's own statement, by a person who is published, on a
-  // network a post has an author on, with the day it was written. One the research kept is held to the
-  // same rule as a finding: it is left out while the handle it is on is only a candidate, and the saved
-  // record is untouched. Each post is listed once, whatever cites it, the latest first.
+  // What published people posted in their own words, as the account holds it: each post a finding or a
+  // tool cites, and each an earlier run kept for its author's page. A post is here only as its author's
+  // own statement, by a person who is published, on a network a post has an author on, with the day it
+  // was written. Each is held once, whatever cites it, the latest first.
+  //
+  // Holding a post lists it nowhere. The page has one list of signals and no list of posts: a post is
+  // read as a source of the signal or the tool that cites it, and one nothing cites is on no page
+  // (createModel in lib/model.ts draws that line, for this account and the sample alike). So a post an
+  // earlier run kept is not made a signal here for having been kept. It becomes one when a refresh
+  // publishes it as a finding, and until then it stays a source with its own address, so a link to it
+  // still lands. A kept post is held to the same rule as a finding: it is left out while the handle it is
+  // on is only a candidate, and the saved record is untouched.
   const postDates = new Map<string, { key: string; date: string }>();
   const ownPost = (source: SignalSource) => {
     if (source.relation !== 'employee_statement' || !POST_PUBLISHERS.includes(source.publisher) || !source.date || postDates.has(source.canonical)) return;
@@ -805,9 +811,10 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       reportingNote: 'Not known',
       emptyPeople: active ? 'Finding people.' : 'No people found.',
       // Signals and Agentic tools keep their tab and their block on the overview, and say this there in
-      // place of rows, on a record no run researched them for. Posts have no tab and no block of their
-      // own: what a published person wrote is listed under Signals and on their own page where the
-      // account holds any, and an account that holds none says nothing is collected.
+      // place of rows, on a record no run researched them for. Posts have no tab, no block and no list of
+      // their own: what a published person wrote is read on the signal or the tool it supports. This
+      // only says whether the account holds any, which is what the count of X profiles on Activity and
+      // the People filter for posts on X go by.
       unsupported: { ...(held ? {} : { intent: notCollected, tools: notCollected }), ...(postKeys.length ? {} : { posts: notCollected }) },
       // Researched and empty: reading now, stopped before it recorded anything, or nothing found.
       emptySignals: !held ? undefined : readingSignals ? 'Reading public sources.' : held.status === 'error' && held.detail ? plainOutcome(held.detail, 'Signals research', 'in the latest run') : 'No signals found in public sources.',

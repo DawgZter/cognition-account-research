@@ -377,11 +377,11 @@ export type AgenticTool = {
 // word alone: `site` stands only for an account that carries the company's name, and a record saved
 // before that rule says `site` for every account a company page linked.
 export type GithubOrg = { name: string; website?: string; confirmed?: 'profile' | 'site'; checkedAt: string };
-// One post a published person wrote about their own work, kept for their page: what a rep reads before
-// writing to them. It is neither a finding nor a tool, and says nothing by itself about the company. It
-// is kept only as that person's own words: the source was confirmed like any other, and its author is the
-// person named, through a handle verified for them or a provider's own result for the post. A post a
-// finding or a tool already cites is on their page from there, and is not kept a second time here.
+// One post a published person wrote about their own work, as an earlier run kept it for that person's
+// page. It is neither a finding nor a tool. Nothing writes one any more: a person's post is on the page
+// only as a source of a finding or of a tool record, and no page lists these. The ones an account holds
+// stay as they were saved, each confirmed as that person's own words, and a refresh judges them like any
+// other post it reads (keptPosts in lib/signals.ts).
 export type PersonPost = { id: string; person: { name: string; key: string }; source: SignalSource; recordedAt: string; confirmedAt: string; runId: string };
 // A post the open run's searches returned that the research read and published nowhere, with why in a few
 // words. It is the research's own note on its reading, shown to no rep, and it lasts the run.
@@ -403,8 +403,8 @@ export type Signals = {
   staged?: { runId: string; retire: StagedRetirement[] };
   tools: AgenticTool[];
   orgs: GithubOrg[];
-  // Posts kept for a person's page, and the open run's note of the posts it read and left out. Both are
-  // absent until one is saved, and on every record saved before they were kept.
+  // Posts an earlier run kept for a person's page, which no run adds to now, and the open run's note of
+  // the posts it read and left out. Both are absent on a record that never held one.
   posts?: PersonPost[];
   postsLeftOut?: PostLeftOut[];
   // Provider results of the open run that a source can be confirmed against. Absent until one is saved.
