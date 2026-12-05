@@ -167,13 +167,13 @@ export const signalTools = {
         .max(60)
         .optional()
         .describe('Posts X returned in this run that you read and published nowhere, each with why. It is your note on your own reading and is shown to no rep. A post noted here is no longer listed under `xPosts.unplaced`.'),
-      top: z.string().max(64).optional().describe('The id of the strongest current finding: the one a rep should raise first, because it most changes who they contact, what they bring up or when. Present work that fits, the most firmly sourced, with a named owner when there is one, and among equals the most recent. Never one that is there only because it is new, and never the ordinary use of a tool. Between two current findings, compare how specific each is, whether it is first-person evidence, how recent it is, whether it names friction still unresolved, and whether its owner can be reached. A leader’s first-hand account of concrete friction usually leads over a general announcement, and a real deadline or a pain a whole team has can still lead. No kind of source and no word in a title ranks one above the other. One whose `timing` is `current` or `due` when there is such a finding, and never one recorded as resolved, which is refused. It leads the page only while it stands: once its days run out, the best finding that still stands leads in its place without a refresh, and `topNote` in the answer says when the one you named has already lapsed. Leave out when nothing was published.'),
+      top: z.string().max(64).optional().describe('The id of the strongest current finding: the one a rep should raise first, because it most changes who they contact, what they bring up or when. Present work that fits, the most firmly sourced, with a named owner when there is one, and among equals the most recent. Never one that is there only because it is new, and never the ordinary use of a tool. Between two current findings, compare how specific each is, whether it is first-person evidence, how recent it is, whether it names friction still unresolved, and whether its owner can be reached. A leader’s first-hand account of concrete friction usually leads over a general announcement, and a real deadline or a pain a whole team has can still lead. No kind of source and no word in a title ranks one above the other. It is your proposal: the account agent decides which finding leads when it records the recommended outreach, and the page follows that. One whose `timing` is `current` or `due` when there is such a finding, and never one recorded as resolved, which is refused. It leads the page only while it stands: once its days run out, the best finding that still stands leads in its place without a refresh, and `topNote` in the answer says when the one you named has already lapsed. Leave out when nothing was published.'),
       stopReason: z.string().min(12).max(400).describe('What you searched and why another search was unlikely to change the picture.'),
     }),
   },
   recommend_outreach: {
     description:
-      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, using the verified buying group, saved tool evidence and published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today and works out the day it stops carrying it. No reason lasts a fixed time: each stands for the days it was judged useful for, or until the event it names has passed. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason, with `until`, the moment the page stops showing it. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. Calling it again replaces the recommendation.',
+      'Record the recommended outreach on the account’s overview: one person and one or two plain sentences on what to raise with them, using the verified buying group, saved tool evidence and published findings. It is a note to the rep, never a message to send. Cite the findings it rests on by id. A reason to write now is optional, and a recommendation without one is complete. When you give one, it names the one source it rests on, and the server checks that source can carry it today and works out the day it stops carrying it. No reason lasts a fixed time: each stands for the days it was judged useful for, or until the event it names has passed. The answer hands back what it rests on as `whyNowRestsOn`, which is saved beside the reason, with `until`, the moment the page stops showing it. The person does not have to be the author of any source: a finding about a team’s migration can be the reason to write to the person who owns that team. This call is also the account’s one decision on which finding a rep raises first and who they start with: the Signals list, the overview, the Slack card and the drafting brief all read the lead finding and the first contact from what you record here. Say which finding leads in `lead`, chosen from `ranking.candidates` in review_account, whenever two or more findings stand. Which one leads is your judgement, and the server holds it to what the record shows. A first-hand finding, one a published person wrote about their own work (`ownWords`), leads over one that is not first-hand unless the record shows a deadline still ahead or the team’s own word that it is held up, which you give in `lead.setAside`. When the lead is first-hand, the person is one whose own words it is in, unless `lead.contactWhy` says why somebody else. A call that leaves this unsettled is refused with what is owed, and nothing is saved. The answer names the lead as `leads`. It works inside a research run, and inside a re-evaluation of a saved account, where it is the only thing recorded. Calling it again replaces the recommendation.',
     inputSchema: z.object({
       domain: domainInput,
       person: z.string().describe('Key of a published person, from review_account’s buying group.'),
@@ -204,6 +204,38 @@ export const signalTools = {
           'Optional. Leave it out unless one source shows a reason to write today: most recommendations have none, and nothing is lost by that. It is accepted in two cases. The source you name is dated, to the month or the day, and today is still within the days this reason stays useful after that date: a week or two for something that moves fast, about a month for most things, up to three months for slow work. Or its passage states an event that has not passed, which you give in `event`. Anything else is refused: a source whose days have run out, an old source with no such event, such as a job post from an earlier year, a finding recorded as resolved, a date the passage does not state, or one that has passed. Put such a matter to the rep as something to ask.',
         ),
       findings: z.array(z.string()).max(4).optional().describe('Ids of the published findings this rests on. They are linked beside the recommendation.'),
+      lead: z
+        .object({
+          finding: z.string().min(1).max(64).describe('The id of the one finding a rep should raise first, among those you cite. It has to be one a rep can raise today: `current` or `due`, as review_account lists it under `ranking.candidates`.'),
+          why: z.string().min(12).max(240).optional().describe('One sentence on why this finding leads: what in its sources makes it the one to raise first with this person.'),
+          setAside: z
+            .array(
+              z.object({
+                finding: z.string().min(1).max(64).describe('The id of another finding a rep could raise today that you did not lead with.'),
+                because: z.string().min(12).max(240).describe('Why it does not lead, in one sentence, from what its sources and the lead’s sources say.'),
+                ground: z
+                  .enum(['deadline', 'team_blocker'])
+                  .optional()
+                  .describe(
+                    'Needed when this finding is first-hand (it lists somebody under `ownWords`) and your lead is not. What the record shows for leading with the other. deadline: your lead falls due on a day one of its own passages states that is still ahead, so its timing is `due`. team_blocker: one of your lead’s own sources is where the team says it is held up, and you name it in `source`. Nothing else is a ground: not that the work is larger, involves more people, names owners or is rated higher.',
+                  ),
+                source: z.string().min(12).optional().describe('With team_blocker: the address of the one source of your lead, in the company’s or an employee’s own voice, whose passage says the team is held up, as review_account lists it.'),
+              }),
+            )
+            .max(8)
+            .optional()
+            .describe('The other findings you weighed, each with why it does not lead. Every first-hand finding has to be here with a `ground` when your lead is not first-hand.'),
+          contactWhy: z
+            .string()
+            .min(12)
+            .max(240)
+            .optional()
+            .describe('Needed when your lead is first-hand and the person you recommend is not one whose own words it is in: one sentence on why somebody else is the one to write to, such as the leader who owns the team the words are about.'),
+        })
+        .optional()
+        .describe(
+          'Which finding a rep raises first. Give it whenever two or more findings stand, and always when any of them is first-hand. Left out, the first finding you cite that stands is the lead. With no finding that stands, leave it out. Compare the candidates as “Recommended outreach” describes: how specific each is, whether it is first-person evidence, how recent it is, whether it names friction still unresolved, and whether its owner can be reached.',
+        ),
     }),
   },
 } as const;

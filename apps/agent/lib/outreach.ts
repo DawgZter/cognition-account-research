@@ -57,7 +57,7 @@ import { normalizeDomain, releaseId } from './domain.ts';
 import { MONTHS } from './finding-end.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
 import { PROSE, proseRewrite, proseStatus, type CopyKind, type ProseDeps } from './prose.ts';
-import { findingTiming, latestDate, leadFinding, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
+import { findingTiming, latestDate, leadFinding, namedLead, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
 // The lengths the messaging guide sets (agent/skills/cognition-messaging, section 3). A test holds the two in step.
@@ -579,10 +579,12 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
   const recommended = standingOutreach(account, nowMs, person.key);
   if (version && version !== recommended?.version) return { ready: false as const, note: 'That recommendation changed or was withdrawn. Reopen the account before drafting.' };
   const signals = standingSignals(account);
-  const findings = orderedFindings(signals, nowMs);
+  // The finding the recommended outreach was recorded to lead with leads here too, as on the page.
+  const named = namedLead(account, nowMs);
+  const findings = orderedFindings(signals, nowMs, named);
   const linked = new Set(version ? recommended?.findings : []);
   if (linked.size) findings.sort((a, b) => Number(linked.has(b.id)) - Number(linked.has(a.id)));
-  const lead = leadFinding(signals, nowMs);
+  const lead = leadFinding(signals, nowMs, named);
   const timings = findings.map((finding) => findingTiming(finding, nowMs));
   const [drafts, notes, open] = [await draftsOf(domain, account), await notesOf(), await openOf(domain, nowMs)];
   const current = await currentKnowledge({ topics: TOPICS });
@@ -1127,6 +1129,11 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
 // has to name exactly one published person. With nobody named it is whoever the account's most recent
 // draft is to, then the first contact the record recommends, then the only published person. It never
 // chooses between people: more than one match, or no pointer at all, hands back who it could be.
+//
+// A draft points at its person only while it is still that recommendation's (forStandingAdvice). One
+// written for a recommendation that has since been recorded again, for somebody else or about something
+// else, is not sent and so points at nobody: “connect with him” after the first contact has changed
+// means the person the record recommends now, not whoever an earlier draft was to.
 const folded = (value: string) => value.normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 export async function outreachContact(domain: string, wanted?: string) {
   const account = await readAccount(domain);
@@ -1144,7 +1151,8 @@ export async function outreachContact(domain: string, wanted?: string) {
     if (!matches.length) return { ready: false as const, note: `“${asked}” is not a published person at ${domain}. The published people are: ${group.map((entry) => `${entry.name} (${entry.key})`).join(', ')}.`, contacts: listed(group) };
     person = matches[0];
   } else {
-    const pointed = [(await draftsOf(domain, account)).at(-1)?.person, account.outreach?.person, account.recommendation?.person].map((key) => (key ? account.people[key] : undefined)).find((entry) => entry?.publishedAt);
+    const current = (await draftsOf(domain, account)).filter((draft) => forStandingAdvice(draft, account));
+    const pointed = [current.at(-1)?.person, account.outreach?.person, account.recommendation?.person].map((key) => (key ? account.people[key] : undefined)).find((entry) => entry?.publishedAt);
     person = pointed ?? (group.length === 1 ? group[0] : undefined);
     if (!person) return { ready: false as const, note: `Nothing on record says which person at ${domain} is meant. Ask the rep who, and name them by key: ${group.map((entry) => `${entry.name} (${entry.key})`).join(', ')}.`, contacts: listed(group) };
   }

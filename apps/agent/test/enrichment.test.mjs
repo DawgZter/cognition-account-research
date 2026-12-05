@@ -220,7 +220,17 @@ test('both agents have the enrichment tools, each paid field is named by the cal
   const channel = readFileSync(join(agentDir, 'channels', 'research.ts'), 'utf8');
   const settled = channel.slice(channel.indexOf("async 'turn.settled'"), channel.indexOf("async 'session.ended'"));
   assert.ok(settled.length > 200);
-  assert.deepEqual([...settled.matchAll(/await (\w+)\(/g)].map((match) => match[1]), ['settleRun', 'settleRun', 'settleRun']);
+  // Each way a turn ends closes the run, then the re-evaluation the turn may have been for instead. Both
+  // are bookkeeping on the account record, and they are the only things awaited.
+  assert.deepEqual([...settled.matchAll(/await (\w+)\(/g)].map((match) => match[1]), ['settleRun', 'settleReevaluation', 'settleRun', 'settleReevaluation', 'settleRun', 'settleReevaluation']);
+  // Closing a re-evaluation is a read and a write of the store and nothing else: it calls no provider,
+  // no other library function and no model.
+  const reevaluate = readFileSync(fileURLToPath(new URL('../lib/reevaluate.ts', import.meta.url)), 'utf8');
+  const closing = reevaluate.slice(reevaluate.indexOf('export async function settleReevaluation('));
+  const closes = closing.slice(0, closing.indexOf('\n}\n') + 3);
+  assert.ok(closes.length > 200);
+  assert.deepEqual([...closes.matchAll(/(?<![.\w])([A-Za-z_]\w*)\(/g)].map((match) => match[1]), ['settleReevaluation', 'readAccount', 'updateAccount', 'now']);
+  assert.match(reevaluate, /import \{[^}]*\breadAccount\b[^}]*\bupdateAccount\b[^}]*\} from '\.\/store\.ts';/);
   for (const name of ['completeContacts', 'contactRounds', 'enrichContact', 'readReportingTree', 'loadOrgTree', 'enrichRosterPhotos', 'startOrgPhotoPass', 'ctx.continue']) assert.ok(!channel.includes(name), name);
 
   // No HTTP route starts or carries on a photo pass. The channel has two routes, to report what this
