@@ -233,7 +233,7 @@ test('CHANNELS forwards from every channel on each way in, and from no direct me
   // alone, and the conversation an editor was opened from.
   const ways = (id) => [
     ['a mention', false, mention({ channel: id })],
-    ['a message', false, mention({ type: 'message', channel: id })],
+    ['a message', false, mention({ type: 'message', channel: id, channel_type: typeof id === 'string' && id.startsWith('G') ? 'group' : undefined })],
     ['a click', true, click({ channel: { id } })],
     ['a click by its container', true, click({ channel: undefined, container: { channel_id: id, message_ts: '1765250001.000200' } })],
     ['an editor', true, editor(id)],
@@ -490,6 +490,7 @@ test('production channel mode preserves explicit DMs and distinguishes group mes
   assert.equal(hears('C0CQRB0UQJJ', 'channel'), true);
   assert.equal(hears('G0PRIVATE', 'group'), true);
   assert.equal(hears('G0MPIM123', 'mpim'), false);
+  assert.equal(hears('G0MPIM123', undefined), false);
   assert.equal(hears('D0REP0001', 'im'), true);
   assert.equal(hears('D0OTHER01', 'im'), false);
   assert.equal(inScope(true, click({ channel: { id: 'G0MPIM123', name: 'mpdm-group' } }), config).forward, false);

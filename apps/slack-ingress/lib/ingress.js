@@ -169,6 +169,8 @@ export function inScope(form, payload, config) {
     if (event.type !== 'app_mention' && event.type !== 'message') return no('an event the agent does not answer');
     // The agent's own card and its updates come back as messages. They are never sent round again.
     if (event.bot_id || event.subtype === 'bot_message' || event.message?.bot_id || event.previous_message?.bot_id) return no('written by an app');
+    // A G id can be a private channel or a group DM. Only widen message delivery when Slack identifies the channel.
+    if (event.type === 'message' && /^G/i.test(event.channel) && !config.channels.has(String(event.channel).toUpperCase()) && event.channel_type !== 'group' && event.channel_type !== 'channel') return no('another conversation');
     if (!allowed(event.channel, event.channel_type)) return no('another conversation');
     return { forward: true, kind: event.type, channel: event.channel, ts: String(event.ts ?? event.message?.ts ?? '') };
   }
