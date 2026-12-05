@@ -460,17 +460,21 @@ export type Ranking = {
 export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; at: string; runId: string; ranking?: Ranking };
 // A re-evaluation of the recommended outreach from the saved record alone (lib/reevaluate.ts). It is not a
 // research run: `run` is untouched, no lookup tool works inside it, and it is listed in no history. It
-// lets one thing happen, the account agent recording the recommendation again, for as long as it is open.
-// `before` is who and what led when it was asked for, and `outcome` how it ended: `recorded` when a
-// recommendation was saved in it, `unchanged` when its turn ended without one, and otherwise how the turn
-// failed. A re-evaluation still open long after it began is read as ended (reevaluating in lib/signals.ts).
+// lets one thing happen, the account agent recording the recommendation again, for as long as it is open:
+// the first one, and then the others kept beside it. `before` is who and what led when it was asked for,
+// with the people the others were shown for when there were any (`others`), and `outcome` how it ended:
+// `recorded` when a recommendation was saved in it, `unchanged` when its turn ended without one, and
+// otherwise how the turn failed. `othersRecordedAt` is when its turn decided the others again, a list or
+// none. Absent on one that recorded the first, the others are as an earlier turn kept them. A
+// re-evaluation still open long after it began is read as ended (reevaluating in lib/signals.ts).
 export type Reevaluation = {
   id: string;
   startedAt: string;
   model?: string;
   sessionId?: string;
-  before: { person?: string; lead?: string; findings?: string[] };
+  before: { person?: string; lead?: string; findings?: string[]; others?: string[] };
   recordedAt?: string;
+  othersRecordedAt?: string;
   closedAt?: string;
   outcome?: 'recorded' | 'unchanged' | 'failed' | 'cancelled';
   error?: string;

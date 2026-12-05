@@ -18,9 +18,18 @@
 //     re-evaluation (reevaluating in lib/signals.ts), under the same checks either way. review_account
 //     reads the saved record at any time.
 //
+//   The others follow the first.  The recommendations kept beside the first one were ranked beside it, so
+//     a first decided again leaves them out of step: the list can hold the person the first is now for,
+//     can lack the person it was for before, can rest on findings retired since, and an account researched
+//     before they were kept has none at all. So the same turn decides them again, with
+//     recommend_outreach_options, under the same checks as in a research run and one more: only beside a
+//     first this re-evaluation recorded. It is still the one decision, on who a rep could write to, and
+//     nothing is looked up for it. What the record does not support today is not recorded, and none is a
+//     complete answer.
+//
 //   Only its own turn records in it.  The request is delivered under the re-evaluation's id, the session
-//     keeps that id for the turn, and the save reads it from there and checks it against the record
-//     (recommendOutreach in lib/signals.ts). A call from any other turn records nothing in it.
+//     keeps that id for the turn, and each save reads it from there and checks it against the record
+//     (recordingAs in lib/signals.ts). A call from any other turn records nothing in it.
 //
 //   It ends.  The turn's end closes it (settleReevaluation, called by the research channel), and one whose
 //     turn never reported an end stops accepting a recommendation after fifteen minutes. Research can be
@@ -33,17 +42,31 @@
 import { randomUUID } from 'node:crypto';
 import { modelChoice } from './model.ts';
 import { latestDraft } from './outreach.ts';
-import { firstContact, namedLead, orderedFindings, rankingReadback, reevaluating, standingOutreach, standingSignals } from './signals.ts';
+import { firstContact, namedLead, orderedFindings, OUTREACH_OPTIONS_MOST, rankingReadback, reevaluating, standingOptions, standingOutreach, standingSignals } from './signals.ts';
 import { report } from './slack-report.ts';
 import { now, readAccount, updateAccount, type Account, type Reevaluation } from './store.ts';
 
 const researching = (account: Account) => account.run.status === 'running' || account.run.status === 'queued';
 const published = (account: Account) => Object.values(account.people).filter((person) => person.publishedAt);
+// The overview's Recommended outreach as a rep is shown it on the day asked: the first recommendation,
+// when it is not withheld and its person is still published, and then the ones kept beside it, in the
+// order the pager steps through them. Each of those is for somebody else who is still published, and none
+// is one that is withheld (standingOptions in lib/signals.ts, and the page's own reading in
+// apps/web/lib/live-model.ts and lib/model.ts). The page shows five at the most, the first among them
+// when it is shown.
+const shownOutreach = (account: Account, nowMs: number) => {
+  const advice = standingOutreach(account, nowMs);
+  const first = advice && typeof advice.message === 'string' && account.people[advice.person]?.publishedAt ? advice : undefined;
+  const others = standingOptions(account, nowMs)
+    .filter((entry) => typeof entry.message === 'string')
+    .slice(0, OUTREACH_OPTIONS_MOST + (first ? 0 : 1));
+  return { advice, first, others };
+};
 
 // What the agent is asked to do. It is the whole of the request: the turn is told what a re-evaluation is,
 // what it may call, and what to answer.
 export const reevaluationRequest = (domain: string) =>
-  `Re-evaluate the recommended outreach for the saved account at domain ${domain}. This is not research and no run is open: look nothing up, delegate to nobody and draft nothing. Call review_account, and work from what it returns, not from memory of an earlier conversation. Read \`ranking\` and the published findings as they stand today, then record the recommendation again with recommend_outreach, naming in \`lead\` the finding a rep should raise first. Then answer in two or three sentences: who the first contact is, which finding leads and why, and what you set aside.`;
+  `Re-evaluate the recommended outreach for the saved account at domain ${domain}. This is not research and no run is open: look nothing up, delegate to nobody and draft nothing. Call review_account, and work from what it returns, not from memory of an earlier conversation. Read \`ranking\` and the published findings as they stand today, then record the recommendation again with recommend_outreach, naming in \`lead\` the finding a rep should raise first. Once it has answered, call recommend_outreach_options with the other recommendations the published findings support today, each for a different published person and a different conversation, strongest first, or with an empty list when there is none: the ones the record held were kept beside the earlier first, so decide them again and add none to reach a number. Then answer in two or three sentences: who the first contact is, which finding leads and why, what you set aside, and whether any others are kept.`;
 // The message's identity, so a request delivered twice is one turn.
 export const reevaluationKey = (id: string) => 'reevaluation:' + id;
 
@@ -87,7 +110,14 @@ export async function startReevaluation(domain: string, deliver: ReevaluationDel
     }
     const lead = namedLead(account) ?? account.signals?.top;
     const person = firstContact(account)?.person;
-    out.opened = { id: randomUUID(), startedAt: now(), model: choice.label, before: { ...(person ? { person } : {}), ...(lead ? { lead } : {}), ...(account.outreach ? { findings: account.outreach.findings } : {}) } };
+    // Who the overview showed after the first, when anybody: what the others are read back against.
+    const others = shownOutreach(account, Date.now()).others.map((entry) => entry.person);
+    out.opened = {
+      id: randomUUID(),
+      startedAt: now(),
+      model: choice.label,
+      before: { ...(person ? { person } : {}), ...(lead ? { lead } : {}), ...(account.outreach ? { findings: account.outreach.findings } : {}), ...(others.length ? { others } : {}) },
+    };
     account.reevaluation = out.opened;
   });
   if (out.refused) return { ok: false, domain, status: 409, error: out.refused };
@@ -129,9 +159,10 @@ export async function settleReevaluation(domain: string, id: string | undefined,
 }
 
 // What each place a rep reads the account shows today, from the one saved record: the list of signals with
-// the one that leads, the recommended outreach, who the people list marks as the first contact, the words
-// of the Slack card, and whether a draft may be shown for the person recommended. It asks no provider and
-// changes nothing, and carries no contact detail. It is what a re-evaluation is checked by, before and after.
+// the one that leads, the recommended outreach and the others its pager steps through after it, who the
+// people list marks as the first contact, the words of the Slack card, and whether a draft may be shown
+// for the person recommended. It asks no provider and changes nothing, and carries no contact detail. It
+// is what a re-evaluation is checked by, before and after.
 export async function rankingOf(domain: string, nowMs = Date.now()) {
   const account = await readAccount(domain);
   if (!account) return null;
@@ -139,8 +170,7 @@ export async function rankingOf(domain: string, nowMs = Date.now()) {
   const signals = standingSignals(account);
   const listed = orderedFindings(signals, nowMs, named);
   const ranking = rankingReadback(account, nowMs);
-  const advice = standingOutreach(account, nowMs);
-  const shown = advice && typeof advice.message === 'string' && account.people[advice.person]?.publishedAt ? advice : undefined;
+  const { advice, first: shown, others } = shownOutreach(account, nowMs);
   const first = firstContact(account, nowMs);
   const draft = shown ? await latestDraft(domain, shown.person) : undefined;
   return {
@@ -153,6 +183,13 @@ export async function rankingOf(domain: string, nowMs = Date.now()) {
       signals: listed.map((finding) => ({ id: finding.id, title: finding.title, leads: finding.id === ranking.lead?.finding || undefined })),
       // The overview's Recommended outreach. Absent when none is shown: none saved, or the saved one withheld.
       ...(shown ? { overview: { person: shown.person, name: account.people[shown.person]?.name, message: shown.message, ...(shown.whyNow ? { whyNow: shown.whyNow } : {}), findings: shown.findings } } : advice ? { overviewWithheld: advice.messageWithheld ?? 'The person it names is no longer published.' } : {}),
+      // The recommendations the overview's pager steps through after that one, in its order. Empty when the
+      // block shows one recommendation alone, and then it has no pager. `saved` is how many the record
+      // holds beside the first: more than are listed here when one is for the person the first is now for,
+      // for somebody no longer published, or withheld. `recordedBy` says whose turn kept them: a research
+      // run's id, or a re-evaluation's.
+      others: others.map((entry) => ({ person: entry.person, name: account.people[entry.person]?.name, message: entry.message, ...(entry.whyNow ? { whyNow: entry.whyNow } : {}), findings: entry.findings })),
+      ...(Array.isArray(account.additionalOutreach) && account.additionalOutreach.length ? { othersSaved: { saved: account.additionalOutreach.length, shown: others.length, recordedBy: [...new Set(account.additionalOutreach.map((entry) => entry?.runId).filter(Boolean))] } } : {}),
       // The person the people list marks as the first contact.
       ...(first ? { people: { firstContact: first.person, name: account.people[first.person]?.name } } : {}),
       // What a notification of the Slack card reads: the account and how it stands, the finding, who to start with, the page.

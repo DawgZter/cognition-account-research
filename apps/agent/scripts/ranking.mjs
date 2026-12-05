@@ -3,8 +3,9 @@
 //
 // It prints what the account agent last decided and the comparison it recorded, the findings a rep can
 // raise today with whose own words each is in, and what each place a rep reads would show: the Signals
-// list, the overview's recommended outreach, the first contact on the people list, the Slack card, and
-// whether a draft may be shown for the person recommended. It is the same reading the agent's
+// list, the overview's recommended outreach and the others its pager steps through after it, the first
+// contact on the people list, the Slack card, and whether a draft may be shown for the person
+// recommended. It is the same reading the agent's
 // `GET /eve/v1/research?domain=` returns (rankingOf in lib/reevaluate.ts).
 //
 // It only reads. No provider is asked, no model is called, and nothing is written, so it is safe to run
@@ -64,10 +65,22 @@ if (read.recorded) {
   if (decided.contactWhy) console.log(`    the person is not the one whose words lead: ${decided.contactWhy}`);
 } else if (read.notRanked) console.log(`  Recorded decision: none. ${read.notRanked}`);
 else console.log('  Recorded decision: none. No recommendation is saved.');
-if (read.reevaluation) console.log(`  Latest re-evaluation: ${read.reevaluation.open ? 'open' : (read.reevaluation.outcome ?? 'ended with no outcome reported')}, started ${read.reevaluation.startedAt}. Before it: first contact ${read.reevaluation.before.person ?? 'none'}, lead ${read.reevaluation.before.lead ?? 'none'}.${read.reevaluation.error ? ' ' + read.reevaluation.error : ''}`);
+if (read.reevaluation)
+  console.log(
+    `  Latest re-evaluation: ${read.reevaluation.open ? 'open' : (read.reevaluation.outcome ?? 'ended with no outcome reported')}, started ${read.reevaluation.startedAt}. Before it: first contact ${read.reevaluation.before.person ?? 'none'}, lead ${read.reevaluation.before.lead ?? 'none'}, others shown ${read.reevaluation.before.others?.join(', ') ?? 'none'}. ${
+      read.reevaluation.othersRecordedAt ? `Its turn decided the others again at ${read.reevaluation.othersRecordedAt}.` : 'Its turn has not decided the others again, so they are as an earlier turn kept them.'
+    }${read.reevaluation.error ? ' ' + read.reevaluation.error : ''}`,
+  );
 console.log('  What a rep reads:');
 console.log(`    Signals       ${read.surfaces.signals.map((entry) => (entry.leads ? '▸ ' : '') + entry.title).join('  |  ') || 'no finding'}`);
 console.log(`    Overview      ${read.surfaces.overview ? `${read.surfaces.overview.name}: ${read.surfaces.overview.message}${read.surfaces.overview.whyNow ? '  Why now: ' + read.surfaces.overview.whyNow : ''}` : read.surfaces.overviewWithheld ? 'no recommendation shown. ' + read.surfaces.overviewWithheld : 'no recommendation'}`);
+// The others the overview's pager steps through after the first. With none, the block has no pager.
+const kept = read.surfaces.othersSaved;
+console.log(
+  `    Others        ${read.surfaces.others.length ? read.surfaces.others.map((entry) => `${entry.name} [${entry.findings.join(', ')}]`).join('  |  ') : 'none, so the overview shows no pager'}${
+    kept && kept.saved !== kept.shown ? `  (${kept.saved} saved, ${kept.shown} shown: the rest are for the first contact, for somebody no longer published, or withheld)` : ''
+  }`,
+);
 console.log(`    People        ${read.surfaces.people ? 'first contact ' + read.surfaces.people.name : 'no first contact marked'}`);
 console.log(`    Slack card    ${read.surfaces.slack.join('  |  ')}`);
 console.log(`    Draft         ${read.surfaces.draft ? (read.surfaces.draft.ready ? 'a draft for this recommendation may be shown and sent (' + read.surfaces.draft.id + ')' : read.surfaces.draft.note) : 'no recommendation to draft from'}`);

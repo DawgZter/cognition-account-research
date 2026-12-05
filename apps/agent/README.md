@@ -24,7 +24,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | `GET /eve/v1/research` | What this server will run: whether it is ready and why not, the mode and model, the store, providers and limits. Names and numbers, never a credential. |
 | `GET /eve/v1/research?domain=…` | The readback for one saved account: which finding leads and who is first, the comparison that was recorded, and what each place a rep reads would show today. It reads the record and nothing else. |
 | `POST /eve/v1/research` | `{"domain": "example.com"}` starts or refreshes research. 202 when a run starts, 200 when it joins one already open. `"outreach": true` asks for drafts after the research. |
-| `POST /eve/v1/research` | `{"domain": "example.com", "reevaluate": true}` has the account agent record the recommended outreach again from the saved record. It opens no research run and looks nothing up. Needs a model. See [deciding again for a saved account](../../docs/account-research.md#deciding-again-for-a-saved-account). |
+| `POST /eve/v1/research` | `{"domain": "example.com", "reevaluate": true}` has the account agent record the recommended outreach again from the saved record, with the others kept beside it. It opens no research run and looks nothing up. Needs a model. See [deciding again for a saved account](../../docs/account-research.md#deciding-again-for-a-saved-account). |
 | `GET /eve/v1/outreach?domain=…` | The drafts and feedback saved for an account. |
 | `POST /eve/v1/outreach` | `{"domain", "person"?, "note"?, "feedback"?}` drafts for an account that is already researched. Needs a model. Starts no research run. |
 | `POST /eve/v1/slack` | Slack's events and button clicks, signed by Slack. See [Slack](#slack). |

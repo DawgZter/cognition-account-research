@@ -1780,6 +1780,26 @@ export function standingOutreach(account: Account, nowMs = Date.now(), person?: 
   const stands = Boolean(saved.whyNow && reasonStands(basis, nowMs) && !closed);
   return { person: saved.person, version: recommendationVersion(recommendationKey(saved)), message: saved.message, ...(stands ? { whyNow: saved.whyNow, whyNowBasis: basis } : saved.whyNow ? { whyNowWithheld: REASON_WITHHELD } : {}), findings: saved.findings };
 }
+// The recommendations kept beside the first one, as a reader may use them on the day it reads, in the
+// order kept. One person has one recommendation, and which saved entry that is, is settled on the record
+// before anything is withheld: the first one's for its person, and otherwise the first kept for theirs
+// (savedOutreach, above, and the page's own reading in apps/web/lib/live-model.ts). The first can be
+// recorded again for somebody the list already holds, in a refresh or a re-evaluation, before the list is
+// recorded again or when it never is. That entry is passed over here, so the first is never read a second
+// time as one of the others, and the list is left as it was saved. Only published people are among them.
+// Each is read as the first is, so one that is withheld is still named with why.
+export function standingOptions(account: Account, nowMs = Date.now()): StandingOutreach[] {
+  const taken = new Set<string>(account.outreach?.person ? [account.outreach.person] : []);
+  const read: StandingOutreach[] = [];
+  for (const saved of Array.isArray(account.additionalOutreach) ? account.additionalOutreach : []) {
+    if (!saved?.person || taken.has(saved.person)) continue;
+    taken.add(saved.person);
+    if (!account.people?.[saved.person]?.publishedAt) continue;
+    const standing = standingOutreach(account, nowMs, saved.person);
+    if (standing) read.push(standing);
+  }
+  return read;
+}
 
 // ---------------------------------------------------------------- Which finding leads, and who is first
 // An account answers two questions for a rep: which finding to raise first, and who to start with. Three
@@ -1974,7 +1994,7 @@ function basisFor(held: Finding[], cited: string[], why: WhyNowInput | string, n
 // (“Which finding leads, and who is first”, above): the comparison is checked against the record and
 // saved with the recommendation, and the answer says which finding leads. It is recorded inside an open
 // research run, or inside a re-evaluation of the saved record, which opens no run and lets nothing else
-// be done.
+// be done but recording the others beside it (“Other recommendations”, below).
 //
 // Whose turn is recording decides which of the two it is, and that is never the model's to say. `turnFor`
 // is the id the turn's own message carried: a research run's, or a re-evaluation's. The research channel
@@ -1994,6 +2014,21 @@ const REEVALUATION_OVER = (domain: string) =>
   `This turn was asked to re-evaluate ${domain}, and that re-evaluation is over: its turn was closed, or its time ran out. Nothing was recorded, and what the account holds now stands. Ask for the re-evaluation again.`;
 const NOT_THIS_RUN = (domain: string) => `This turn was started for another run of ${domain} than the one open now, and records nothing in it.`;
 const NOT_THIS_TURN = (domain: string) => `No research run is open for ${domain}. A re-evaluation of the saved record is open, and only its own turn records in it.`;
+// What a call records as, by the table above, against the record as it is in the step that saves: a
+// research run, or a re-evaluation that is open on the clock, whatever day the record is read as of. It
+// throws for a turn that records as neither. `id` is what the saved recommendation carries as `runId`: the
+// open run's, or the re-evaluation's. The first recommendation and the ones kept beside it are both held
+// to this one check (recommendOutreach and recommendOutreachOptions), so no turn can record one of them
+// where it could not record the other.
+function recordingAs(a: Account, domain: string, by: RecordedBy): { inRun: boolean; id: string } {
+  const asked = a.reevaluation;
+  const own = Boolean(by.turnFor && asked && asked.id === by.turnFor);
+  if (own && !reevaluating(a)) throw new Error(REEVALUATION_OVER(domain));
+  const inRun = !own && open(a);
+  if (!own && !inRun) throw new Error(reevaluating(a) ? NOT_THIS_TURN(domain) : `No research run is open for ${domain}.`);
+  if (inRun && by.turnFor && by.turnFor !== a.run.id) throw new Error(NOT_THIS_RUN(domain));
+  return { inRun, id: inRun ? a.run.id : asked!.id };
+}
 export async function recommendOutreach(domain: string, input: OutreachInput, nowMs = Date.now(), by: RecordedBy = {}) {
   const message = clean(input.message);
   const whyNow = clean(typeof input.whyNow === 'string' ? input.whyNow : input.whyNow?.reason);
@@ -2002,15 +2037,9 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
   if (whyNow && sentences(whyNow) > 1) throw new Error('Give the reason to write now in one sentence.');
   const out: { saved?: Outreach } = {};
   await updateAccount(domain, (a) => {
-    // A research run, or a re-evaluation that is open on the clock, whatever day the record is read as of.
     // Which of the two this call is for is read from the id its turn carries (above), against the record
     // as it is in this step.
-    const asked = a.reevaluation;
-    const own = Boolean(by.turnFor && asked && asked.id === by.turnFor);
-    if (own && !reevaluating(a)) throw new Error(REEVALUATION_OVER(domain));
-    const inRun = !own && open(a);
-    if (!own && !inRun) throw new Error(reevaluating(a) ? NOT_THIS_TURN(domain) : `No research run is open for ${domain}.`);
-    if (inRun && by.turnFor && by.turnFor !== a.run.id) throw new Error(NOT_THIS_RUN(domain));
+    const { inRun, id: turn } = recordingAs(a, domain, by);
     const person = a.people[input.person];
     if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Recommend someone review_account lists in the buying group, by their key.`);
     // A withheld finding is not one a recommendation can rest on, so it is not among these.
@@ -2020,7 +2049,7 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
     if (unknown.length) throw new Error(`Not published findings: ${unknown.join(', ')}. Cite findings by the id review_account lists.`);
     const basis = whyNow ? basisFor(held, cited.slice(0, 4), input.whyNow!, nowMs) : undefined;
     const ranking = rankingFor(a, cited.slice(0, 4), person.key, input.lead, inRun ? 'research' : 'reevaluation', nowMs);
-    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), at: now(), runId: inRun ? a.run.id : a.reevaluation!.id, ranking };
+    a.outreach = out.saved = { person: person.key, message: message.slice(0, 360), whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings: cited.slice(0, 4), at: now(), runId: turn, ranking };
     if (!inRun) a.reevaluation = { ...a.reevaluation!, recordedAt: now() };
   });
   return { recorded: true, person: out.saved!.person, findings: out.saved!.findings, ...(out.saved!.whyNowBasis ? { whyNowRestsOn: out.saved!.whyNowBasis } : {}), ...(out.saved!.ranking?.lead ? { leads: out.saved!.ranking.lead } : {}) };
@@ -2038,13 +2067,32 @@ export async function recommendOutreach(domain: string, input: OutreachInput, no
 // for no word in a note. A call replaces the whole list, so the order given is the order kept, and a call
 // with none keeps none. One refused refuses the call, and the list is left as it was. Each is saved in the
 // shape the first is, so it is read, withheld, relinked and drafted from by the same rules.
+//
+// They are recorded where the first is: inside an open research run, or inside a re-evaluation of the
+// saved record (lib/reevaluate.ts), by that turn alone. Which of the two a call is for is read from the
+// id its turn carries, by the check the first is held to (recordingAs, above), and each is saved under
+// that id. An account researched before these were kept, or whose first contact a re-evaluation changes,
+// gets them decided again from the saved record that way, with nothing looked up: the list an earlier
+// run kept was ranked beside another first, can hold the person the first is now for, and can rest on
+// findings retired since.
+//
+// A re-evaluation is held to one thing more. It decides the others only beside a first it recorded
+// itself, and that holds for an empty list too: a re-evaluation that records no first leaves the account
+// exactly as it found it, the others included. In a research run an empty list clears the list with no
+// first recorded, as it always did, since a run that finds nobody to recommend has no others either.
+//
+// Nothing is made up to fill the list on either path. Every entry is the account agent's own, checked
+// against the record as it stands in the step that saves, and a list that is not recorded again stays as
+// it was saved and is read by the rules above (standingOptions).
 export const OUTREACH_OPTIONS_MOST = 4;
 export type OutreachOptionInput = Pick<OutreachInput, 'person' | 'message' | 'whyNow' | 'findings'>;
 const FIRST_OWED =
   'The first recommendation has not been recorded in this run. Record it with recommend_outreach, then call this again: the others are kept beside it and never in its place. With nobody to recommend first there are no others, and an empty list says so.';
+const FIRST_OWED_AGAIN =
+  'The first recommendation has not been recorded in this re-evaluation. Record it with recommend_outreach, then call this again: the others are decided beside the first one this turn records, and never in its place. Nothing was recorded or cleared, and the account keeps the others it held.';
 const NOT_GROUNDED =
   'It cites no published finding a rep can raise today. Each of these rests on at least one finding whose `timing` is `current` or `due`, cited by the id review_account lists. An aged, undated or resolved finding is background, and a title alone is what the buying group already shows.';
-function optionFor(a: Account, first: Outreach, taken: Outreach[], input: OutreachOptionInput, nowMs: number): Outreach {
+function optionFor(a: Account, first: Outreach, taken: Outreach[], input: OutreachOptionInput, nowMs: number, turn: string): Outreach {
   const person = a.people[input.person];
   if (!person?.publishedAt) throw new Error('They are not a published person. Name someone review_account lists in the buying group, by their key.');
   if (person.key === first.person) throw new Error('They are who the first recommendation is for. Each of the others is for somebody else.');
@@ -2064,32 +2112,41 @@ function optionFor(a: Account, first: Outreach, taken: Outreach[], input: Outrea
   const findings = cited.slice(0, 4);
   if (!findings.some((id) => standsToday(findingTiming(held.find((finding) => finding.id === id)!, nowMs)))) throw new Error(NOT_GROUNDED);
   const basis = whyNow ? basisFor(held, findings, input.whyNow!, nowMs) : undefined;
-  return { person: person.key, message, whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings, at: now(), runId: a.run.id };
+  return { person: person.key, message, whyNow: whyNow.slice(0, 200) || undefined, whyNowBasis: basis, findings, at: now(), runId: turn };
 }
-export async function recommendOutreachOptions(domain: string, input: { options?: OutreachOptionInput[] }, nowMs = Date.now()) {
+export async function recommendOutreachOptions(domain: string, input: { options?: OutreachOptionInput[] }, nowMs = Date.now(), by: RecordedBy = {}) {
   const asked = Array.isArray(input.options) ? input.options : [];
   if (asked.length > OUTREACH_OPTIONS_MOST) throw new Error(`At most ${OUTREACH_OPTIONS_MOST} are kept beside the first recommendation. Give the strongest ${OUTREACH_OPTIONS_MOST}, or fewer.`);
   const out: { first?: string; saved: Outreach[] } = { saved: [] };
   await updateAccount(domain, (a) => {
-    if (!open(a)) throw new Error(`No research run is open for ${domain}.`);
-    // None is an answer of its own, also with no first recommendation: whatever an earlier run kept goes.
+    // Set afresh each time the change is applied, as any change that reports to its caller must be.
+    out.first = undefined;
+    out.saved = [];
+    // A research run or the open re-evaluation, by the id this call's turn carries, as for the first.
+    const { inRun, id: turn } = recordingAs(a, domain, by);
+    // The first as this run or this re-evaluation recorded it. One an earlier turn recorded is not it.
+    const first = a.outreach && a.outreach.runId === turn ? a.outreach : undefined;
+    if (!inRun && !first) throw new Error(FIRST_OWED_AGAIN);
     if (!asked.length) {
+      // None is an answer of its own: whatever an earlier turn kept goes. In a research run that holds
+      // also with no first recommendation recorded.
       delete a.additionalOutreach;
-      return;
-    }
-    const first = a.outreach;
-    if (!first || first.runId !== a.run.id) throw new Error(FIRST_OWED);
-    const saved: Outreach[] = [];
-    for (const option of asked) {
-      try {
-        saved.push(optionFor(a, first, saved, option, nowMs));
-      } catch (error) {
-        const why = error instanceof Error ? error.message : String(error);
-        throw new Error(`Nothing was recorded, because the one for “${clean(option?.person).slice(0, 64)}” was refused. ${why} Correct it or leave it out, and call this again with every one you keep.`);
+    } else {
+      if (!first) throw new Error(FIRST_OWED);
+      const saved: Outreach[] = [];
+      for (const option of asked) {
+        try {
+          saved.push(optionFor(a, first, saved, option, nowMs, turn));
+        } catch (error) {
+          const why = error instanceof Error ? error.message : String(error);
+          throw new Error(`Nothing was recorded, because the one for “${clean(option?.person).slice(0, 64)}” was refused. ${why} Correct it or leave it out, and call this again with every one you keep.`);
+        }
       }
+      out.first = first.person;
+      a.additionalOutreach = out.saved = saved;
     }
-    out.first = first.person;
-    a.additionalOutreach = out.saved = saved;
+    // The re-evaluation keeps when its turn decided the others, beside when it recorded the first.
+    if (!inRun) a.reevaluation = { ...a.reevaluation!, othersRecordedAt: now() };
   });
   return {
     recorded: true,
