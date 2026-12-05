@@ -204,7 +204,9 @@ test('the app answers only in the conversations it is set to, for a mention, a d
   assert.match(channel, /\n  onMessage: reply,\n/);
   assert.match(channel, /async function inbound\([^\n]*\{\n  if \(!answersIn\(message\.channelId, [^\n]*\)\) return null;\n/);
   assert.match(channel, /async function reply\([^\n]*\{\n  if \(!channelAllowed\(message\.channelId\)\) return null;\n/);
-  assert.match(channel, /if \(action\.actionId !== ACTION\.research && action\.actionId !== ACTION\.dismiss\) return;\n    if \(!answersIn\(ctx\.slack\.channelId, 'click'\)\) return;\n/);
+  // Two buttons start research, the one for research alone and the one that asks for drafts with it. Both
+  // are held to the same list before anything of the click is read.
+  assert.match(channel, /if \(action\.actionId !== ACTION\.research && action\.actionId !== ACTION\.draft && action\.actionId !== ACTION\.dismiss\) return;\n    if \(!answersIn\(ctx\.slack\.channelId, 'click'\)\) return;\n/);
   // A press on a rep's outreach review is a click too, and is held to the same list before anything of
   // it is read (test/outreach-delivery.test.mjs holds what a press may do).
   assert.match(channel, /if \(isOutreachAction\(action\.actionId\)\) \{\n      if \(!answersIn\(ctx\.slack\.channelId, 'click'\)\) return;\n/);
@@ -217,13 +219,18 @@ test('the app answers only in the conversations it is set to, for a mention, a d
   assert.ok(hook.length > 0 && hook.includes('overheard(') && hook.includes("status: 'deferred' as const"));
   assert.doesNotMatch(hook, /openAccount|confirmResearch|startFollower|handoff|domainsIn|tell\(/);
   // The one tool that path adds posts a card and can start no research either: it has the card's
-  // follower and nothing of the click's.
+  // follower and nothing of the click's. It takes the domain, and whether the rep asked for outreach
+  // drafts with the research. That second word reaches the card's buttons and nothing that runs: the tool
+  // and the text beside it name no way to start research, to draft or to show a review.
   const tool = readFileSync(fileURLToPath(new URL('../agent/tools/open_account_card.ts', import.meta.url)), 'utf8');
   const ambient = readFileSync(fileURLToPath(new URL('../lib/slack-ambient.ts', import.meta.url)), 'utf8');
-  for (const source of [tool, ambient]) assert.doesNotMatch(source, /confirmResearch\(|startResearch|research-start|admitRun|handoff/);
-  // It takes the domain and, at most, one word beside it: that a draft was asked for (test/slack-carried-draft.test.mjs).
-  assert.match(tool, /inputSchema: z\.object\(\{\n    domain: domainInput,\n    then: z\.enum\(\['draft'\]\)\.optional\(\)\.describe\([^\n]*\),\n  \}\),/);
-  assert.match(tool, /openCardFromTurn\(botCall\(\), ctx\.session\.auth\.current, domain, /);
+  for (const source of [tool, ambient]) assert.doesNotMatch(source, /confirmResearch\(|startResearch|research-start|admitRun|handoff|startReviewer|recordIntent|reviewAfterResearch|prepareOffer/);
+  // It takes the domain and, at most, one of two words beside it: that a draft was asked for
+  // (test/slack-carried-draft.test.mjs), or that research and drafts were asked for together
+  // (test/outreach-intent.test.mjs). Neither is text, and neither starts anything.
+  assert.match(tool, /inputSchema: z\.object\(\{\n    domain: domainInput,\n    then: z\.enum\(\['draft'\]\)\.optional\(\)\.describe\([^\n]*\),\n    outreach: z\.boolean\(\)\.optional\(\)\.describe\([^\n]*\),\n  \}\),/);
+  assert.deepEqual([...tool.matchAll(/^    (\w+): /gm)].map((match) => match[1]), ['domain', 'then', 'outreach']);
+  assert.match(tool, /openCardFromTurn\(botCall\(\), ctx\.session\.auth\.current, domain, \(key, follower\) => startFollower\(key, follower\), then, \{ drafts: outreach === true \}\),/);
   assert.ok(channel.includes('confirmResearch(client(ctx), { ...place, action: clickId }, domain,'));
   assert.equal(channel.match(/\bconfirmResearch\(/g).length, 1);
 });

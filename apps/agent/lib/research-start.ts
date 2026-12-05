@@ -7,7 +7,7 @@
 // sends to the same address (agent/channels/research.ts).
 import { deeplineStatus, deployed } from './deepline.ts';
 import { modelChoice } from './model.ts';
-import { DRAFTS_AFTER_RESEARCH } from './outreach-tools.ts';
+import { DRAFTS_AFTER_RESEARCH, draftsDirection } from './outreach-tools.ts';
 import { admitRun, runsStartedSince, settleRun } from './research.ts';
 import { newRun, storeKind, updateAccount, type Run } from './store.ts';
 
@@ -60,7 +60,9 @@ export type ResearchStart =
 const REEVALUATION_OPEN = (domain: string, minutes: number) =>
   `The recommended outreach for ${domain} is being re-evaluated from the saved record, and research does not start while that is open. Nothing was started. Ask again when it has finished, which is within ${minutes} minute${minutes === 1 ? '' : 's'} at the latest.`;
 
-export async function startResearch(domain: string, deliver: ResearchDelivery, options: { outreach?: boolean } = {}): Promise<ResearchStart> {
+// `options.direction` is the rep's ask in their own words, where it is on record: it goes with a request
+// for drafts and with nothing else (draftsDirection in lib/outreach-tools.ts).
+export async function startResearch(domain: string, deliver: ResearchDelivery, options: { outreach?: boolean; direction?: string } = {}): Promise<ResearchStart> {
   // Nothing is admitted, and no record is made, on a server that cannot finish the work.
   const problems = notReady();
   if (problems.length) return { ok: false, domain, status: 503, error: 'This server is not set up to research yet. ' + problems.join(' ') };
@@ -79,10 +81,12 @@ export async function startResearch(domain: string, deliver: ResearchDelivery, o
     const retryAfterSeconds = Math.max(1, Math.ceil((Date.parse(admission.held.until) - Date.now()) / 1000));
     return { ok: false, domain, status: 409, error: REEVALUATION_OPEN(domain, Math.ceil(retryAfterSeconds / 60)), retryAfterSeconds };
   }
-  // Drafts are no part of research. They follow it only when the request says the rep asked for both,
-  // which neither the account page nor the Slack card does. The scripted pass has no model to draft with.
+  // Drafts are no part of research. They follow it only when the request says the rep asked for both: the
+  // entry page's “Research and draft outreach”, the same button on the Slack card, or a caller of the
+  // route that posts `outreach: true`. A refresh from an account page and the card's plain button never
+  // do. The scripted pass has no model to draft with.
   const drafts = options.outreach === true && choice.mode === 'agent';
-  const message = requestFor(domain, run.kind) + (drafts ? DRAFTS_AFTER_RESEARCH : '');
+  const message = requestFor(domain, run.kind) + (drafts ? DRAFTS_AFTER_RESEARCH + draftsDirection(options.direction) : '');
   try {
     const delivery = await deliver(message, run);
     await updateAccount(domain, (account) => {

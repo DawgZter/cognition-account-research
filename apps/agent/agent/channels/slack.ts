@@ -60,6 +60,19 @@
 // the email with its controls from the start, and never a text in the thread that has to be asked for
 // again before it can be edited or saved. No dialog opens by itself.
 //
+// A rep can also ask for research and outreach drafts in one go: “research ramp.com and draft outreach”.
+// That is a different ask from a draft to someone at a company with nothing said of research, and each is
+// answered one way (carryFor in lib/slack-ambient.ts). This one rides on the card. Where the message names
+// the domain it is read from the words here, with no model, and where the company has to be found first
+// what the rep said is kept for them in the thread, so it holds through that question and answer. For a
+// company with nothing to draft from yet the card then offers “Research and draft outreach” beside the
+// button for research alone, and research still starts only from a press. That press starts the run the
+// entry page's combined request starts (the `outreach` option in lib/research-start.ts), with the rep's
+// own words as the direction for the draft. When the run has closed the rep who pressed is shown the
+// review of the version that run wrote, in the thread, without asking again (reviewLater below). It is
+// the same review, with the same Edit draft, and only their press on it sends. Nothing waits under such
+// a card as “Write the draft”.
+//
 // All of it happens only in the conversations SLACK_ALLOWED_CHANNELS names (lib/slack-account.ts). A
 // mention, a direct message, a reply and a click each pass the same check before anything else is read,
 // and one that fails it gets no card, no turn and no reply.
@@ -69,14 +82,16 @@ import { defaultSlackAuth, slackChannel, type SlackChannelState, type SlackHandl
 import { normalizeDomain } from '../../lib/domain.ts';
 import { lookupAsk, showLookups } from '../../lib/linkedin-mcp.ts';
 import { modelChoice } from '../../lib/model.ts';
+import { recordIntent } from '../../lib/outreach-intent.ts';
 import { researchKey } from '../../lib/research-start.ts';
-import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, threadAccount, type SlackCall } from '../../lib/slack-account.ts';
+import { channelAllowed, channelAsked, confirmResearch, directionOf, dismissOffer, domainsIn, draftWords, keepAsk, openAccount, threadAccount, type Confirmed, type SlackCall } from '../../lib/slack-account.ts';
 import { CARRIED_DRAFT, DRAFT_ACTION, FIND_COMPANY, NO_ACCOUNT_LIMITS, PRESSED_DRAFT, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard, pressDraft } from '../../lib/slack-ambient.ts';
 import { botCall, mockPort, slackApiBase } from '../../lib/slack-api.ts';
 import { startFollower } from '../../lib/slack-follow-start.ts';
 import { EDIT_VIEW, EDIT_VIEWS, FIELD, connectAsk, editSubmitted, isOutreachAction, outreachClick, showConnection, turnActor, type ReviewTurn, type ViewAnswer } from '../../lib/slack-outreach.ts';
 import { progress } from '../../lib/slack-progress.ts';
 import { ACTION, accountUrl } from '../../lib/slack-report.ts';
+import { startReviewer } from '../../lib/slack-review-start.ts';
 import { ownViewSubmission } from '../../lib/slack-view.ts';
 import drafting from './outreach.ts';
 import research from './research.ts';
@@ -156,6 +171,36 @@ async function follow(ctx: Speaker, key: string, follower: string, domain: strin
   }
 }
 
+// The rep pressed the button that asks for outreach drafts with the research. That press is the whole ask:
+// who pressed and where is kept under the run it started, and a durable step puts the review of the draft
+// in front of that rep, in this thread and for them alone, once the run has closed (lib/slack-review.ts).
+// Nobody is asked whether to draft or whether to review. Nothing is sent by any of it: the review is
+// where the rep approves, with their own press.
+//
+// Where no draft will follow, or the review cannot be shown by itself, the rep is told so in one private
+// line, since the button they pressed said otherwise.
+async function reviewLater(ctx: Speaker, place: { channelId: string; threadTs: string; teamId?: string }, domain: string, confirmed: Extract<Confirmed, { ok: true }>, userId: string) {
+  if (!confirmed.drafts)
+    return tell(ctx, userId, confirmed.started ? `Research for \`${domain}\` runs without a model on this server, so no draft follows it.` : `Research for \`${domain}\` was already running, so no draft follows it. When it has finished, ask me here for one.`);
+  try {
+    if (!place.teamId) throw new Error('The click named no workspace, so the review has nobody to be made for.');
+    // Where the rep's own words asked for one thing only, an email or a LinkedIn note, the review is of that.
+    await recordIntent(domain, { id: confirmed.drafts.runId, origin: 'slack', rep: { teamId: place.teamId, userId }, place: { channelId: place.channelId, threadTs: place.threadTs }, channel: channelAsked(confirmed.drafts.asked) });
+    await startReviewer(domain, confirmed.drafts.runId);
+  } catch (error) {
+    console.error(`The review after research for ${domain} will not be shown by itself: ${said(error)}`);
+    await tell(ctx, userId, 'The review of the draft will not appear by itself. When the research has finished, ask me here to send it.');
+  }
+}
+
+// A message in a thread that has no account yet, and that names no domain. If its words say something
+// about drafts, “research Acme and draft outreach” or “research only”, that is kept for the rep who wrote
+// it, in that thread, while their company is being found (keepAsk in lib/slack-account.ts). The card
+// reads it when it is opened, so a reply that is a domain and nothing else still carries the ask, and it
+// is nobody else's and no other thread's. Keeping it starts nothing and says nothing.
+const heardAsk = (message: SlackMessage) =>
+  keepAsk({ channelId: message.channelId, threadTs: message.threadTs || message.ts }, message.author?.userId, message.text).catch((error) => void console.error('What a rep said about drafts could not be kept: ' + said(error)));
+
 // A mention or a direct message. It names an account for a thread that has none, or it is a question in
 // a thread that has one, or it names no domain and is a question put to the agent with no account.
 async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<SlackMentionResult> {
@@ -201,6 +246,9 @@ async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): 
   // carries the message's own ts, as a message without a mention does, so a card the agent opens for it
   // is on record under this message and its second delivery is dropped above. The scripted pass has no
   // model to answer with, so there the rep is told how an account is opened, as before.
+  //
+  // What it says about drafts is kept first, since the answer that settles the company rarely repeats it.
+  if (!domains.length && modelChoice().mode !== 'scripted') await heardAsk(message);
   if (!domains.length && modelChoice().mode !== 'scripted') return { auth: auth && heardAuth(auth, message.ts), guidance: WITHOUT_DOMAIN, title: 'Question · ' + message.channelId };
   if (domains.length !== 1) {
     await tell(ctx, userId, domains.length ? `One account to a thread. Mention me with one of: ${domains.slice(0, 5).map((domain) => '`' + domain + '`').join(', ')}.` : 'Mention me with a company domain to open its account, such as `vercel.com`.');
@@ -208,7 +256,13 @@ async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): 
   }
   const [domain] = domains;
   try {
-    const opened = await openAccount(client(ctx), { channelId: message.channelId, threadTs: message.threadTs, teamId: message.teamId, mentionTs: message.ts, userId }, domain);
+    // Whether the rep asked for outreach drafts with it is read from the words, since no model reads this
+    // message: these words first, and when they say nothing of drafts, what this rep said earlier in
+    // this thread while the company was being found. It decides which buttons the card offers and starts
+    // nothing (draftWords and openAccount in lib/slack-account.ts). Where these words ask for research and
+    // drafts together they are kept with the card, to go with the drafting as the rep's direction.
+    const asks = draftWords(message.text);
+    const opened = await openAccount(client(ctx), { channelId: message.channelId, threadTs: message.threadTs, teamId: message.teamId, mentionTs: message.ts, userId, said: asks, ...(asks === 'drafts' ? { words: directionOf(message.text) } : {}) }, domain);
     if (opened.posted && opened.follow) await follow(ctx, opened.thread.key, opened.follow, domain, userId);
   } catch (error) {
     console.error(said(error));
@@ -224,7 +278,9 @@ async function inbound(ctx: SlackInboundMessageContext, message: SlackMessage): 
 //
 // What is heard goes to the agent as a quiet turn, and the agent decides who it is for before it does
 // anything (lib/slack-ambient.ts). Nothing is decided here by reading the message, and nothing here
-// posts a card or says a word: a message the agent leaves alone leaves nothing in the thread.
+// posts a card or says a word: a message the agent leaves alone leaves nothing in the thread. One thing
+// is kept: what its words say about drafts, for its writer in its thread, in case a card is opened for
+// them there (heardAsk above). That shows nothing and starts nothing.
 async function reply(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<SlackMentionResult> {
   if (!channelAllowed(message.channelId)) return null;
   // An edit never repeats a turn or opens a card. A message that mentions the app is delivered as a
@@ -236,6 +292,7 @@ async function reply(ctx: SlackInboundMessageContext, message: SlackMessage): Pr
   const auth = heard.hear ? defaultSlackAuth(message, ctx) : null;
   if (!heard.hear || !auth) return null;
   const account = heard.thread;
+  if (!account) await heardAsk(message);
   return {
     auth: heardAuth(auth, message.ts),
     status: 'deferred' as const,
@@ -293,7 +350,9 @@ const slack = slackChannel({
       return;
     }
     // "Open account" is a link. Slack still reports the click, and there is nothing to do with it.
-    if (action.actionId !== ACTION.research && action.actionId !== ACTION.dismiss) return;
+    // Research is started by two buttons: the one for research alone, and the one that asks for outreach
+    // drafts with it. Both are the same click on the same card, held to everything below alike.
+    if (action.actionId !== ACTION.research && action.actionId !== ACTION.draft && action.actionId !== ACTION.dismiss) return;
     if (!answersIn(ctx.slack.channelId, 'click')) return;
     const named = normalizeDomain(action.value);
     if (!named.ok || named.domain !== action.value || !action.messageTs) return;
@@ -319,8 +378,14 @@ const slack = slackChannel({
     // Two identities, one for each thing that must happen once. The click's id lets the card take a click
     // once, so a click delivered again admits no second run. The run's id is the message's identity, as
     // on the research route, so one admitted run is one message to the account session.
-    const confirmed = await confirmResearch(client(ctx), { ...place, action: clickId }, domain, (message, run) => handoff.to(research, { domain, runId: run.id }).send(message, { auth: null, idempotencyKey: researchKey(run) }));
-    if (confirmed.ok) return void (await follow(ctx, confirmed.thread.key, confirmed.follow, domain, action.user.id));
+    // Which of the two buttons it was is Slack's own word for the click, never anything a message said.
+    const withDrafts = action.actionId === ACTION.draft;
+    const confirmed = await confirmResearch(client(ctx), { ...place, action: clickId }, domain, (message, run) => handoff.to(research, { domain, runId: run.id }).send(message, { auth: null, idempotencyKey: researchKey(run) }), { outreach: withDrafts });
+    if (confirmed.ok) {
+      await follow(ctx, confirmed.thread.key, confirmed.follow, domain, action.user.id);
+      if (withDrafts) await reviewLater(ctx, place, domain, confirmed, action.user.id);
+      return;
+    }
     // A repeat is answered by what the first delivery did. A refusal is on the card. Only a click on a
     // message that is no longer the thread's card leaves the rep with nothing to read, so they are told.
     if (confirmed.reason === 'stale') await tell(ctx, action.user.id, `Nothing was started. That card is no longer the one this thread keeps for \`${domain}\`. Use the thread’s current card, or mention me with the domain in the channel to open a new one.`);

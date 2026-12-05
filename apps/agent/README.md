@@ -23,10 +23,12 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | `GET /eve/v1/health` | Liveness. |
 | `GET /eve/v1/research` | What this server will run: whether it is ready and why not, the mode and model, the store, providers and limits. Names and numbers, never a credential. |
 | `GET /eve/v1/research?domain=…` | The readback for one saved account: which finding leads and who is first, the comparison that was recorded, and what each place a rep reads would show today. It reads the record and nothing else. |
-| `POST /eve/v1/research` | `{"domain": "example.com"}` starts or refreshes research. 202 when a run starts, 200 when it joins one already open. `"outreach": true` asks for drafts after the research. |
+| `POST /eve/v1/research` | `{"domain": "example.com"}` starts or refreshes research. 202 when a run starts, 200 when it joins one already open. `"outreach": true` asks for drafts after the research. With `"session"`, a rep's browser session, the rep it names is shown the review of the draft on the account's page when the run has closed. A session that does not stand starts nothing (401). |
 | `POST /eve/v1/research` | `{"domain": "example.com", "reevaluate": true}` has the account agent record the recommended outreach again from the saved record, with the others kept beside it. It opens no research run and looks nothing up. Needs a model. See [deciding again for a saved account](../../docs/account-research.md#deciding-again-for-a-saved-account). |
 | `GET /eve/v1/outreach?domain=…` | The drafts and feedback saved for an account. |
 | `POST /eve/v1/outreach` | `{"domain", "person"?, "note"?, "feedback"?}` drafts for an account that is already researched. Needs a model. Starts no research run. With `"finding"` and `"person"` the draft is written from that one signal and no other. |
+| `POST /eve/v1/outreach/rep` | Whose browser this is. `{"step": "redeem", "code"}` takes the code from a rep's link once and answers with a session. `check`, `who` and `end` read a code, read a session and end one. See [research and drafts in one ask](#research-and-drafts-in-one-ask). |
+| `POST /eve/v1/outreach/review` | The send review on an account page, for the rep `"session"` names: `status`, `prepare` and `act`. Runs no model. Only `act` can write to a provider, and only what that review showed. |
 | `POST /eve/v1/slack` | Slack's events and button clicks, signed by Slack. See [Slack](#slack). |
 
 A local dev server accepts calls from the machine itself. A deployed server accepts only the project's own server code, proved by its Vercel OIDC token, so on the review deployment the agent is reached through the account pages and not with curl. The account overview requests and displays reviewed drafts for the selected recommendation through the outreach route. Slack reaches the agent on its own route, which takes only requests that carry Slack's signature. All of these ship as one production release: the pages, the research route and the Slack route are one deployment of one project.
@@ -236,7 +238,39 @@ A draft leaves only by the press of the rep it was shown to. The agent has no to
 
 One invitation goes from one LinkedIn account to one profile, with a note or without: the ledger does not tell the two apart. A comment is the same words under the same post, or under the same comment, once.
 
-**Connecting.** `@app connect gmail`, `reconnect gmail` or `connect linkedin`, as a mention or a direct message, is answered with no model: the rep is shown how their own account stands, with a Gmail sign-in link where one is needed. In a thread the agent does the same through `connect_account`. LinkedIn is connected in UniPile and pinned by the operator, so for LinkedIn it only reports.
+**Connecting.** `@app connect gmail`, `reconnect gmail` or `connect linkedin`, as a mention or a direct message, is answered with no model: the rep is shown how their own account stands, with a Gmail sign-in link where one is needed. In a thread the agent does the same through `connect_account`. LinkedIn is connected in UniPile and pinned by the operator, so for LinkedIn it only reports. `connect web` shows the rep a link that makes one browser theirs, described next.
+
+#### Research and drafts in one ask
+
+A rep can ask for research and outreach drafts together and then only review and approve the send. Both ways in start the same run, the research request with `outreach: true`, and both end in the same review, made and held by `lib/outreach-delivery.ts`.
+
+| | Slack | Account pages |
+| --- | --- | --- |
+| The ask | “research ramp.com and draft outreach”: the words ask for research and for a draft (`draftWords` in `lib/slack-account.ts`). The card offers **Research and draft outreach** beside **Research only**. | **Research and draft** beside **Research** on the entry page. |
+| Through finding the company | When the rep gave a name and the agent has to ask which company, what their words said about drafts is kept for that rep in that thread (`keepAsk` in `lib/slack-account.ts`). The card reads it when the domain arrives, as a mention that is only the domain or as the agent's `open_account_card` on “the first one”. “Research only” said since takes it back. It lasts half an hour, is used up by the card it reaches, and no other rep or thread inherits it. The agent's own `outreach: true` is asked last. | Not needed: the form takes a domain. |
+| Who and which channel | The ask as the rep wrote it is kept with the card and goes with the run as their direction for the draft (`draftsDirection` in `lib/outreach-tools.ts`): “draft an email to their CTO” reaches the drafting, which writes to the person they name where the research published that person. Where their words name only one of an email and LinkedIn, the review is of that one. | The form takes no words, so the draft is to the person the research recommends. |
+| What starts it | The rep's press on the card, a signed click. No message starts research. | The rep's press on the form, from a browser linked to them. |
+| When the drafts are ready | The rep who pressed is shown the review in the card's thread, where only they see it, by a durable step that waits for the run to close (`lib/slack-review.ts`). | That rep's account page opens the review (`lib/web-review.ts`, and `components/review-client.tsx` in the web app). |
+| The review | Recipient, the rep's own connected sender, channel and the exact saved copy. Email where one can go, otherwise the LinkedIn note. It is of the version that run's own turn saved, named by its id, and has the controls of any email's review, Edit draft among them. | The same version, with its id. The page has no editor: it offers Send, Save and Discard. |
+| Approving | The rep's signed click on the review. | The rep's press, under their browser session. |
+
+Nobody is asked a second time whether to draft or whether to review, and the press on the review is the one thing that sends. A run that saved no draft, failed or was stopped shows no review: in Slack the rep is told so in one private line. Research alone is unchanged on both.
+
+**Which version the review is of.** A version says for itself which research run's turn saved it. `save_draft` passes the session of the turn it runs in, read from Eve and never from the model, and `saveDraft` marks the version with the account's open run when that session is the run's (`run` on the draft, which is in no answer to the agent). The review after research is of that version (`draftOfRun` in `lib/outreach-delivery.ts`), handed to `prepareOffer` by its id exactly as a turn hands over the email `outreach` just returned. It is never chosen by which draft is newest or when one was saved: another thread drafting for the same account while the run is open, for the same person or another, does not change which version it is. Where another request has saved a newer version for that person since, no review is made of either and the rep is told, as for a turn. Two reps can each hold a review of the same version, each from their own mailbox and pressable by them alone, and the ledger still lets the same words reach the same address once. On the account pages a rep's edit in Slack saves a new version, so a press on the page's earlier review writes nothing and the next review is of the checked edit.
+
+**One ask, one answer.** A rep can ask for a draft in two ways before a thread has its account, and the tool answers each one way, whatever the agent passes it (`carryFor` in `lib/slack-ambient.ts`), so a draft is never offered twice or written twice. The rep's own words in the thread decide where they are on record, and the agent's `outreach` and `then` otherwise.
+
+| The rep asked for | The account | What happens |
+| --- | --- | --- |
+| Research and drafts together | Nothing to draft from, and no run at work | The card with **Research and draft outreach**. Nothing waits under it, nothing is written in the turn, and the turn ends on the card. Their press runs both, and the review follows. |
+| Research and drafts together | Has research to draft from | The plain card, and the turn goes on and writes the draft now, as for a draft asked for alone. |
+| Research and drafts together | A first run someone else started is still filling it | The card has no button to offer, so the draft waits as **Write the draft**. |
+| A draft, with nothing said of research | Any | As [above](#slack): written now where there is research, and otherwise **Write the draft** under a plain card. |
+| Either, then “research only” | Any | The plain card and no draft. |
+
+A mention that gives the domain is answered with no model, so there the card is all there is: for an account that already has research and an ask for both, it offers **Refresh and draft outreach** beside **Refresh**.
+
+**Who a browser is.** The account pages sit behind the deployment's password, which every reviewer shares, so it is never what a send is approved under. A browser is one rep's only when that rep linked it: they send the app `connect web` in Slack, where every request is signed as them, and are shown a link nobody else sees. The link's code is behind the `#`, works once and for ten minutes, and is taken when the rep presses **Link this browser** on `/link`. The agent answers with a session, kept in an `HttpOnly` cookie for a week or until the rep unlinks the browser there (`lib/rep-session.ts`). The web app never names a rep: it hands the agent the session, and the agent reads the rep from its own record. So the rep is the same Slack member on both ways in, with the Gmail sign-in and LinkedIn pin they already have. A review made in Slack cannot be pressed from the web or the other way round, a press carries an id of its own so a request sent twice writes once, and the ledger keeps the same words from reaching the same address twice whichever way asks.
 
 **An email the rep asked for is handed over as its review.** When `outreach` returns an email in a Slack turn, the agent calls `review_outreach` in that same turn with the person and `draft`, the id of the version `outreach` returned, which its answer opens with. The review is made of that version or is not made (`prepareOffer`): a draft another thread saved for somebody else at the same moment is not it, and where another request has saved a newer version for the same person, no review is made and the agent says so. So the rep has the email in front of them with its controls from the start, and never a text in the thread they have to ask about again. The review is bound to that version from the moment it is made, and every press on it is held to it. An id can pick a saved version and cannot supply one. With `more` the turn goes on for what the review does not show, such as a LinkedIn note asked for in the same message. A rep whose Gmail is not connected yet is shown the sign-in link and given the email as text. Asked later to see the email again, the agent calls the tool with the person and no id, for the latest version saved for them.
 
@@ -254,6 +288,11 @@ While an edit is being checked, and when one was saved and never came through, t
 
 | File | Responsibility |
 | --- | --- |
+| `lib/outreach-intent.ts` | Who asked for drafts with a run, and where their review is shown |
+| `lib/rep-session.ts` | The link a rep is shown in Slack, and the browser session it opens |
+| `lib/web-review.ts` | The account pages' review and press, as the rep a session names |
+| `lib/slack-review.ts`, `lib/slack-review-start.ts` | The durable step that shows the Slack review once the run has closed |
+| `test/outreach-intent.test.mjs` | Both ways in, from a new domain to the approved send, against stand-ins and a sandbox address |
 | `lib/outreach-delivery.ts` | The review as a record, the one press, the ledger, and what is known of the outcome |
 | `lib/outreach-edit.ts` | A rep's own edit of an email's review: what the editor opens on, what becomes of a submission, the check, and the review rewritten to the checked version |
 | `lib/outreach-accounts.ts` | The settings, the rep's mailbox through Vercel Connect, the rep's pinned LinkedIn account |
