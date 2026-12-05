@@ -135,13 +135,25 @@ test('Agentic tools groups findings by category and keeps unknowns', () => {
   const { cards, loose, vendorMatches } = toolResults('');
   assert.deepEqual(cards.map((card) => card.name), categories.map((c) => c.name));
   assert.equal(coveredCategories(), 3);
-  assert.deepEqual(cards[0].findings.map(([k]) => k), ['devin', 'factory']);
+  assert.deepEqual(cards[0].findings.map((tool) => tool.key), ['devin', 'factory']);
   assert.deepEqual(cards[0].checkedVendors, ['capy']);
   assert.deepEqual(cards[3].labels, ['Unknown']);
   assert.equal(cards[3].findings.length, 0);
-  assert.deepEqual(loose.map(([k]) => k), ['gateway']);
+  assert.deepEqual(loose.map((tool) => tool.key), ['gateway']);
   assert.equal(vendorMatches.length, 0);
-  assert.deepEqual(toolResults('OpenRouter').loose.map(([k]) => k), ['gateway']);
+  assert.deepEqual(toolResults('OpenRouter').loose.map((tool) => tool.key), ['gateway']);
+  // The sample saw each of its tools once. Each is a tile for its one record, which says what that record
+  // says and counts nothing, and every record is on the page under its own key.
+  const listed = [...cards.flatMap((card) => card.findings), ...loose];
+  assert.deepEqual(listed.map((tool) => tool.key).sort(), Object.keys(toolsUsed).sort());
+  for (const tool of listed) {
+    assert.deepEqual([tool.records, tool.name, tool.signal, tool.where, tool.category], [[tool.key], toolsUsed[tool.key].name, toolsUsed[tool.key].signal, undefined, toolsUsed[tool.key].category], tool.key);
+    assert.deepEqual(sample.toolObservations(tool.key), [tool.key]);
+  }
+  // Searching by a team, a status or a category finds the tool seen there, in the card it is always in.
+  assert.deepEqual(toolResults('carrier app').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Cloud agent', ['devin']]]);
+  assert.deepEqual(toolResults('in evaluation').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Cloud agent', ['factory']]]);
+  assert.deepEqual(toolResults('code review').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Code review', ['rabbit', 'greptile']]]);
   assert.equal(toolResults('cApY').vendorMatches[0][0], 'capy');
   const none = toolResults('absent');
   assert.equal(none.cards.length + none.loose.length + none.vendorMatches.length, 0);
@@ -187,7 +199,8 @@ test('a tool is drawn with its product’s logo, and with its letter when the pr
   }
   // The overview shows each confirmed tool once. The sample records each of its tools at one team, so its
   // tiles are its confirmed tools, and none has to name a team to be told from another.
-  assert.deepEqual(sample.overviewTools().map(([k]) => k), ['devin', 'factory', 'claude', 'rabbit', 'greptile']);
+  assert.deepEqual(sample.overviewTools().map((tool) => tool.key), ['devin', 'factory', 'claude', 'rabbit', 'greptile']);
+  assert.ok(sample.overviewTools().every((tool) => tool.records.length === 1 && tool.where === undefined));
   assert.deepEqual(Object.keys(toolsUsed).map((k) => sample.toolPlace(k)).filter(Boolean), []);
 });
 

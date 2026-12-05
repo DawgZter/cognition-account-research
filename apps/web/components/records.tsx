@@ -1,7 +1,7 @@
 // Rows for each kind of record, and the inspector that opens them.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type Suggestion, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
+import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type Suggestion, type TierBand, type TierCard, type TierChart, type ToolProduct } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
 import { OutreachDraft, type DraftCopy } from './outreach-client.tsx';
@@ -641,8 +641,8 @@ export function DraftLinks({ k, small, stay, keep, from }: Ctx & { k: string; sm
 
 // ---------------------------------------------------------------- Agentic tools
 // A tool is a tile wherever it is listed, on the overview and on its tab: its logo, its name, and how
-// firmly its use is known. Nothing else is written on it. What was seen, by whom and on which sources is
-// the tool's record, which the tile opens.
+// firmly its use is known. Nothing else is written on it. What was seen, at which teams and by whom, and
+// on which sources, is the tool's record, which the tile opens.
 export const ToolTiles = ({ children }: { children: ReactNode }) => <ul className="tool-tiles">{children}</ul>;
 // How firmly, in the word the record's own pill carries. `signal` sets the dot: solid for a tool in use,
 // amber for a pilot, hollow for one only named, reported or not confirmed.
@@ -652,31 +652,43 @@ const ToolState = ({ signal, children }: { signal: string; children: ReactNode }
     <span>{children}</span>
   </span>
 );
-// A tool observed at the account. `jump` is the overview's tile: the record is on the tab, which opens
-// from the top like any page change. The same tool at two teams is two tiles on the tab, and only then
-// does each name its team.
-export function ToolTile({ k, selected, keep, jump }: Ctx & { k: string; selected?: string; jump?: boolean }) {
-  const { to, toolMark, toolPlace, toolsUsed } = model();
-  const t = toolsUsed[k];
-  const href = to('tools', k, keep);
-  const on = selected === k;
-  const place = jump ? undefined : toolPlace(k);
+// A tool observed at the account, as one tile however many teams and people it was seen at. The count
+// beside its name is how many observations its record lists, and what it says of how firmly it is known
+// names the teams or people that holds for. A tool seen once shows neither. `selected` is the record open
+// in the inspector, and any observation of the tool marks its tile. `jump` is the overview's tile: the
+// record is on the tab, which opens from the top like any page change.
+export function ToolTile({ tool, selected, keep, jump }: Ctx & { tool: ToolProduct; selected?: string; jump?: boolean }) {
+  const { to, toolMark } = model();
+  const href = to('tools', tool.key, keep);
+  const on = selected != null && tool.records.includes(selected);
+  const n = tool.records.length;
+  const label = n > 1 ? `${tool.name}, ${n} observations` : undefined;
+  const name = jump ? (
+    <Link className="stretch name" href={href} prefetch={false} aria-label={label}>
+      {tool.name}
+    </Link>
+  ) : (
+    <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={on ? 'true' : undefined} aria-label={label}>
+      {tool.name}
+    </Stay>
+  );
   return (
     <li className={'tool-tile rowlink' + (on ? ' selected' : '')}>
-      <ToolLogo mark={toolMark(k)} />
+      <ToolLogo mark={toolMark(tool.key)} />
       <span className="tool-tile-body">
-        {jump ? (
-          <Link className="stretch name" href={href} prefetch={false}>
-            {t.name}
-          </Link>
+        {n > 1 ? (
+          <span className="tool-tile-name">
+            {name}
+            <span className="count" aria-hidden="true">
+              {n}
+            </span>
+          </span>
         ) : (
-          <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={on ? 'true' : undefined} aria-label={place ? t.name + ' · ' + place : undefined}>
-            {t.name}
-          </Stay>
+          name
         )}
-        <ToolState signal={t.signal}>
-          {t.signal}
-          {place && ' · ' + place}
+        <ToolState signal={tool.signal}>
+          {tool.signal}
+          {tool.where && ' · ' + tool.where}
         </ToolState>
       </span>
     </li>
@@ -1392,16 +1404,27 @@ export function SourceSheet({ k, closeHref, back }: { k: string; closeHref: stri
 
 // ------------------------------------------------ Tools, workflows and vendors
 const toolTone = (k: string) => (model().toolsUsed[k].signal === 'Pilot' ? 'amber' : k === 'devin' ? 'blue' : '');
+// The record of one observation of a tool: what was seen at one team, or of one person's own use, and the
+// sources for it. A tool seen more than once lists every observation above that, each with where it was
+// made and how firmly it is known there, and the open one marked. Choosing another swaps the record in
+// place and leaves the keyboard on the list. `keys` are the tools the tab lists, each by the record its
+// tile opens, so the stepper moves from tool to tool whichever observation is open.
 export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: string[] }) {
-  const { evidence, hasRecord, people, to, toolMark, toolsUsed, workflows } = model();
+  const { evidence, hasRecord, people, to, toolMark, toolObservations, toolPlace, toolsUsed, workflows } = model();
   const t = toolsUsed[k],
     first = t.evidence[0],
     post = t.feedbackPost && evidence[t.feedbackPost];
   const at = (key: string) => to('tools', key, keep);
   const source = (key: string) => to('tools', k, { ...keep, evidence: key });
   const used = Object.entries(workflows).filter(([, w]) => w.tools.includes(k));
+  const seen = toolObservations(k);
   return (
-    <Sheet closeHref={to('tools', null, keep)} focusKey={'tool:' + k} kind={t.category} steps={<SheetStepper keys={keys} k={k} href={at} />}>
+    <Sheet
+      closeHref={to('tools', null, keep)}
+      focusKey={'tool:' + seen[0]}
+      kind={t.category}
+      steps={<SheetStepper keys={keys} k={keys.find((key) => seen.includes(key)) ?? k} href={at} />}
+    >
       <div className="sheet-head">
         {/* The record opens on the mark its tile carries. What the tile leaves out starts under it. */}
         <div className="sheet-id">
@@ -1417,6 +1440,20 @@ export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: stri
           <CopyLink />
         </div>
       </div>
+      {seen.length > 1 && (
+        <SheetSec title="Observations" n={seen.length}>
+          <ul className="sheet-card">
+            {seen.map((key) => (
+              <li className={'rel rowlink use' + (key === k ? ' selected' : '')} key={key}>
+                <Stay className="stretch rel-title" href={at(key)} swap aria-current={key === k ? 'true' : undefined}>
+                  {toolPlace(key) ?? 'Team not stated'}
+                </Stay>
+                <ToolState signal={toolsUsed[key].signal}>{toolsUsed[key].signal}</ToolState>
+              </li>
+            ))}
+          </ul>
+        </SheetSec>
+      )}
       <SheetFields
         rows={[
           ...t.details.map(([label, value]: [string, any]): Row => [

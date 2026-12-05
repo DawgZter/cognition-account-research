@@ -38,6 +38,15 @@
 .rel > a.link {
   align-self: flex-start;
 }
+/* A tool's observations, in its record: where each was made, and how firmly it is known there. The open
+   one is marked as a selected row is, and stays marked under the pointer. */
+.rel.use .tool-state {
+  flex: none;
+}
+.rel.rowlink.selected {
+  --muted: #666;
+  background: #f6f6f6;
+}
 /* The draft's recipient, with its verified status at the end of the row. It drops under a long address. */
 .sheet-to {
   display: flex;
@@ -122,6 +131,22 @@
 }
 .tool-tile .name {
   line-height: 18px;
+}
+/* A tool seen at several teams or people carries how many beside its name, as a heading carries its count. */
+.tool-tile-name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.tool-tile-name .name {
+  min-width: 0;
+}
+.tool-tile-name .count {
+  flex: none;
+  margin-left: 0;
+  font-size: 12px;
+  line-height: 16px;
 }
 .tool-state {
   display: flex;

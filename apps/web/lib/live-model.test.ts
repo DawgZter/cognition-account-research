@@ -558,12 +558,19 @@ test('one person’s own use of a tool is drawn as theirs and never as a team’
   assert.deepEqual([s.toolsUsed['second-agent--personal-mae'].signal, s.toolsUsed['second-agent--personal-mae'].details[0]], ['Experimenting', ['Scope', 'One person’s own use']]);
   // The team's record of the same tool reads as a team's, as it always did.
   assert.deepEqual([s.toolsUsed['terminal-agent--platform'].signal, s.toolsUsed['terminal-agent--platform'].details[0]], ['In use', ['Team', 'Platform']]);
-  // At the same level a team's record comes before one person's, so the overview's one tile for the tool
-  // is the team's. On the tab the two tiles say which is which.
+  // At the same level a team's record comes before one person's, so the tool's one tile opens the team's
+  // and says the tool is in use at that team. Her own use is the second observation in its record.
   const order = s.confirmedTools().map(([k]) => k);
   assert.ok(order.indexOf('terminal-agent--platform') < order.indexOf('terminal-agent--personal-mae'));
-  assert.ok(s.overviewTools().some(([k]) => k === 'terminal-agent--platform') && !s.overviewTools().some(([k]) => k === 'terminal-agent--personal-mae'));
+  const terminal = s.overviewTools().find((tool) => tool.name === 'Terminal agent')!;
+  assert.deepEqual([terminal.key, terminal.records, terminal.signal, terminal.where], ['terminal-agent--platform', ['terminal-agent--platform', 'terminal-agent--personal-mae'], 'In use', 'Platform']);
+  assert.ok(!s.overviewTools().some((tool) => tool.key === 'terminal-agent--personal-mae'));
   assert.deepEqual([s.toolPlace('terminal-agent--platform'), s.toolPlace('terminal-agent--personal-mae'), s.toolPlace('second-agent--personal-mae')], ['Platform', 'Mae Jemison', undefined]);
+  // A tool only she is trying is a tile for that one record, under the label for one person's trial and
+  // with no team beside it. Searching the tab by her name finds both tools, each opening on her own record.
+  const second = s.overviewTools().find((tool) => tool.name === 'Second agent')!;
+  assert.deepEqual([second.key, second.records, second.signal, second.where], ['second-agent--personal-mae', ['second-agent--personal-mae'], 'Experimenting', undefined]);
+  assert.deepEqual(s.toolResults('mae jemison').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Coding agent', ['terminal-agent--personal-mae', 'second-agent--personal-mae']]]);
   // No record of hers reads as “In use” or “Evaluating”, the words for a team.
   for (const id of ['terminal-agent--personal-mae', 'second-agent--personal-mae']) assert.ok(!['In use', 'Pilot', 'Evaluating'].includes(s.toolsUsed[id].signal), id);
 
@@ -612,13 +619,21 @@ test('agentic tools are one record per tool and team, labelled by how far their 
   assert.deepEqual(s.toolsUsed['cloud-agent--not-stated'].details[0], ['Team', null]);
   // The tab is headed by the same categories for every researched account, also the ones nothing was found in.
   assert.deepEqual(s.categories.map((category: any) => category.name), ['Cloud agent', 'Coding agent', 'Code review', 'Workflow automation']);
-  assert.deepEqual([s.coveredCategories(), s.toolResults('').cards.map((card) => card.findings.length)], [2, [2, 1, 0, 0]]);
-  // Searching the tab by a team finds the tool at that team, and not the same tool where no team is stated.
-  assert.deepEqual(s.toolResults('platform').cards.map((card) => [card.name, card.findings.map(([k]) => k)]), [['Cloud agent', ['cloud-agent--platform']]]);
+  // The tab lists a tool once, in one card, however many records it has: the trial's two are one tile.
+  assert.deepEqual([s.coveredCategories(), s.toolResults('').cards.map((card) => card.findings.length)], [2, [1, 1, 0, 0]]);
+  // Searching the tab by a team finds the tool seen at that team, and its tile then opens that record.
+  assert.deepEqual(s.toolResults('platform').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Cloud agent', ['cloud-agent--platform']]]);
   assert.equal(s.hasRecord('tools', 'comparisons'), false);
-  // The overview shows a tool once, by the record known most firmly. On the tab its two records are two
-  // tiles, and the one whose sources name a team says which. A tool recorded once names no team.
-  assert.deepEqual(s.overviewTools().map(([k]) => k), ['cloud-agent--not-stated', 'cursor-like--company-wide']);
+  // The overview shows the same tiles: a tool once, opening the record known most firmly. That record
+  // states no team here, so the tile names none, and it never borrows the team of the pilot beside it.
+  assert.deepEqual(s.overviewTools().map((tool) => [tool.key, tool.records, tool.signal, tool.where]), [
+    ['cloud-agent--not-stated', ['cloud-agent--not-stated', 'cloud-agent--platform'], 'In use', undefined],
+    ['cursor-like--company-wide', ['cursor-like--company-wide'], 'Reported', undefined],
+  ]);
+  // Either record opens the tool's record, which lists both in the same order. In that list the one
+  // whose sources name a team says which, and a tool recorded once has no list.
+  for (const k of ['cloud-agent--platform', 'cloud-agent--not-stated']) assert.deepEqual(s.toolObservations(k), ['cloud-agent--not-stated', 'cloud-agent--platform']);
+  assert.deepEqual(s.toolObservations('cursor-like--company-wide'), ['cursor-like--company-wide']);
   assert.deepEqual(['cloud-agent--platform', 'cloud-agent--not-stated', 'cursor-like--company-wide'].map((k) => s.toolPlace(k)), ['Platform', undefined, undefined]);
   // A tool is drawn with its mark. Neither name here is a product the app knows, and no logo client is
   // configured, so each shows the first letter of its name. The vendor the record states is kept.
