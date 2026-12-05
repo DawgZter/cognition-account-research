@@ -50,18 +50,16 @@ import {
 // When a finding stops standing, which one leads, and whether a saved reason to write now is still
 // carried by what it was recorded on: the agent's own rule, word for word.
 import { leadOf, ranked, rankedLead, reasonStands, retiredSupport } from './finding-end.ts';
-import { holderKey, independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
+import { holderKey, independent, outreachPostWithheld, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
-import { logoUrl } from './tool-logos.ts';
+import { domainLogo, logoClient } from './domain.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
+// The logo is decided from the domain alone (lib/domain.ts), so the entry form can show the same one while
+// the domain is still being typed.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
-  // Use the sites’ own favicons where Logo Link supplies a wordmark.
-  const domain = account.domain.toLowerCase().replace(/^www\./, '');
-  if (domain === 'chainguard.dev') return { logo: '/chainguard-icon.png' };
-  if (domain === 'turso.tech') return { logo: '/turso-icon.png' };
-  const logo = logoUrl(account.domain);
+  const logo = domainLogo(account.domain, logoClient());
   return logo ? { logo } : { letter: initials(displayName(account)).slice(0, 1) };
 }
 
@@ -173,13 +171,15 @@ export function orderFindings(signals: Signals | undefined, nowMs: number, named
 }
 
 // Whether a saved recommendation is one the page draws at all, before its reason to write now is read:
-// its person is published, no finding it rests on is withheld, and none it was written from has been
-// retired. It is the same three checks the Recommended outreach block is drawn by (shownOutreach, below).
+// its person is published, no finding it rests on is withheld, every post it links stands as that
+// person's, and no finding it was written from has been retired. They are the checks the Recommended
+// outreach block is drawn by (shownOutreach, below).
 const adviceDrawn = (account: LiveAccount, saved: Outreach | undefined | null): saved is Outreach =>
   Boolean(
     saved &&
       account.people[saved.person]?.publishedAt &&
       !outreachWithheld(saved, withheldRecords(account.signals, account.x?.handles, account.people)) &&
+      !outreachPostWithheld(saved, account.x?.handles, account.people) &&
       !retiredSupport(saved, account.signals?.findings, account.signals?.retired).length,
   );
 // Who the record says to start with. A recommendation recorded with its comparison is the account's one
@@ -481,13 +481,30 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   // again if the finding is published again, and replaced when the agent records one. A suggestion that
   // cites no finding was written without one and is drawn as it always was. With no suggestion drawn for a
   // person, the page offers no draft to them.
+  //
+  // A suggestion can link posts its person wrote, which explain it. Each was saved whole with the
+  // suggestion, from the agent's verified copy, so it is drawn from the suggestion itself and needs no
+  // list of posts: where it was posted, the day, its own words, and the address it opens. One that links a
+  // post which does not stand as that person's today is not drawn at all, since its note was written from
+  // that post as their own words: the handle is a candidate, is held for somebody else or is not held.
+  // That is the agent's rule again (outreachPostWithheld in lib/x-authorship.ts), and the saved record is
+  // untouched. Only an https address is made a link. `posts` is set only when there is one to draw, so a
+  // suggestion that links none is what it always was.
+  const linkedPost = (post: NonNullable<Outreach['posts']>[number]) => {
+    const when = stated(post.date, '', readDay);
+    const named = /^x\.com\/([A-Za-z0-9_]{1,15})\/status\/\d+/i.exec(post.canonical)?.[1];
+    const on = named ? 'x' : /(^|\.)linkedin\.com\//i.test(post.canonical) ? 'linkedin' : '';
+    return { url: post.url, on, handle: named && named.toLowerCase() !== 'i' ? '@' + named : undefined, date: when.date, when: when.when, quote: post.passage };
+  };
   const shownOutreach = (saved: Outreach | undefined | null) => {
     if (!saved || !published.has(saved.person) || outreachWithheld(saved, withheld)) return null;
+    if (outreachPostWithheld(saved, account.x?.handles, account.people)) return null;
     if (retiredSupport(saved, account.signals?.findings, account.signals?.retired).length) return null;
     const basis = saved.whyNowBasis;
     const closed = Boolean(basis && held?.findings.some((finding) => finding.id === basis.finding && isResolved(finding)));
     const whyNow = !closed && reasonStands(basis, nowMs) ? saved.whyNow : undefined;
-    return { person: saved.person, text: saved.message, whyNow, signals: (saved.findings ?? []).filter((key) => signalRecords[key]) };
+    const posts = (Array.isArray(saved.posts) ? saved.posts : []).filter((post) => typeof post.passage === 'string' && post.passage && typeof post.url === 'string' && /^https:\/\/\S+$/.test(post.url)).map(linkedPost);
+    return { person: saved.person, text: saved.message, whyNow, signals: (saved.findings ?? []).filter((key) => signalRecords[key]), ...(posts.length ? { posts } : {}) };
   };
   const outreach = shownOutreach(account.outreach);
   // The suggestions kept beside it, in the order saved, which is the order they were ranked in. How many

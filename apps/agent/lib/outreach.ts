@@ -1,7 +1,7 @@
 // Outreach drafts and the feedback on them. The outreach specialist calls these through its tools, and
 // only when a rep asked for drafts: nothing in a research run reaches this module unless the rep asked.
 //
-// Seven rules hold in code, whatever a model writes:
+// Eight rules hold in code, whatever a model writes:
 //
 //   A direction is not feedback.  What a rep asks of one draft and what a rep wants held for later drafts
 //     arrive in different fields, and the route keeps which it was (openRequest). While a request is open
@@ -46,6 +46,15 @@
 //     A version saved before this rule is under it too: it is shown and sent only where its own record
 //     shows the review of every part, and otherwise once it has been brought through like any other.
 //
+//   No message goes out with an em dash.  Prose is told so with every request (lib/prose.ts), and being
+//     told is not the rule: the text is read at each place words can come in or go out (emDashIn). A
+//     draft that holds one is not saved, a rewrite from Prose that holds one is refused like one that
+//     changed a figure, a corrected rewrite that holds one is not kept, and the copy of a version that
+//     holds one, as a version saved before this rule may, is not put in a review to send. That is the
+//     subject, the email body, which a reply is sent as too, and the LinkedIn text in each of its uses.
+//     A link and an email address are not read for it, and nothing is ever replaced in a text: copy
+//     that breaks the rule is written again, by the specialist or not at all.
+//
 // Nothing here sends a message, and nothing here writes to the account record. Drafts and notes are their
 // own documents beside the accounts: outreach/<domain>.json, which also holds the requests, and
 // outreach/feedback.json. The web draft dialog reads the first. Slack delivery reads the saved draft
@@ -56,7 +65,7 @@ import { dirname, join } from 'node:path';
 import { normalizeDomain, releaseId } from './domain.ts';
 import { MONTHS } from './finding-end.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
-import { PROSE, proseRewrite, proseStatus, type CopyKind, type ProseDeps } from './prose.ts';
+import { PROSE, emDashIn, proseRewrite, proseStatus, unsendable, type CopyKind, type ProseDeps } from './prose.ts';
 import { findingTiming, latestDate, leadFinding, namedLead, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
@@ -149,8 +158,12 @@ export type OutreachRequest = {
   id: string;
   at: string;
   // Which field the caller used: `note` asks something of one draft, `feedback` is kept for later ones.
-  // It is never worked out from the words.
-  kind: 'draft' | 'feedback';
+  // It is never worked out from the words. `revision` is neither: the rep edited the email themselves in
+  // Slack, the edit is already saved as a version (saveRevision), and the turn only brings it through.
+  kind: 'draft' | 'feedback' | 'revision';
+  // A revision only: the review the rep edited from (outreach-offers/<id>), which is redrawn when the
+  // turn ends. Never a person, an address or a word of the copy.
+  offer?: string;
   person?: string;
   // The rep's words as posted: the direction for this draft, or the feedback.
   words?: string;
@@ -331,6 +344,9 @@ export function keepsFacts(original: string, rewrite: string, protect: string[] 
   if (after.length && after.filter((word) => !base.has(word)).length / after.length > 0.4) return 'it says something else';
   return null;
 }
+// Why a text cannot go out as it is punctuated, or null when it can (emDashIn in lib/prose.ts).
+const EM_DASH = 'it uses an em dash (—), and no message goes out with one';
+const dashed = (text: string) => (emDashIn(text) ? EM_DASH : null);
 const overLimit = (kind: CopyKind, text: string) =>
   kind === 'email'
     ? words(text) > LIMITS.emailWords
@@ -437,6 +453,9 @@ const findingDate = (finding: Finding) => finding.date ?? latestDate(finding.sou
 // Everything a cited finding says, for checking the copy's figures against.
 const findingText = (finding: Finding) => [finding.title, finding.summary, finding.unknown, finding.date, finding.team, ...finding.sources.flatMap((source) => [source.passage, source.date, source.title])].filter(Boolean).join(' ');
 const companyText = (account: Account) => [account.identity.name, account.identity.headcount, account.identity.foundedYear, account.identity.summary, account.identity.description].filter(Boolean).join(' ');
+// Every figure a piece of copy may state: the company's own facts, the contact's title, the findings the
+// copy cites and the one proof quoted. A draft and a rep's own edit of one are held to the same set.
+const groundsOf = (account: Account, person: Person, cites: Finding[], quote?: string) => numbers([companyText(account), person.title, ...cites.map(findingText), quote ?? ''].join(' '));
 const researched = (account: Account | null): account is Account => account?.identity.status === 'resolved';
 const NOT_RESEARCHED = (domain: string) => `No research is saved for ${domain}. Drafts are written from a researched account, so research it first.`;
 // A brief is read, and a draft written, on any day after the research. How each finding stands on that
@@ -465,6 +484,8 @@ const ASKED = {
     'The rep’s direction for this one draft, in their words. Follow it in this draft as far as the findings and Cognition’s knowledge support it. It is not feedback: do not call record_feedback with it.',
   plain: 'The rep asked for a draft and added nothing. No feedback was given: do not call record_feedback.',
   feedback: 'The rep gave this as feedback on a draft. Keep it with record_feedback in exactly these words, then redraft. Nothing else the rep said is feedback.',
+  revision:
+    'The rep edited the email themselves, and their edit is saved as the latest version, which is `lastDraft`. The words are the rep’s own. Write no draft and call save_draft for nothing. Call polish_draft for that version and settle what it returns with review_polish, comparing the rewrite with the rep’s text and the cited evidence. Nothing here is feedback: do not call record_feedback.',
 } as const;
 const NOT_FEEDBACK =
   'Not kept. The rep asked for a draft here and gave no feedback, so nothing in this request is feedback. What the rep added is a direction for this one draft: follow it in the copy as far as the findings and Cognition’s knowledge support it, keep nothing, and go on to read the brief and draft.';
@@ -493,14 +514,14 @@ function postedAs(asked: OutreachRequest[], text: string, person?: string) {
 //
 // A request belongs to the session it is sent to, which is the account's session on the release that
 // took the post. `release` is that release, and is given only where a test stands in for another one.
-type Ask = { recommendationKey?: string; kind: OutreachRequest['kind']; person?: string; words?: string; release?: string };
+type Ask = { recommendationKey?: string; kind: OutreachRequest['kind']; person?: string; words?: string; release?: string; offer?: string };
 // Adds a request to the document it is handed, under the next id.
 function addRequest(doc: DraftsDoc, ask: Ask): OutreachRequest {
   const held = doc.requests ?? [];
   const release = ask.release ?? releaseId();
   const number = Math.max(0, ...held.map((entry) => Number(entry.id.replace(/^request-/, '')) || 0)) + 1;
   const words = line(ask.words).slice(0, 400);
-  const request: OutreachRequest = { id: 'request-' + number, at: now(), kind: ask.kind, ...(ask.recommendationKey ? { recommendationKey: ask.recommendationKey, proseRequired: true } : {}), ...(ask.person ? { person: ask.person } : {}), ...(words ? { words } : {}), ...(release ? { release } : {}), status: 'open', drafts: [] };
+  const request: OutreachRequest = { id: 'request-' + number, at: now(), kind: ask.kind, ...(ask.offer ? { offer: ask.offer } : {}), ...(ask.recommendationKey ? { recommendationKey: ask.recommendationKey, proseRequired: true } : {}), ...(ask.person ? { person: ask.person } : {}), ...(words ? { words } : {}), ...(release ? { release } : {}), status: 'open', drafts: [] };
   doc.requests = [...held, request].slice(-REQUESTS_KEPT);
   return request;
 }
@@ -604,12 +625,17 @@ export async function outreachBrief(domain: string, personKey?: string, nowMs = 
     ...(proseStatus().ready ? {} : { noProse: NO_PROSE(proseStatus().via) }),
     // What the rep posted to the outreach route, when that is how this turn began: their words as the
     // server took them, and whether they ask something of this one draft or are feedback to keep.
-    ...(asked.length ? { asked: asked.map((request) => ({ kind: request.kind, person: request.person, words: request.words, read: request.kind === 'feedback' ? ASKED.feedback : request.words ? ASKED.direction : ASKED.plain })) } : {}),
+    ...(asked.length ? { asked: asked.map((request) => ({ kind: request.kind, person: request.person, words: request.words, read: request.kind === 'feedback' ? ASKED.feedback : request.kind === 'revision' ? ASKED.revision : request.words ? ASKED.direction : ASKED.plain })) } : {}),
     company: { name: account.identity.name, industry: account.identity.industry, headcount: account.identity.headcount, does: account.identity.summary ?? account.identity.description },
     contact: { key: person.key, firstName: person.firstName, ...contactOf(person, domain), role: person.buyingRole?.label, roleBasis: person.buyingRole?.basis, context: person.relevance, team: person.team },
     // The account agent's note to the rep on who to write to and what to raise. A brief is read on any
     // later day, so a saved reason to write now comes with it only while it still rests on current
     // evidence. Otherwise the brief says it is withheld, and a draft gives no reason of that kind.
+    // The posts this person's recommendation links come with it, as `recommended.posts`: what they wrote
+    // themselves, saved from the record's verified copy, each with its address, day and words. They are
+    // the note's own supporting sources, so the draft reads the person's words and not only the note's
+    // account of them. Nothing else about a draft changes: it still cites a published finding, and every
+    // check on saving one is as it was.
     recommended,
     findings: findings.map((finding, index) => ({
       id: finding.id,
@@ -688,6 +714,8 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   if (!email.subject || !email.body || !linkedin) throw new Error('A draft is an email, with a subject and a body, and a LinkedIn note. Give all three.');
   const copy = [email.subject, email.body, linkedin].join('\n');
   if (PLACEHOLDER.test(copy)) throw new Error('The copy still has a placeholder in it. Fill it from the brief or take the sentence out.');
+  // The subject, the body and the note alike. Said here, before anything is saved or sent to Prose.
+  if (emDashIn(copy)) throw new Error('The copy uses an em dash (—), and no message goes out with one. Write a comma, a full stop or the words the sentence needs in its place, in the subject, the email and the LinkedIn note, and save again.');
   if (words(email.subject) > LIMITS.subjectWords) throw new Error(`The subject is ${words(email.subject)} words and the limit is ${LIMITS.subjectWords}.`);
   const long = overLimit('email', email.body) ?? overLimit('linkedin', linkedin);
   if (long) throw new Error(long[0].toUpperCase() + long.slice(1) + '.');
@@ -728,7 +756,7 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   const replaced = supersededBy(quote, current.updates);
   if (replaced) throw new Error(replacedBy(replaced));
   // Feedback is not among the grounds: a note can ask for a number and still cannot supply one.
-  const grounds = numbers([companyText(account), person.title, ...held.filter((finding) => cited.includes(finding.id)).map(findingText), proof?.quote ?? ''].join(' '));
+  const grounds = groundsOf(account, person, held.filter((finding) => cited.includes(finding.id)), proof?.quote);
   const loose = numbersIn(copy).filter((figure) => !grounds.includes(figure));
   if (loose.length) throw new Error(`These figures are in the copy and in nothing it cites: ${loose.join(', ')}. Cite the finding or quote the proof that states each one, or leave it out.`);
   // The day a cited source was published stays out of the copy, unless the specialist says why this
@@ -790,6 +818,129 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
     ...stands,
     note: `Saved as version ${saved.version}. Nothing was sent. ${stands.note}`,
   };
+}
+
+// ---------------------------------------------------------------- A rep's own edit
+// A rep can edit the email themselves, in the review Slack shows them (lib/outreach-edit.ts). Their text
+// is a new wording like any other, and the rule that every version goes through the server's checks, Prose
+// and the review covers it too: it is saved here by saveDraft itself, as the next version, so nothing a rep
+// types is ever the copy for having been typed by a rep.
+//
+// Only the email is theirs to change. Everything else is the version they edited from, read from the
+// record: the person, the findings it cites, the one proof it quotes, the feedback it followed, and the
+// LinkedIn copy they were shown. The proof was held against Cognition's knowledge when that version was
+// saved, and its record says where it was found, so it is the one text a proof may be quoted from here. An
+// update that has changed or retired it since still refuses it.
+//
+// `problemsIn` is what can be said of an edit with no record read, so a rep is told in the editor at once.
+// The rest needs the account: a figure nothing cited states, and the day a cited source was published.
+// Each is said in the rep's terms and names the field it is in.
+export type EditProblem = { field: 'subject' | 'body'; text: string };
+export type EmailEdit = { subject?: string; body: string };
+// An edit as a version would hold it: the subject on one line, the body with its paragraphs and no stray
+// spacing. What a rep typed is compared with the saved copy only after this.
+export const tidyEdit = (edit: EmailEdit): EmailEdit => ({ ...(edit.subject === undefined ? {} : { subject: line(edit.subject) }), body: copyOf(edit.body) });
+// What a rep is told of an em dash in a field they can change, after the field's name.
+const NO_DASH = 'uses an em dash (—), and no message goes out with one. Write a comma, a full stop or the words the sentence needs in its place.';
+const figures = (found: string[]) => `${found.length === 1 ? 'This figure is' : 'These figures are'} not in anything this email cites, so ${found.length === 1 ? 'it' : 'they'} cannot be checked: ${found.join(', ')}. Take ${found.length === 1 ? 'it' : 'them'} out, or ask for a new draft that cites the source.`;
+export function problemsIn(edit: EmailEdit): EditProblem[] {
+  const problems: EditProblem[] = [];
+  const body = copyOf(edit.body);
+  if (edit.subject !== undefined) {
+    const subject = line(edit.subject);
+    if (!subject) problems.push({ field: 'subject', text: 'Give the email a subject.' });
+    else if (words(subject) > LIMITS.subjectWords) problems.push({ field: 'subject', text: `The subject is ${words(subject)} words. The limit here is ${LIMITS.subjectWords}.` });
+    else if (PLACEHOLDER.test(subject)) problems.push({ field: 'subject', text: 'A placeholder is still in the subject. Fill it in or take it out.' });
+    // No message goes out with an em dash, the subject included. It is said under the field, for the rep
+    // to write what the sentence needs. Nothing they typed is ever replaced for them.
+    else if (emDashIn(subject)) problems.push({ field: 'subject', text: 'The subject ' + NO_DASH });
+  }
+  if (!body) problems.push({ field: 'body', text: 'The email has no text.' });
+  else if (words(body) > LIMITS.emailWords) problems.push({ field: 'body', text: `The email is ${words(body)} words. The limit here is ${LIMITS.emailWords}.` });
+  else if (PLACEHOLDER.test(body)) problems.push({ field: 'body', text: 'A placeholder is still in the text. Fill it in or take it out.' });
+  else if (emDashIn(body)) problems.push({ field: 'body', text: 'The email ' + NO_DASH });
+  else {
+    // What is never sent anywhere to be reworded (lib/prose.ts): an address, a number to call, a key, notes.
+    const held = unsendable(body);
+    if (held) problems.push({ field: 'body', text: `The email ${held.replace(/^the copy /, '')}, and such text is not passed on to be checked. Take it out.` });
+  }
+  return problems;
+}
+
+//   saved       the edit is the latest version. `ready` says whether it already has copy to show: Prose
+//               answered and left nothing to review. Otherwise `processing` says what it waits for
+//   refused     nothing was saved. `problems` name the fields, and `why` is the same in one sentence
+//   superseded  nothing was saved: the version the rep edited from is no longer the latest one
+//   unavailable nothing was saved: an edit cannot be checked on this server just now
+export type Revised =
+  | { ok: true; draft: string; person: string; recommendationVersion?: string; recommendationKey?: string; processing: Processing['state']; ready: boolean; detail?: string }
+  | { ok: false; reason: 'refused' | 'superseded' | 'unavailable'; why: string; problems?: EditProblem[] };
+const NEWER = 'A newer draft was saved after this review was made, so your edit was not saved over it. Nothing was changed. Ask for the review again.';
+const NOT_SAVED = 'Your edit could not be saved as a new version, so nothing was changed. Ask for a new draft.';
+// `from.draft` is the version the rep was shown. `from.own` is a version an earlier edit of theirs from
+// the same review was saved as, which may stand between that one and the next.
+export async function saveRevision(domain: string, from: { draft: string; own?: string }, edit: EmailEdit, deps: { nowMs?: number; prose?: ProseDeps } = {}): Promise<Revised> {
+  const no = (reason: Extract<Revised, { ok: false }>['reason'], why: string, problems?: EditProblem[]): Revised => ({ ok: false, reason, why, ...(problems?.length ? { problems } : {}) });
+  const early = problemsIn(edit);
+  if (early.length) return no('refused', early[0].text, early);
+  if (!proseStatus(deps.prose?.env).ready) return no('unavailable', 'Edits cannot be checked on this server just now, so nothing was changed.');
+  const account = await readAccount(domain);
+  if (!researched(account)) return no('superseded', NEWER);
+  const drafts = await draftsOf(domain, account);
+  const base = drafts.find((draft) => draft.id === from.draft);
+  const latest = base ? latestFor(drafts, base.person) : undefined;
+  const person = base ? account.people[base.person] : undefined;
+  // What the rep edited is what they were shown: a version that has come through, to a person still on
+  // the page, with nothing saved over it but their own earlier edit.
+  if (!base || !latest || !person?.publishedAt || !processingOf(base).ready || (latest.id !== from.draft && latest.id !== from.own)) return no('superseded', NEWER);
+  const version = base.recommendationKey ? standingOutreach(account, deps.nowMs, person.key)?.version : undefined;
+  if (base.recommendationKey && (!version || !forStandingAdvice(base, account))) return no('superseded', 'The recommendation this draft was written for has changed, so your edit was not saved. Ask for a new draft.');
+
+  const shown = copyOfDraft(base);
+  const subject = edit.subject === undefined ? base.email.subject : line(edit.subject);
+  const body = copyOf(edit.body);
+  // The parts of the version the rep cannot change here go into the next one as they are: the LinkedIn
+  // copy, and the draft's own subject where the email is a reply. A version saved before the rule may
+  // hold an em dash in one of them. The editor has no field to say that under and nothing is ever
+  // replaced in copy, so the edit is not saved and the rep is told what stands in the way.
+  if (emDashIn(shown.linkedin) || (edit.subject === undefined && emDashIn(subject)))
+    return no('superseded', `The draft this review was made from uses an em dash (—) in ${emDashIn(shown.linkedin) ? 'its LinkedIn copy' : 'its subject'}, which is not edited here, and no message goes out with one. Nothing was changed. Ask for a new draft.`);
+  const cites = readableFindings(account).filter((finding) => base.findings.includes(finding.id));
+  const grounds = groundsOf(account, person, cites, base.proof?.quote);
+  const problems: EditProblem[] = [];
+  for (const [field, text] of [['subject', subject], ['body', body]] as const) {
+    const loose = numbersIn(text).filter((figure) => !grounds.includes(figure));
+    if (loose.length) problems.push({ field, text: figures(loose) });
+  }
+  const days = base.sourceDates ? [] : sourceDaysIn([subject, body].join('\n'), cites, deps.nowMs ?? Date.now());
+  if (days.length) problems.push({ field: days.some((day) => subject.includes(day)) ? 'subject' : 'body', text: `The email gives the day a source was published (${days.map((day) => `“${day}”`).join(', ')}). Say what the source says and leave the day out, or ask for a draft that gives the date.` });
+  if (problems.length) return no('refused', problems[0].text, problems);
+
+  const notes = (await notesOf()).filter((note) => applies(note, domain));
+  try {
+    const saved = await saveDraft(
+      domain,
+      {
+        person: person.key,
+        ...(version ? { recommendationVersion: version } : {}),
+        email: { subject, body },
+        linkedin: shown.linkedin,
+        findings: base.findings,
+        ...(base.proof ? { proof: { quote: base.proof.quote } } : {}),
+        feedback: base.feedback.filter((id) => notes.some((note) => note.id === id)),
+        ...(base.sourceDates ? { sourceDates: base.sourceDates } : {}),
+      },
+      { knowledge: base.proof ? [{ source: base.proof.source, ...(base.proof.snapshot ? { snapshot: base.proof.snapshot } : {}), text: base.proof.quote }] : [], nowMs: deps.nowMs, prose: deps.prose },
+    );
+    return { ok: true, draft: saved.id, person: person.key, ...(version ? { recommendationVersion: version } : {}), ...(base.recommendationKey ? { recommendationKey: base.recommendationKey } : {}), processing: saved.processing, ready: Boolean(saved.copy), ...(saved.detail ? { detail: saved.detail } : {}) };
+  } catch (error) {
+    // A cancelled request stops like any other work. Any other refusal wrote nothing. What saveDraft says
+    // of the copy itself is plain enough for a rep. What it says to the specialist, in tool names, is not.
+    if (deps.prose?.signal?.aborted) throw error;
+    const said = String((error as Error)?.message ?? error).replace(/\s+/g, ' ').trim();
+    console.error('A rep’s edit was not saved: ' + said.slice(0, 200));
+    return no('refused', /read_brief|save_draft|sourceDates|recommendation|by the id|by their key/i.test(said) || !said ? NOT_SAVED : said.slice(0, 300));
+  }
 }
 
 // ---------------------------------------------------------------- Feedback
@@ -950,7 +1101,8 @@ async function askProse(copy: Record<CopyKind, string>, kinds: readonly CopyKind
     const answer = answers[index];
     if (!answer.ok) return void (parts[kind] = { result: answer.cause === 'no_answer' ? 'failed' : 'skipped', reason: answer.reason });
     const text = copyOf(answer.text);
-    const problem = keepsFacts(copy[kind], text, protect) ?? overLimit(kind, text);
+    // Prose was told to use no em dash. Whether it did is read here, on what it returned.
+    const problem = keepsFacts(copy[kind], text, protect) ?? overLimit(kind, text) ?? dashed(text);
     if (problem) parts[kind] = { result: 'refused', reason: `${PART[kind]} is kept as written, because in the rewrite ${problem}.` };
     else if (text === copy[kind]) parts[kind] = { result: 'unchanged' };
     else {
@@ -1106,10 +1258,14 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
     if (part.decision === 'refine') {
       const text = copyOf(part.text);
       if (!text) throw new Error('To refine, give the corrected text.');
-      const problem = keepsFacts(written(draft, kind), text, protect) ?? overLimit(kind, text);
+      const problem = keepsFacts(written(draft, kind), text, protect) ?? overLimit(kind, text) ?? dashed(text);
       if (problem) throw new Error(`The corrected ${kind === 'email' ? 'email body' : 'LinkedIn note'} is not kept, because ${problem}. Correct it against the draft as written, or decline.`);
       settled[kind] = text;
-    } else if (part.decision === 'accept') settled[kind] = offered;
+    } else if (part.decision === 'accept') {
+      // A rewrite that has waited since before the rule was read for an em dash by nobody.
+      if (emDashIn(offered)) throw new Error(`The rewrite of the ${kind === 'email' ? 'email body' : 'LinkedIn note'} is not accepted as it is, because ${EM_DASH}. Refine it with the em dash written out, or decline.`);
+      settled[kind] = offered;
+    }
     decisions[kind] = { decision: part.decision, reason: reason.slice(0, 300) };
   }
   const texts: Texts = { ...(before.email ? { email: before.email } : {}), ...(before.linkedin ? { linkedin: before.linkedin } : {}), ...settled };
@@ -1181,7 +1337,11 @@ export async function latestDraft(domain: string, personKey?: string) {
   if (!forStandingAdvice(draft, account)) return { ready: false as const, note: `The latest draft to ${draft.to.name} is not sent. ${STALE_ADVICE} Have outreach write one from the recommendation as it stands now, and give the rep the draft it returns.` };
   const stands = processingOf(draft);
   if (!stands.ready) return { ready: false as const, note: `The latest draft to ${draft.to.name} has not been through Prose and its review, so it has no copy to send. ${stands.note} Have outreach bring it through first, which asks Prose again, and give the rep the draft it returns.` };
-  return { ready: true as const, draft, copy: copyOfDraft(draft), to: contactOf(person, domain) };
+  // A version saved before the rule can hold an em dash, as written or in a rewrite reviewed then. It is
+  // not sent, and nothing is replaced in it: the way on is a new version, which is saved without one.
+  const copy = copyOfDraft(draft);
+  if (emDashIn([copy.subject, copy.body, copy.linkedin].join('\n'))) return { ready: false as const, note: `The latest draft to ${draft.to.name} uses an em dash (—), and no message goes out with one. Have outreach write a new version without it, and give the rep the draft it returns.` };
+  return { ready: true as const, draft, copy, to: contactOf(person, domain) };
 }
 
 // ---------------------------------------------------------------- Readback

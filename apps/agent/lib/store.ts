@@ -428,7 +428,16 @@ export type Signals = {
 // on an `event` is shown only while the passage saved here still states that event (reasonStands in
 // lib/finding-end.ts), so one saved before a date had to be written as one date is withheld on read.
 // Nothing here is a draft: the rep writes the message.
+//
+// `posts` are posts the recommended person wrote that explain the recommendation: why they are the one
+// to ask, or where the question comes from. Each is saved whole from the account's own verified copy of
+// it when the recommendation is recorded (ownPosts in lib/signals.ts), so it is drawn from here and from
+// no list of posts: its address, the same address in the form sources are compared by, the day it was
+// written, its own words, and the person it was confirmed as the words of. A reader shows it only while
+// it still stands as theirs (linkedPostStands in lib/x-authorship.ts). Absent on a recommendation that
+// links none, which includes every one saved before a post could be linked.
 export type WhyNowBasis = { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string };
+export type OutreachPost = { url: string; canonical: string; date: string; passage: string; author: { name: string; key: string } };
 // The comparison a recommendation was recorded with (rankingFor in lib/signals.ts). It is the account
 // agent's one decision on which finding a rep raises first and who they start with, saved with what the
 // record showed at that moment, so the decision can be read back beside its evidence. Every reader takes
@@ -457,20 +466,24 @@ export type Ranking = {
   compared: RankedFinding[];
   basis: 'research' | 'reevaluation';
 };
-export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; at: string; runId: string; ranking?: Ranking };
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; posts?: OutreachPost[]; at: string; runId: string; ranking?: Ranking };
 // A re-evaluation of the recommended outreach from the saved record alone (lib/reevaluate.ts). It is not a
 // research run: `run` is untouched, no lookup tool works inside it, and it is listed in no history. It
-// lets one thing happen, the account agent recording the recommendation again, for as long as it is open.
-// `before` is who and what led when it was asked for, and `outcome` how it ended: `recorded` when a
-// recommendation was saved in it, `unchanged` when its turn ended without one, and otherwise how the turn
-// failed. A re-evaluation still open long after it began is read as ended (reevaluating in lib/signals.ts).
+// lets one thing happen, the account agent recording the recommendation again, for as long as it is open:
+// the first one, and then the others kept beside it. `before` is who and what led when it was asked for,
+// with the people the others were shown for when there were any (`others`), and `outcome` how it ended:
+// `recorded` when a recommendation was saved in it, `unchanged` when its turn ended without one, and
+// otherwise how the turn failed. `othersRecordedAt` is when its turn decided the others again, a list or
+// none. Absent on one that recorded the first, the others are as an earlier turn kept them. A
+// re-evaluation still open long after it began is read as ended (reevaluating in lib/signals.ts).
 export type Reevaluation = {
   id: string;
   startedAt: string;
   model?: string;
   sessionId?: string;
-  before: { person?: string; lead?: string; findings?: string[] };
+  before: { person?: string; lead?: string; findings?: string[]; others?: string[] };
   recordedAt?: string;
+  othersRecordedAt?: string;
   closedAt?: string;
   outcome?: 'recorded' | 'unchanged' | 'failed' | 'cancelled';
   error?: string;

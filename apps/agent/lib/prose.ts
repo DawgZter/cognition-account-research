@@ -17,6 +17,9 @@
 // The key alone turns it on. Every way it can fail is an answer, never a throw, and the answer says which
 // way it was (`cause`): Prose is not set up, the copy was not sent, or Prose was asked and gave no
 // rewrite. The caller records which, so a draft Prose never processed is not taken for one it did.
+//
+// One rule of style goes with every request and is checked on every answer: no em dash (NO_EM_DASH and
+// emDashIn below).
 
 export const PROSE = 'Prose';
 export const PROSE_URL = 'https://api.slashy.com/v1/chat/completions';
@@ -55,15 +58,34 @@ const BRIEF = {
 // A rewrite says when something happened only where the copy does. The copy is written without the day a
 // source was published (saveDraft in lib/outreach.ts), and a rewrite that adds one, or a “recently” the
 // copy did not have, has added a claim.
-const KEEP =
-  ' Keep every name, number, date, link and claim exactly as written. Add nothing and remove nothing: say when something happened only where the text already does, and in its words. Do not make it longer. Return only the rewritten text.';
+const KEEP = ' Keep every name, number, date, link and claim exactly as written. Add nothing and remove nothing: say when something happened only where the text already does, and in its words.';
+// No message that goes out holds an em dash. Prose is told so in the one place its documented request
+// takes an instruction, the system message, and the same line goes with every piece of copy: an email
+// body, which is also what a reply is sent as, a LinkedIn note, message or comment, and every revision
+// of one, since each is asked about through proseRequest and nothing else.
+//
+// Being told is not the rule. Nothing in the request can make Prose obey, so what it returns is read
+// (emDashIn), as the draft is before it is sent to Prose and the copy is before it is sent to anyone
+// (lib/outreach.ts). Text that holds one is refused. Nothing is ever replaced in a text, here or there.
+const NO_EM_DASH = ' Never use an em dash (—). Where the text has one, or a sentence would take one, write a comma, a full stop or the words the sentence needs.';
+const END = ' Do not make it longer. Return only the rewritten text.';
+// The em dash, and the longer dashes set in its place: the horizontal bar and the two-em and three-em
+// dashes. A hyphen, and the en dash of a range such as 2019–2021, are other marks and are not these.
+// They are given by number, since three of the four cannot be told apart by eye.
+const EM_DASH = new RegExp('[' + String.fromCodePoint(0x2014, 0x2015, 0x2e3a, 0x2e3b) + ']');
+// A link or an email address is not prose: it is copied as it is, whatever characters it is made of. So
+// each is left out before the text is read, as far as it runs, which is to the next space or closing
+// bracket, the same end a link is given where rewrites are compared (linksIn in lib/outreach.ts).
+const NOT_PROSE = /https?:\/\/[^\s)>\]]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/gi;
+// Whether a text holds an em dash in its own words. It reads and changes nothing.
+export const emDashIn = (text: string) => EM_DASH.test(text.replace(NOT_PROSE, ' '));
 
 // The whole request. `copy` is the only thing in it that is not fixed here.
 export function proseRequest(copy: string, kind: CopyKind) {
   return {
     model: PROSE_MODEL,
     messages: [
-      { role: 'system', content: BRIEF[kind] + KEEP },
+      { role: 'system', content: BRIEF[kind] + KEEP + NO_EM_DASH + END },
       { role: 'user', content: copy },
     ],
   };

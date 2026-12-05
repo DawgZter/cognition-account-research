@@ -370,16 +370,24 @@ test('the route decides which a request is from the field used, and the agents a
   const channel = text('channels', 'outreach.ts');
   assert.match(channel, /const kind = feedback \? 'feedback' : 'draft';/);
   assert.match(channel, /const asked = claim\?\.request \?\? \(await openRequest\(domain, \{ kind, recommendationKey: key, person: person \|\| undefined, words: feedback \|\| note \|\| undefined \}\)\);/);
-  assert.ok(channel.indexOf('await openRequest(domain') < channel.indexOf('.send(message'), 'the request is recorded before the turn can start');
+  // Read in the public POST route's own body, so a comment or another way in elsewhere in the file is
+  // not taken for it. The file's other send is the Slack channel's hand-off of a rep's own edit, whose
+  // request is recorded before it is called (lib/outreach-edit.ts).
+  const posted = channel.indexOf("POST('/eve/v1/outreach', async (request, { from }) => {");
+  const route = channel.slice(posted, channel.indexOf('\n  ],\n', posted));
+  assert.ok(posted > 0 && route.length > 500 && route.includes('await openRequest(domain') && route.includes('.send(message'), 'the route is read whole');
+  assert.equal(route.match(/\.send\(message/g).length, 1);
+  assert.ok(route.indexOf('await openRequest(domain') < route.indexOf('.send(message'), 'the request is recorded before the turn can start');
   // A named person with no note and no feedback is claimed in one write. Whoever joins is answered with
   // the request to wait on before any message is sent, and is handed no session of its own.
   assert.match(channel, /const claim = person && !note && !feedback \? await claimDraftRequest\(domain, person, Date.now\(\), key\) : undefined;/);
   assert.match(channel, /if \(claim\?\.joined\) return json\(\{ ok: true, domain, kind, request: claim\.request\.id, joined: true, read: '\/eve\/v1\/outreach\?domain=' \+ domain \}, 202\);/);
-  assert.ok(channel.indexOf('await claimDraftRequest(domain') < channel.indexOf('if (claim?.joined) return json(') && channel.indexOf('if (claim?.joined) return json(') < channel.indexOf('.send(message'), 'a caller that joins starts no turn');
+  assert.ok(route.indexOf('await claimDraftRequest(domain') > 0 && route.indexOf('await claimDraftRequest(domain') < route.indexOf('if (claim?.joined) return json(') && route.indexOf('if (claim?.joined) return json(') < route.indexOf('.send(message'), 'a caller that joins starts no turn');
   assert.match(channel, /\.send\(message, \{ auth: null, state: \{ requests: \[asked\.id\] \} \}\)/);
   assert.match(channel, /json\(\{ ok: true, domain, kind, request: asked\.id, sessionId: delivery\.sessionId, read: /);
   assert.match(channel, /async 'turn\.settled'\(event, ctx\)/);
-  for (const outcome of ['completed', 'failed', 'cancelled']) assert.match(channel, new RegExp(`closeRequests\\(domain, asked, \\{ outcome: '${outcome}'`), outcome);
+  assert.match(channel, /await closeRequests\(domain, ids, end\)/);
+  for (const outcome of ['completed', 'failed', 'cancelled']) assert.match(channel, new RegExp(`close\\(domain, asked, \\{ outcome: '${outcome}'`), outcome);
   // A session that could not start is an end too.
   assert.match(channel, /await closeRequests\(domain, \[asked\.id\], \{ outcome: 'failed', error: detail \}\);/);
 

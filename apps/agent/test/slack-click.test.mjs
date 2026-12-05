@@ -221,7 +221,8 @@ test('the app answers only in the conversations it is set to, for a mention, a d
   const tool = readFileSync(fileURLToPath(new URL('../agent/tools/open_account_card.ts', import.meta.url)), 'utf8');
   const ambient = readFileSync(fileURLToPath(new URL('../lib/slack-ambient.ts', import.meta.url)), 'utf8');
   for (const source of [tool, ambient]) assert.doesNotMatch(source, /confirmResearch\(|startResearch|research-start|admitRun|handoff/);
-  assert.match(tool, /inputSchema: z\.object\(\{ domain: domainInput \}\),/);
+  // It takes the domain and, at most, one word beside it: that a draft was asked for (test/slack-carried-draft.test.mjs).
+  assert.match(tool, /inputSchema: z\.object\(\{\n    domain: domainInput,\n    then: z\.enum\(\['draft'\]\)\.optional\(\)\.describe\([^\n]*\),\n  \}\),/);
   assert.match(tool, /openCardFromTurn\(botCall\(\), ctx\.session\.auth\.current, domain, /);
   assert.ok(channel.includes('confirmResearch(client(ctx), { ...place, action: clickId }, domain,'));
   assert.equal(channel.match(/\bconfirmResearch\(/g).length, 1);

@@ -131,8 +131,12 @@ const HELD: Record<Exclude<DraftStanding, 'ready'>, string> = {
 export const CHECK_MS = 3 * 60_000;
 
 // Same wire format as Eve's admission and save paths. Republishing unchanged advice keeps the key.
+// The posts it links are part of it, as they are of Eve's (recommendationKey in apps/agent/lib/signals.ts):
+// their compared addresses, sorted, as one more entry at the end, so the order they were linked in changes
+// nothing and a different set is different advice. Advice that links none has the key it always had.
 function recommendationKey(r: Outreach) {
-  return JSON.stringify([r.person, r.message, r.findings, r.whyNow ?? '', r.whyNowBasis?.until ?? '']);
+  const posts = (Array.isArray(r.posts) ? r.posts : []).map((post) => post.canonical).sort();
+  return JSON.stringify([r.person, r.message, r.findings, r.whyNow ?? '', r.whyNowBasis?.until ?? '', ...(posts.length ? [posts] : [])]);
 }
 
 type Selected = { key: string; findings: string[] };

@@ -18,14 +18,26 @@
 //   4. A company asked for by name alone is searched for, offered and opened once the rep picks it
 //      (`FIND_COMPANY`). A mention and a direct message carry that same text, and the same tool opens
 //      the card for them.
+//   5. A rep who asked for a draft to someone at a company, before the thread had that company's
+//      account, is not made to ask twice (`CARRIED_DRAFT`). Their pick carries the request, once. For an
+//      account with saved research the turn that took the pick goes on and writes the draft, as any
+//      request in that account's thread is written. For one with no research to draft from, the request
+//      is kept with the thread under a message that offers it as a button, and that rep's own press, once
+//      research has finished, starts the turn that writes it (`pressDraft`). Either way an email that
+//      turn writes is handed to the rep as its private review, of that exact version, and not as text
+//      (lib/slack-outreach.ts): the agent is told so in so many words, since the turn a pick started
+//      carries none of an account thread's guidance. Nothing here sends anything, and a pick or a press
+//      of this kind is never a request to send.
 //
 // A server with no model cannot judge who a message is for, so there it hears nothing
 // (agent/channels/slack.ts).
 //
 // The text here is authored and holds nothing a person wrote. A message's own words reach the model only
 // as the message.
-import { channelAllowed, openAccount, threadAccount, type SlackCall, type Thread } from './slack-account.ts';
-import { accountUrl } from './slack-report.ts';
+import { outreachReadback } from './outreach.ts';
+import { channelAllowed, holdDraft, openAccount, readThread, takeDraft, threadAccount, threadKey, type SlackCall, type Thread } from './slack-account.ts';
+import { accountUrl, type Block, type SlackMessage } from './slack-report.ts';
+import { now, readAccount, type Account } from './store.ts';
 
 // ---------------------------------------------------------------- What can be told without reading
 export type Unmentioned = { channelId: string; threadTs: string; ts: string; text: string; byPerson: boolean };
@@ -70,6 +82,19 @@ export const FIND_COMPANY = [
   'When a pick arrives and this conversation shows no companies you offered, say so in one sentence and ask for the company’s name or domain again.',
   'When public_search answers with searched false, say that you could not search just now and ask for the company’s website domain. When it ran and no result fits what the rep described, say that the search did not find the company, and ask for its domain or for something more that tells it apart. Never guess a domain.',
 ].join(' ');
+// A draft asked for of a company the thread does not hold yet: “draft an email to someone at modal”. It
+// is two requests in one, and the company has to come first. The agent used to answer the pick with the
+// card and stop, so the rep had to ask for the draft a second time. One text for every way in, after
+// FIND_COMPANY, which it amends: the pick carries the request, once, through the tool that opens the card.
+// What then happens is the tool's to say (openCardFromTurn below), since only it knows whether the
+// account has research to draft from.
+export const CARRIED_DRAFT = [
+  'A rep can also ask for outreach to someone at a company that this thread does not hold yet: an email, a LinkedIn note or message, or drafts. That asks for two things, the company and then the draft, and the company comes first. When they gave a name with no website domain, find which company they mean and offer it exactly as described above, and write nothing yet.',
+  'When the rep then picks the company, the pick still carries that request, so never make them ask for the draft again. Call open_account_card with the domain and with `then` set to “draft”. It is the one thing that may go with the domain, and it goes only when the request that led to the pick, in this conversation, asked for a draft. The same holds when the message that asks for the draft gave the company’s website domain itself. A request to research, look into or open a company carries nothing, and `then` is left out.',
+  'With `then` the card is not the whole answer, and the tool’s result says what comes next. Do exactly that. For a company with saved research it tells you to go on in this same turn and write the draft as a request in that account’s thread is written: what is said here about holding no account then no longer applies to that draft. For a company with no research to draft from yet, it leaves the request under the card for the rep to take up once research has finished, and your turn ends there.',
+  'The draft is written once. Never write it before the rep has picked, never write it again because a later message confirms the company again, and never promise to write it later yourself.',
+  'A pick says which company and nothing else. It is never a request to send, save, reply or connect, and it approves nothing. A rep who asked for something to be sent to someone at a company they named gets the draft, handed to them as any draft in an account’s thread is. Showing them an email’s review sends nothing: only their own press on it does.',
+].join(' ');
 // What the tools are for where no account is held. One text for the same reason.
 export const NO_ACCOUNT_LIMITS =
   'You hold no account here, so call no research tool and delegate to nobody. public_search is here only to find which company a rep means, and open_account_card only for a company whose domain the rep gave or that the rep picked from the ones you offered.';
@@ -79,6 +104,7 @@ export const WITHOUT_ACCOUNT = [
   'The thread this message is in has no account.',
   'If the message clearly asks you to research, look into or open one company and gives its website domain, call open_account_card with that domain and nothing else. It posts the account’s card under the message, and the card is the whole answer: your turn ends when it is posted. It researches nothing. Research starts only when the rep presses the button on the card, so never say research has started.',
   FIND_COMPANY,
+  CARRIED_DRAFT,
   'If it names more than one company, say that each needs a message of its own.',
   'Anything else that is clearly put to you, answer in a sentence or two of plain text.',
   NO_ACCOUNT_LIMITS,
@@ -95,9 +121,16 @@ type Attributes = Readonly<Record<string, string | readonly string[]>>;
 export const heardAuth = <Auth extends { readonly attributes: Attributes }>(auth: Auth, messageTs: string): Auth => ({ ...auth, attributes: { ...auth.attributes, [MESSAGE_TS]: messageTs } });
 
 export type TurnAuth = { readonly authenticator?: string; readonly attributes?: Readonly<Record<string, unknown>> } | null | undefined;
-// `opened` ends the turn: the card is the answer. Otherwise `note` tells the agent what to say.
-export type CardFromTurn = { opened: boolean; note: string };
-export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain: string, follow: (key: string, follower: string) => Promise<unknown>): Promise<CardFromTurn> {
+// `opened` says the card was posted for this call. With no draft carried it ends the turn: the card is
+// the answer, and otherwise `note` tells the agent what to say. `draft` is there only when the rep's pick
+// carried a request for one (`then`), and says what became of it:
+//   now      the account has research to draft from. The turn goes on and writes it, as `note` says
+//   waiting  it has none yet. The request is under the card as a button, and the turn ends
+//   told     it has none yet and the request could not be kept. The turn goes on to say so in a sentence
+export type CardFromTurn = { opened: boolean; draft?: 'now' | 'waiting' | 'told'; note: string };
+// Whether the turn ends on this result, for the tool (agent/tools/open_account_card.ts).
+export const cardEndsTurn = (output: CardFromTurn) => (output.draft ? output.draft === 'waiting' : output.opened);
+export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain: string, follow: (key: string, follower: string) => Promise<unknown>, then?: 'draft'): Promise<CardFromTurn> {
   const attributes: Readonly<Record<string, unknown>> = auth?.authenticator === 'slack-webhook' ? (auth.attributes ?? {}) : {};
   const named = (name: string) => (typeof attributes[name] === 'string' && attributes[name] ? (attributes[name] as string) : undefined);
   const channelId = named('channel_id');
@@ -108,17 +141,135 @@ export async function openCardFromTurn(slack: SlackCall, auth: TurnAuth, domain:
     held === domain
       ? `This thread already shows the card for ${domain}. Nothing was posted. Answer from the saved record if the rep asked something, and otherwise point to the card.`
       : `This thread already belongs to ${held ?? 'another account'}, and a thread holds one account. Nothing was posted. Tell the rep to name ${domain} in a message of its own in the channel.`;
+  const messageTs = named(MESSAGE_TS) ?? threadTs;
+  // The card is in the thread by the time this is asked, so a record that cannot be read is said as that
+  // and never as a card Slack did not take.
+  const carried = (opened: boolean) =>
+    carryDraft(slack, { channelId, threadTs, userId: named('user_id') }, domain, opened).catch((error): CardFromTurn => {
+      console.error(`The draft asked for ${domain} could not be taken up: ${String((error as Error)?.message ?? error).slice(0, 300)}`);
+      return { opened, draft: 'told', note: `The card for ${domain} is in this thread. The draft the rep asked for could not be taken up just now, and nothing holds it for later. Tell the rep in one sentence to ask for it in this thread. Draft nothing now.` };
+    });
   const bound = await threadAccount(channelId, threadTs);
-  if (bound) return { opened: false, note: another(bound.domain) };
+  // A request is carried by the one message that opened the card, and by no later one. A step of that
+  // message's turn that runs twice finds its own card and ends where the first run did. Any other
+  // message in a thread that has its account is a message in that account's thread, and carries nothing.
+  if (bound) return then === 'draft' && bound.domain === domain && bound.mentionTs === messageTs ? carried(false) : { opened: false, note: another(bound.domain) };
   try {
-    const opened = await openAccount(slack, { channelId, threadTs, teamId: named('team_id'), mentionTs: named(MESSAGE_TS) ?? threadTs, userId: named('user_id') }, domain);
-    // The same message, taken twice: its card is already there.
+    const opened = await openAccount(slack, { channelId, threadTs, teamId: named('team_id'), mentionTs: messageTs, userId: named('user_id') }, domain);
+    // The same message, taken twice: its card is already there, and what it carried is the first one's.
     if (!opened.posted) return opened.reason === 'duplicate' ? { opened: true, note: `The card for ${domain} was already posted for this message.` } : { opened: false, note: another(opened.thread?.domain) };
     // A run someone else started is filling the record, so the card is kept current, as after a mention.
     if (opened.follow) await follow(opened.thread.key, opened.follow).catch((error) => console.error(`The Slack card for ${domain} is not being followed: ${String((error as Error)?.message ?? error).slice(0, 300)}`));
+    if (then === 'draft') return carried(true);
     return { opened: true, note: `The card for ${domain} is posted under the message. It is the whole answer.` };
   } catch (error) {
     console.error(String((error as Error)?.message ?? error).slice(0, 300));
     return { opened: false, note: `Slack did not take the account card for ${domain}. Tell the rep so in one sentence and give the account page: ${accountUrl(domain)}` };
   }
 }
+
+// ---------------------------------------------------------------- A draft carried through the pick
+// Whether an account can be drafted from today: research has identified the company, and no first run is
+// still filling the record. It is the test the outreach route applies before it starts a drafting turn
+// (agent/channels/outreach.ts), with the first run held back so that a draft is not written from half of
+// it. A refresh leaves the saved record in place while it runs, so a draft is written beside one.
+const atWork = (account: Account) => account.run.status === 'running' || account.run.status === 'queued';
+export const draftable = (account: Account | null): boolean => account?.identity.status === 'resolved' && !(atWork(account) && account.run.kind === 'first');
+
+// What the agent is told when the pick carried a draft and the account can be drafted from. The turn is
+// the one the rep's own message started, so everything that follows a draft in an account's thread
+// follows this one too. Authored text: the domain is the one the card was posted for.
+const DRAFT_NOW = (domain: string) =>
+  [
+    `The card for ${domain} is in this thread, and the thread is now that account’s. The rep’s pick also carries the request they made before it, so go on now, in this turn, and write the draft they asked for. Handle it as “In a Slack thread” in your instructions describes for a request to write an email or a LinkedIn note in an account’s thread.`,
+    `What your guidance said about holding no account no longer applies to this draft: call review_account for ${domain}, then delegate to outreach for ${domain} with the person the rep named, if they named one, and their direction in their own words.`,
+    `An email outreach returns is handed to the rep as its review and not as text: call review_outreach for ${domain} with channel email, the key of the person it is to, and as draft the version id that outreach’s answer opens with. The review sends nothing. It shows that rep alone that exact version, with the controls to edit it, save it to their Gmail drafts or send it, and it is your whole answer, so they do not have to ask again. Set more only when you still owe them what the review does not show: a LinkedIn note they asked for in the same request, or a sentence outreach said they must be told. Never give the version id to anyone but that tool. When the tool answers that no review was shown and tells you to give the email in your reply, do that. A LinkedIn note, message or comment asked for by itself is given in your reply in this thread.`,
+    'Write it once. This is the one time the request is carried, so do not ask the rep to repeat it and do not offer to write it later.',
+    'The pick said which company and nothing more. It is not a request to send, save, reply or connect and it approves nothing: everything about sending is as for any other draft in an account’s thread.',
+    'Say nothing about the card.',
+  ].join(' ');
+const DRAFT_WAITS = (domain: string) =>
+  `The card for ${domain} is in this thread. ${domain} has no finished research to draft from, so the draft the rep asked for was not written. A message under the card offers it to them as a button, to press once the card shows that research has finished. That message and the card are the whole answer. Write nothing now, and do not write that draft later unless the rep presses the button or asks again.`;
+const DRAFT_TOLD = (domain: string) =>
+  `The card for ${domain} is in this thread. ${domain} has no finished research to draft from, so the draft the rep asked for was not written, and nothing holds it for later. Tell the rep in one sentence that a draft is written from research, and to ask for it in this thread once the card shows that research has finished. Draft nothing now.`;
+
+// The button under the card. Its press arrives at the Slack channel's `onInteraction` as a signed click.
+// It is not one of a review's controls (lib/slack-outreach.ts) and can send nothing.
+export const DRAFT_ACTION = 'account_draft';
+const section = (text: string): Block => ({ type: 'section', text: { type: 'mrkdwn', text } });
+const mention = (userId?: string) => {
+  const id = userId?.replace(/[^A-Z0-9]/gi, '');
+  return id ? `<@${id}>` : '';
+};
+// The request, kept where the rep will find it: who asked, what it waits for, and the one control.
+export function draftOffer(domain: string, userId?: string): SlackMessage {
+  const by = mention(userId);
+  return {
+    text: `A draft for ${domain} is written once research has finished.`,
+    blocks: [
+      section(`${by ? `The draft ${by} asked for` : 'The draft that was asked for'} is written from research on *${domain}*. When the card above shows that research has finished, press *Write the draft*.`),
+      { type: 'actions', block_id: 'account_draft', elements: [{ type: 'button', action_id: DRAFT_ACTION, value: domain, text: { type: 'plain_text', text: 'Write the draft', emoji: true } }] },
+    ],
+  };
+}
+// The same message once the request has been taken. It keeps no control, so it is pressed once.
+export function draftTaken(domain: string, userId?: string, written = false): SlackMessage {
+  const by = mention(userId);
+  const text = written ? `A draft for ${domain} has been written since this was asked. Ask in this thread for another.` : `Draft for ${domain} asked for${by ? ' by ' + by : ''}.`;
+  return { text, blocks: [section(text.replace(domain, `*${domain}*`))] };
+}
+
+async function carryDraft(slack: SlackCall, place: { channelId: string; threadTs: string; userId?: string }, domain: string, opened: boolean): Promise<CardFromTurn> {
+  if (draftable(await readAccount(domain))) return { opened, draft: 'now', note: DRAFT_NOW(domain) };
+  const key = threadKey(place.channelId, place.threadTs);
+  // Already under the card, from an earlier call for this thread: one offer, however often it is asked.
+  if ((await readThread(key))?.pending) return { opened, draft: 'waiting', note: DRAFT_WAITS(domain) };
+  const offer = draftOffer(domain, place.userId);
+  const sent = await slack('chat.postMessage', { channel: place.channelId, thread_ts: place.threadTs, text: offer.text, blocks: offer.blocks, unfurl_links: false, unfurl_media: false }).catch((error) => ({ ok: false, error: String((error as Error)?.message ?? error), ts: undefined }));
+  const ts = sent.ok && typeof sent.ts === 'string' ? sent.ts : '';
+  if (ts && (await holdDraft(key, { ts, ...(place.userId ? { by: place.userId } : {}), at: now() }))) return { opened, draft: 'waiting', note: DRAFT_WAITS(domain) };
+  if (!ts) console.error(`The draft asked for ${domain} could not be offered in the thread: ${String(sent.error ?? 'no message ts returned').slice(0, 200)}`);
+  return { opened, draft: 'told', note: DRAFT_TOLD(domain) };
+}
+
+// A press on “Write the draft”. It takes the request once and says what the channel is to do with it:
+//   resume     the request is taken and the account can be drafted from. The channel starts the turn that
+//              writes it, as the rep who pressed (agent/channels/slack.ts). `asked` names this one
+//              request, so one press delivered twice is one message to the agent
+//   not_ready  nothing to draft from yet. Nothing was taken, and `why` is said to the rep who pressed
+//   written    the request was taken, and a draft has been saved for the account since it was made, by a
+//              later message in the thread or from the account page. Nothing is written a second time
+//   stale      the message is not the one this thread keeps the request under, or it was already taken.
+//              Nothing happens: the first press has said how it ended. Only where the thread no longer
+//              holds the account, as after “Not now” on the card, is there a `why` for the rep who pressed
+// It reads the records and redraws its own message. It starts no research and sends nothing.
+export type DraftPress = { kind: 'resume'; domain: string; asked: string } | { kind: 'not_ready'; why: string } | { kind: 'written' } | { kind: 'stale'; why?: string };
+export async function pressDraft(slack: SlackCall, place: { channelId: string; threadTs: string; messageTs: string; userId?: string }, domain: string): Promise<DraftPress> {
+  const key = threadKey(place.channelId, place.threadTs);
+  const thread = await readThread(key);
+  if (!thread || thread.domain !== domain || thread.state === 'dismissed') return { kind: 'stale', why: `This thread no longer holds \`${domain}\`, so that draft is not waiting. Name the company again to ask for it.` };
+  if (thread.pending?.ts !== place.messageTs) return { kind: 'stale' };
+  const account = await readAccount(domain);
+  if (!draftable(account))
+    return {
+      kind: 'not_ready',
+      why: account && atWork(account) ? `Research on \`${domain}\` has not finished, so there is nothing to draft from yet. Press “Write the draft” again when the card shows that it has.` : `\`${domain}\` has no research to draft from. Press “Research” on the card first, then “Write the draft” when it has finished.`,
+    };
+  const taken = await takeDraft(key, place.messageTs);
+  if (!taken) return { kind: 'stale' };
+  // A draft saved since the request was made answers it already. One that cannot be read is not a reason
+  // to lose the request, so the draft is then written.
+  const written = await outreachReadback(domain).then((saved) => saved.drafts.some((draft) => draft.at > taken.at)).catch(() => false);
+  const shown = draftTaken(domain, place.userId, written);
+  const redrawn = await slack('chat.update', { channel: place.channelId, ts: place.messageTs, text: shown.text, blocks: shown.blocks }).catch((error) => ({ ok: false, error: String((error as Error)?.message ?? error) }));
+  if (!redrawn.ok) console.error(`The draft request for ${domain} was taken, and its message could not be redrawn: ${String(redrawn.error ?? 'unknown').slice(0, 200)}`);
+  return written ? { kind: 'written' } : { kind: 'resume', domain, asked: `${key}:${taken.ts}` };
+}
+// What the agent is told with the turn a press starts, before the guidance every message in an account's
+// thread carries. Authored text: the domain is the one the thread's card was posted for.
+export const PRESSED_DRAFT = (domain: string) =>
+  [
+    `The rep pressed “Write the draft” in this Slack thread, under the card for ${domain}. The press is that rep’s own request, made now, for the draft this conversation shows was asked for before the thread had its account: an email, a LinkedIn note or both, to the person and with the direction given then, and to the account’s first contact when nobody was named.`,
+    `Research on ${domain} has finished since. Write that draft once, as a request to write in this account’s thread is written. An email outreach returns is handed to the rep as its review and not as text: call review_outreach for ${domain} with channel email, the key of the person it is to, and as draft the version id that outreach’s answer opens with, as the guidance that follows describes. A LinkedIn note, message or comment asked for by itself is given in your reply here.`,
+    'The press asks for the draft and nothing else. It is not a request to send, save, reply or connect and it approves nothing: everything about sending is as for any other draft in an account’s thread.',
+  ].join(' ');

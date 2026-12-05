@@ -583,7 +583,8 @@ test('the tools take what the page shows: a quoted passage, a stated date, a tea
   assert.equal(signalTools.publish_tool.inputSchema.safeParse(tool).data.domain, 'example.com');
   for (const bad of [{ ...tool, team: undefined }, { ...tool, adoption: 'integrated' }, { ...tool, category: 'AI' }, { ...tool, sources: [] }]) assert.equal(signalTools.publish_tool.inputSchema.safeParse(bad).success, false);
   // A recommendation is a person and a note. There is no field for a subject line or a body.
-  // Beside them it names the finding that leads, which is an id and a comparison and still no copy.
-  assert.deepEqual(Object.keys(signalTools.recommend_outreach.inputSchema.shape), ['domain', 'person', 'message', 'whyNow', 'findings', 'lead']);
+  // Beside them it names the finding that leads, which is an id and a comparison and still no copy, and
+  // the posts of that person’s own that explain it, which are addresses.
+  assert.deepEqual(Object.keys(signalTools.recommend_outreach.inputSchema.shape), ['domain', 'person', 'message', 'whyNow', 'findings', 'lead', 'posts']);
   assert.equal(signalTools.recommend_outreach.inputSchema.safeParse({ domain: 'example.com', person: 'ada-lovelace', message: 'x'.repeat(361) }).success, false);
 });

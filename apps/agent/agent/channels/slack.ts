@@ -25,6 +25,13 @@
 // rep picks it (FIND_COMPANY in lib/slack-ambient.ts). Nothing is researched: the card it opens is the
 // offer a domain opens. On a server with no model the rep is told how an account is opened instead.
 //
+// A rep who asked for a draft to someone at such a company is not made to ask twice (CARRIED_DRAFT in
+// lib/slack-ambient.ts). Their pick carries the request once: the turn that took the pick writes the
+// draft where the account has research, and where it has none the request waits under the card as a
+// button. That button's press is a signed click, and it starts the turn that writes the draft as the rep
+// who pressed, with the guidance of any message in the account's thread. A pick and that press ask for a
+// draft and never for anything to be sent.
+//
 // A message that mentions nobody is heard too, in the channel itself and in any thread, and who it is
 // for is the agent's own call (lib/slack-ambient.ts). It reaches the agent as a quiet turn, with no
 // status in the thread. A message that is clearly put to the agent is answered as a mention would be,
@@ -41,6 +48,18 @@
 // the agent writes nothing in the thread about it, and the review is redrawn in place as it ends. A message that only asks to connect Gmail
 // or LinkedIn is answered here too, with no model: the rep is shown how their own account stands.
 //
+// An email's review can be edited by its rep. Edit draft opens an editor over the thread, for that rep
+// alone, on the saved subject and text. What they submit there is a signed submission of the app's own
+// modal, which the installed Eve does not hand to any hook, so this route reads it first (“The editor's
+// submissions” at the end of the file). The text is saved as a new version and goes through Prose and the
+// review like any wording, in a turn of the account's drafting session, and the review then shows the
+// checked text. The editor's own button saves that text to the rep's Gmail drafts. Nothing in it sends.
+//
+// An email a rep asks the agent to draft is handed to them as that review, in the same turn: the agent
+// passes the version outreach returned, and the review is of that version or is not made. So the rep has
+// the email with its controls from the start, and never a text in the thread that has to be asked for
+// again before it can be edited or saved. No dialog opens by itself.
+//
 // All of it happens only in the conversations SLACK_ALLOWED_CHANNELS names (lib/slack-account.ts). A
 // mention, a direct message, a reply and a click each pass the same check before anything else is read,
 // and one that fails it gets no card, no turn and no reply.
@@ -52,12 +71,14 @@ import { lookupAsk, showLookups } from '../../lib/linkedin-mcp.ts';
 import { modelChoice } from '../../lib/model.ts';
 import { researchKey } from '../../lib/research-start.ts';
 import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, threadAccount, type SlackCall } from '../../lib/slack-account.ts';
-import { FIND_COMPANY, NO_ACCOUNT_LIMITS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard } from '../../lib/slack-ambient.ts';
-import { mockPort, slackApiBase } from '../../lib/slack-api.ts';
+import { CARRIED_DRAFT, DRAFT_ACTION, FIND_COMPANY, NO_ACCOUNT_LIMITS, PRESSED_DRAFT, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard, pressDraft } from '../../lib/slack-ambient.ts';
+import { botCall, mockPort, slackApiBase } from '../../lib/slack-api.ts';
 import { startFollower } from '../../lib/slack-follow-start.ts';
-import { connectAsk, isOutreachAction, outreachClick, showConnection, turnActor } from '../../lib/slack-outreach.ts';
+import { EDIT_VIEW, EDIT_VIEWS, FIELD, connectAsk, editSubmitted, isOutreachAction, outreachClick, showConnection, turnActor, type ReviewTurn, type ViewAnswer } from '../../lib/slack-outreach.ts';
 import { progress } from '../../lib/slack-progress.ts';
 import { ACTION, accountUrl } from '../../lib/slack-report.ts';
+import { ownViewSubmission } from '../../lib/slack-view.ts';
+import drafting from './outreach.ts';
 import research from './research.ts';
 
 // What the request that carries a click can do that the click's own context cannot: hand a message to
@@ -96,9 +117,9 @@ const inThread = (domain: string) =>
     'Say which part of your answer is the saved record and which is a quick search, and never state a search result as a finding. If neither holds the answer, say that.',
     'When the rep asks about a competing tool, the agentic-tools market or how Devin differs, answer as your instructions describe under “Competing tools and the landscape”: which tools this account uses comes only from the saved record, and what a vendor offers comes from the cognition-competition skill and competitive_reference, which are Cognition’s dated research. Reading them is not a search and shows nothing about this account. Give the research’s date. A link that competitive_reference returned in this turn may be given, copied as it reads there, as the research’s own source and never as something you looked up.',
     'This message opens no research run, so the research and enrichment tools will refuse, and a search saves nothing to the account. If the rep asks for research or a refresh, tell them to press “Refresh” on the card.',
-    `If the rep asks you to write an email, a reply, a follow-up, a LinkedIn note, message or comment, or drafts, wants one changed, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe, preserving the person and version of a selected recommendation from review_account, and give the drafts in your reply in this thread. Nothing is sent to anyone outside it: the rep reviews and sends.`,
+    `If the rep asks you to write an email, a reply, a follow-up, a LinkedIn note, message or comment, or drafts, wants one changed, or gives feedback on one, delegate to outreach for ${domain} as your instructions describe, preserving the person and version of a selected recommendation from review_account. An email outreach returns in this turn is handed to the rep as its review and not as text: call review_outreach for ${domain} with channel email, the key of the person it is to, and as draft the version id that outreach’s answer opens with. The rep then has that email in front of them, where only they see it, with the controls to edit it, save it to their Gmail drafts or send it, so they never have to ask again for something they can act on. Do that for an email they asked for and for a draft asked for with nothing said of LinkedIn, also when they asked for a change to one or gave feedback on one. Leave more out and the review is your whole answer. Set more only when you still owe them what the review does not show: a LinkedIn note they asked for in the same message, or a sentence outreach said they must be told. Never give the version id to anyone but that tool. When the tool answers that no review was shown and tells you to give the email in your reply, do that. A LinkedIn note, message or comment asked for by itself has no such handoff: give the drafts in your reply in this thread. Nothing is sent to anyone outside it: the rep reviews and sends.`,
     'Write and reword no outreach text yourself, however small the change: every version comes from outreach, which has it rewritten by Prose and checks that the rewrite kept the facts before it returns it. When outreach says a draft is saved and is not ready, say that and why, and show no draft text.',
-    `If the rep asks for something to go out from their own account, call review_outreach for ${domain}. It sends nothing: it shows that rep alone the exact saved copy, or for a connection with no note the person and no text, with the controls to send it, and only their own press there sends. That is a saved email or LinkedIn note to send, to send as a reply or to save to their Gmail drafts. It is also connecting with someone on LinkedIn with no note, which is kind “connect”: it carries no words, so it needs no saved copy and nothing of it goes to outreach. Call it at once, and never answer with steps for the rep to do by hand or say it cannot be done. And it is the saved LinkedIn copy as a comment under that person’s post, which is kind “comment” with the link the rep gave. Wherever words go out, they are the latest version outreach saved, and only once that version has been through Prose and outreach’s check: when review_outreach answers that the draft is not ready, say that and why, show no draft text, and put no older version and no words of your own in its place. Say who by the key of the person the rep means, also when they wrote “him”, “her” or “them” of someone this thread has been discussing. When the review is shown it is the whole answer and your turn ends: write nothing before the call and nothing in the thread about a review, since the review itself says how it stands, also once the rep has pressed. When it is not shown, say why in one sentence.`,
+    `If the rep asks for something to go out from their own account, or to see or review an email that is already saved, call review_outreach for ${domain}. It sends nothing: it shows that rep alone the exact saved copy, or for a connection with no note the person and no text, with the controls to send it, and only their own press there sends. That is a saved email or LinkedIn note to send, to send as a reply or to save to their Gmail drafts. It is also connecting with someone on LinkedIn with no note, which is kind “connect”: it carries no words, so it needs no saved copy and nothing of it goes to outreach. Call it at once, and never answer with steps for the rep to do by hand or say it cannot be done. And it is the saved LinkedIn copy as a comment under that person’s post, which is kind “comment” with the link the rep gave. Wherever words go out, they are the latest version outreach saved, and only once that version has been through Prose and outreach’s check: when review_outreach answers that the draft is not ready, say that and why, show no draft text, and put no older version and no words of your own in its place. Say who by the key of the person the rep means, also when they wrote “him”, “her” or “them” of someone this thread has been discussing. When the review is shown it is the whole answer and your turn ends: write nothing before the call and nothing in the thread about a review, since the review itself says how it stands, also once the rep has pressed. When it is not shown, say why in one sentence. The review of an email has an Edit draft control, with which the rep changes the email themselves: their text is saved as a new version and goes through Prose and the same check before the review shows it. Point a rep who asks how to change the wording themselves to that control.`,
     'If the rep asks whether they are connected with someone on LinkedIn, whether an invitation or a message was answered, or what was last said there, call check_relationship. If they ask to connect or check their own Gmail or LinkedIn account, call connect_account. Never say that anything was sent, and never write an address or a sign-in link yourself. The words of a message are not yours to write either: they come from outreach.',
     'If the rep asks you to look something up on their own LinkedIn, call network_read. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there, and never answer from memory. If they ask to connect or check LinkedIn lookups, call network_connect.',
     'Another company needs its own thread: the rep mentions you with its name or its domain in the channel.',
@@ -118,6 +139,7 @@ const WITHOUT_DOMAIN = [
   'If it asks about a competing tool, a rival, the agentic-tools market, how Devin differs from a tool, or what to say to an objection, answer it as your instructions describe under “Competing tools and the landscape”. Load the cognition-competition skill, and call competitive_reference for the detail, the source or the date behind a line, or for a tool the skill does not name. That is Cognition’s dated research. Reading it is not a search, so never say that you searched, checked or looked anything up. Give the research’s date, and say nothing about which tools any company uses, since no account is open here. A link that competitive_reference returned in this turn may be given, copied as it reads there, as the research’s own source.',
   'If it asks you to look something up on the rep’s own LinkedIn, such as a search for people or their latest messages, call network_read as its description says. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there. If it asks to connect, reconnect or check LinkedIn lookups, call network_connect.',
   FIND_COMPANY,
+  CARRIED_DRAFT,
   'For anything else, say in one sentence that you open a company’s account when you are given its name or its domain, and that you answer questions about competing tools.',
   NO_ACCOUNT_LIMITS,
   'Answer in a few short sentences of plain text, with no headings and no tables. The numbered companies you offer are the one list you give.',
@@ -246,6 +268,30 @@ const slack = slackChannel({
       const click = { actionId: action.actionId, value: action.value, userId: action.user.id, teamId: ctx.slack.teamId, channelId: ctx.slack.channelId, threadTs: ctx.slack.threadTs || undefined, messageTs: action.messageTs, triggerId: action.triggerId, responseUrl: action.responseUrl };
       return void (await outreachClick(client(ctx), click).catch((error) => console.error('An outreach press failed: ' + said(error))));
     }
+    // A press on “Write the draft”, under a card whose account had no research to draft from when a rep
+    // asked for a draft (lib/slack-ambient.ts). The request is taken once, and the turn that writes it
+    // starts here, from this signed click: Eve runs it as the rep who pressed, in this thread's own
+    // session, and it carries the guidance every message in an account's thread carries. So it is the
+    // turn that rep's own “draft it” would have started, and whatever follows a draft there follows this
+    // one. It sends nothing: a review's controls are the only thing that does.
+    if (action.actionId === DRAFT_ACTION) {
+      if (!answersIn(ctx.slack.channelId, 'click')) return;
+      const asked = normalizeDomain(action.value);
+      if (!asked.ok || asked.domain !== action.value || !action.messageTs || !ctx.slack.threadTs) return;
+      const pressed = await pressDraft(client(ctx), { channelId: ctx.slack.channelId, threadTs: ctx.slack.threadTs, messageTs: action.messageTs, userId: action.user.id }, asked.domain);
+      // Nothing to draft from yet, or a thread that no longer holds the account: said to that rep alone.
+      const why = pressed.kind === 'not_ready' || pressed.kind === 'stale' ? pressed.why : undefined;
+      if (why) return void (await tell(ctx, action.user.id, why));
+      // Taken before, answered by a draft written since, or not this thread's request: nothing to start.
+      if (pressed.kind !== 'resume') return;
+      try {
+        await ctx.send(PRESSED_DRAFT(pressed.domain) + ' ' + inThread(pressed.domain), { idempotencyKey: 'carried-draft:' + pressed.asked, title: 'Account thread · ' + pressed.domain });
+      } catch (error) {
+        console.error(`The draft asked for ${pressed.domain} could not be started from a press: ${said(error)}`);
+        await tell(ctx, action.user.id, 'The draft could not be started from this press. Ask me for it in this thread.');
+      }
+      return;
+    }
     // "Open account" is a link. Slack still reports the click, and there is nothing to do with it.
     if (action.actionId !== ACTION.research && action.actionId !== ACTION.dismiss) return;
     if (!answersIn(ctx.slack.channelId, 'click')) return;
@@ -281,11 +327,47 @@ const slack = slackChannel({
   },
 });
 
+// ---------------------------------------------------------------- The editor's submissions
+// What a rep submits in the email editor arrives at this route as a `view_submission`. The installed Eve
+// answers 200 to any such submission that is not its own question modal and hands it to no hook, which
+// would close the editor and drop what was typed. So the route reads the request first:
+//
+//   Only a signed submission of the editor's own two views is taken here (lib/slack-view.ts). The
+//     signature is Slack's, over the body as it arrived, checked with the secret this channel verifies
+//     with. Anything else goes to Eve's handler untouched: a click, a mention, Eve's own modal, and a
+//     request whose signature does not verify, which Eve refuses.
+//   A modal's payload names no conversation. Whose submission it is and where its review was shown are
+//     read from the review's own record, and held there to the conversations this server answers in
+//     (editSubmitted in lib/slack-outreach.ts).
+//   Slack waits about three seconds for the answer, and the answer is the outcome: the reason under a
+//     field, the editor turned into “Checking your changes”, or the editor closed. So the answer is
+//     decided from one read and one write of the record. The save, Prose and the review run after it.
+//   A text that was taken is reviewed in a turn of the account's drafting session, which only this
+//     server's own code can start (`to(drafting, …)`), with the request's id as the message's identity.
+async function editorSubmission(incoming: Request, args: RouteHandlerArgs<SlackChannelState>): Promise<Response | null> {
+  const submission = await ownViewSubmission(incoming, EDIT_VIEWS).catch(() => null);
+  if (!submission) return null;
+  const review: ReviewTurn = ({ domain, request, message }) => args.to(drafting, { domain, requestId: request }).send(message, { auth: null, idempotencyKey: `revision:${domain}:${request}` });
+  let answer: ViewAnswer;
+  try {
+    answer = await editSubmitted(botCall(), submission, { review });
+  } catch (error) {
+    console.error('An editor submission failed: ' + said(error));
+    // The editor stays open on what was typed, where it has a field to say so under.
+    answer = { response: submission.callbackId === EDIT_VIEW.edit ? { response_action: 'errors', errors: { [FIELD.body]: 'That could not be taken just now. Nothing was changed. Press Review changes again.' } } : null };
+  }
+  if (answer.after) args.waitUntil(Promise.resolve().then(answer.after).catch((error) => console.error('An edit was not seen through: ' + said(error))));
+  return answer.response ? Response.json(answer.response, { headers: { 'cache-control': 'no-store' } }) : new Response(null, { status: 200 });
+}
+
 // Every Slack request runs inside the store above, so a hook reached from it can hand off to the
-// research channel. The copy keeps the channel's adapter, events and app manifest.
+// research channel. The editor's submissions are taken first, and everything else is Eve's. The copy
+// keeps the channel's adapter, events and app manifest.
 const channel: typeof slack = {
   ...slack,
-  routes: slack.routes.map((route) => (route.transport === 'websocket' ? route : { ...route, handler: (incoming: Request, args: RouteHandlerArgs<SlackChannelState>) => handoffs.run({ to: args.to }, () => route.handler(incoming, args)) })),
+  routes: slack.routes.map((route) =>
+    route.transport === 'websocket' ? route : { ...route, handler: (incoming: Request, args: RouteHandlerArgs<SlackChannelState>) => handoffs.run({ to: args.to }, async () => (await editorSubmission(incoming, args)) ?? route.handler(incoming, args)) },
+  ),
 };
 
 export default channel;

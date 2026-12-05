@@ -15,7 +15,7 @@ import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle, scriptedContext } from './roles.ts';
 import { placeLead, SEMANTIC_MAX_RESULTS, SEMANTIC_SOURCE, semanticLeads, semanticQuery, semanticSearchAllowance } from './semantic-people.ts';
-import { firstContact, rankingReadback, REEVALUATION_OPEN_MS, reevaluating, settleSignals, signalsReadback, standingOutreach } from './signals.ts';
+import { firstContact, ownPostsReadback, rankingReadback, REEVALUATION_OPEN_MS, reevaluating, settleSignals, signalsReadback, standingOptions, standingOutreach } from './signals.ts';
 import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run, type SemanticLead } from './store.ts';
 import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgRetry, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { groupOnX } from './x-coverage.ts';
@@ -1327,6 +1327,9 @@ export async function reviewAccount(domain: string) {
   // a rep may be shown it, and otherwise the first contact the buying-group pass named (firstContact in
   // lib/signals.ts). The page and the Slack card read the same.
   const first = firstContact(account)?.person;
+  // What each published person wrote that the record holds as their own words, for linking beside a
+  // recommendation for that person (ownPosts in lib/signals.ts). Absent when it holds none.
+  const ownPosts = ownPostsReadback(account);
   const order = (person: Person) => {
     const at = contactOrder.indexOf(person.buyingRole?.label ?? '');
     return person.key === first ? -1 : at < 0 ? contactOrder.length : at;
@@ -1405,20 +1408,20 @@ export async function reviewAccount(domain: string) {
     // when it does not. One written from a finding the research has since retired is withheld whole, with
     // the findings named, for the primary recommendation and for one kept beside it alike.
     outreach: account.outreach ? { ...standingOutreach(account)!, recordedInThisRun: account.outreach.runId === run.id } : undefined,
-    additionalOutreach: (account.additionalOutreach ?? [])
-      .filter((entry) => account.people[entry.person]?.publishedAt)
-      .map((entry) => standingOutreach(account, Date.now(), entry.person))
-      .filter((entry) => entry?.message || entry?.retiredFindings),
+    // The ones kept beside it, each for somebody else: an entry for the person the first is now for is
+    // passed over, and is never listed as the first a second time (standingOptions in lib/signals.ts).
+    additionalOutreach: standingOptions(account).filter((entry) => entry.message || entry.retiredFindings),
     // Which finding leads and who is first, as the page and the Slack card show them today, with the
     // findings a rep can raise today and what the record shows of each. It is what recommend_outreach's
     // `lead` is chosen from, and what the saved decision is read back by.
     ranking: rankingReadback(account),
+    ...(ownPosts ? { ownPosts } : {}),
     outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
     outstanding: open ? outstanding : [],
     ...(open
       ? {}
       : reevaluating(account)
-        ? { note: 'No research run is open for this account, and none is needed: a re-evaluation of the saved record is. Nothing can be looked up. recommend_outreach records the recommendation again from what this answer holds.' }
+        ? { note: 'No research run is open for this account, and none is needed: a re-evaluation of the saved record is. Nothing can be looked up. recommend_outreach records the recommendation again from what this answer holds. Once it has, recommend_outreach_options records the others kept beside it, or none: `additionalOutreach` here lists what an earlier turn kept, beside the first as it was then.' }
         : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),
   };
 }
