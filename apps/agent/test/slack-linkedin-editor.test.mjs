@@ -26,7 +26,7 @@ const research = await import('../lib/research.ts');
 const outreach = await import('../lib/outreach.ts');
 const { knowledgeFrom } = await import('../lib/outreach-tools.ts');
 const { actOnOffer, prepareOffer, readOffer } = await import('../lib/outreach-delivery.ts');
-const { EDIT_VIEW, FIELD, OUTREACH_ACTION, editSubmitted, outreachClick, reviewCard, reviewFromTurn } = await import('../lib/slack-outreach.ts');
+const { EDIT_VIEW, FIELD, OUTREACH_ACTION, editSubmitted, outreachClick, reviewFromTurn } = await import('../lib/slack-outreach.ts');
 const { openAccount } = await import('../lib/slack-account.ts');
 
 // ---------------------------------------------------------------- Stand-in records
@@ -412,7 +412,7 @@ test('an edit of a LinkedIn message is saved as the next version exactly as the 
 });
 
 test('an edited connection note is never reworded: nothing rewrites it on its way to the review, and a change the rep then asks the agent for is Prose’s to write, from the rep’s text', async () => {
-  const review = await reviewed('li-reworded.example', 'note', 'not_connected');
+  const review = await reviewed('li-note-kept.example', 'note', 'not_connected');
   const { id, domain, account, hooks, deps } = review;
   const slack = slackRecorder();
   const editor = await open(slack, review);
