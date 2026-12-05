@@ -1,7 +1,7 @@
 // What the outreach specialist's tools say and take, and the Cognition guides it writes from. The tool and
 // skill files under agent/subagents/outreach take their wording from here. The operations are in lib/outreach.ts.
 import { z } from 'zod';
-import { LIMITS, type Knowledge } from './outreach.ts';
+import { LIMITS, type EditPart, type Knowledge } from './outreach.ts';
 import { splitSkill, type MountedSkill } from './persona-guide.ts';
 import { domainInput } from './tool-input.ts';
 
@@ -116,18 +116,20 @@ export function outreachRequest(domain: string, ask: { person?: string; recommen
 // them (lib/outreach-edit.ts). The edit is already saved as a version, by the same save every draft goes
 // through, and this asks for the one thing still owed: that version brought through Prose and the review.
 // It carries the account, the person's key and the version's id, and no word of the copy: the turn reads
-// the version from the record. Nobody reads the turn's reply, so it asks for none.
+// the version from the record. Nobody reads the turn's reply, so it asks for none. `part` says which part
+// of the version the rep edited, where that is the LinkedIn text of a note or a message and not the email.
 //
 // The version keeps what the one the rep edited was written for: a recommendation, by its version, or
-// one signal, by its finding and that finding's version. Its review is asked for under the same one.
-export function revisionRequest(domain: string, ask: { person: string; draft: string; recommendationVersion?: string; finding?: string; findingVersion?: string }) {
+// one signal, by its finding and that finding's version. Its review is asked for under the same one,
+// whichever part the rep edited.
+export function revisionRequest(domain: string, ask: { person: string; draft: string; recommendationVersion?: string; finding?: string; findingVersion?: string; part?: EditPart }) {
   const selection =
     ask.finding && ask.findingVersion
       ? ` It was written from one signal: pass finding ${ask.finding} and findingVersion ${ask.findingVersion} with the person, and nothing about the recommendation.`
       : ask.recommendationVersion
         ? ` Pass recommendationVersion ${ask.recommendationVersion} with the person.`
         : '';
-  return `The rep edited the email for the account ${domain}, to the person with key ${ask.person}, in their own words. Their edit is saved as the latest version, with draftId ${ask.draft}, and it has not been through Prose’s rewrite and the review yet. Delegate to \`outreach\` for that one thing: it calls polish_draft for that draftId, compares what Prose returned with the rep’s text and the cited evidence, and settles it with review_polish.${selection} The words are the rep’s own, so have no new draft written, no other version saved and nothing kept as feedback. Do not research. Nobody reads your reply to this: answer in one short sentence that says whether the version came through.`;
+  return `The rep edited the ${ask.part === 'linkedin' ? 'LinkedIn text' : 'email'} for the account ${domain}, to the person with key ${ask.person}, in their own words. Their edit is saved as the latest version, with draftId ${ask.draft}, and it has not been through Prose’s rewrite and the review yet. Delegate to \`outreach\` for that one thing: it calls polish_draft for that draftId, compares what Prose returned with the rep’s text and the cited evidence, and settles it with review_polish.${selection} The words are the rep’s own, so have no new draft written, no other version saved and nothing kept as feedback. Do not research. Nobody reads your reply to this: answer in one short sentence that says whether the version came through.`;
 }
 // Added to a research request only when the caller asked for research and drafts together
 // (agent/channels/research.ts). Without it a research request says nothing about drafting.
