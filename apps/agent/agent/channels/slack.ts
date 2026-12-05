@@ -25,6 +25,13 @@
 // rep picks it (FIND_COMPANY in lib/slack-ambient.ts). Nothing is researched: the card it opens is the
 // offer a domain opens. On a server with no model the rep is told how an account is opened instead.
 //
+// A rep who asked for a draft to someone at such a company is not made to ask twice (CARRIED_DRAFT in
+// lib/slack-ambient.ts). Their pick carries the request once: the turn that took the pick writes the
+// draft where the account has research, and where it has none the request waits under the card as a
+// button. That button's press is a signed click, and it starts the turn that writes the draft as the rep
+// who pressed, with the guidance of any message in the account's thread. A pick and that press ask for a
+// draft and never for anything to be sent.
+//
 // A message that mentions nobody is heard too, in the channel itself and in any thread, and who it is
 // for is the agent's own call (lib/slack-ambient.ts). It reaches the agent as a quiet turn, with no
 // status in the thread. A message that is clearly put to the agent is answered as a mention would be,
@@ -64,7 +71,7 @@ import { lookupAsk, showLookups } from '../../lib/linkedin-mcp.ts';
 import { modelChoice } from '../../lib/model.ts';
 import { researchKey } from '../../lib/research-start.ts';
 import { channelAllowed, confirmResearch, dismissOffer, domainsIn, openAccount, threadAccount, type SlackCall } from '../../lib/slack-account.ts';
-import { FIND_COMPANY, NO_ACCOUNT_LIMITS, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard } from '../../lib/slack-ambient.ts';
+import { CARRIED_DRAFT, DRAFT_ACTION, FIND_COMPANY, NO_ACCOUNT_LIMITS, PRESSED_DRAFT, UNMENTIONED, WITHOUT_ACCOUNT, heardAuth, overheard, pressDraft } from '../../lib/slack-ambient.ts';
 import { botCall, mockPort, slackApiBase } from '../../lib/slack-api.ts';
 import { startFollower } from '../../lib/slack-follow-start.ts';
 import { EDIT_VIEW, EDIT_VIEWS, FIELD, connectAsk, editSubmitted, isOutreachAction, outreachClick, showConnection, turnActor, type ReviewTurn, type ViewAnswer } from '../../lib/slack-outreach.ts';
@@ -132,6 +139,7 @@ const WITHOUT_DOMAIN = [
   'If it asks about a competing tool, a rival, the agentic-tools market, how Devin differs from a tool, or what to say to an objection, answer it as your instructions describe under “Competing tools and the landscape”. Load the cognition-competition skill, and call competitive_reference for the detail, the source or the date behind a line, or for a tool the skill does not name. That is Cognition’s dated research. Reading it is not a search, so never say that you searched, checked or looked anything up. Give the research’s date, and say nothing about which tools any company uses, since no account is open here. A link that competitive_reference returned in this turn may be given, copied as it reads there, as the research’s own source.',
   'If it asks you to look something up on the rep’s own LinkedIn, such as a search for people or their latest messages, call network_read as its description says. It reads only in that rep’s direct message with you and its result says so anywhere else: then tell them to ask you there. If it asks to connect, reconnect or check LinkedIn lookups, call network_connect.',
   FIND_COMPANY,
+  CARRIED_DRAFT,
   'For anything else, say in one sentence that you open a company’s account when you are given its name or its domain, and that you answer questions about competing tools.',
   NO_ACCOUNT_LIMITS,
   'Answer in a few short sentences of plain text, with no headings and no tables. The numbered companies you offer are the one list you give.',
@@ -259,6 +267,30 @@ const slack = slackChannel({
       if (!answersIn(ctx.slack.channelId, 'click')) return;
       const click = { actionId: action.actionId, value: action.value, userId: action.user.id, teamId: ctx.slack.teamId, channelId: ctx.slack.channelId, threadTs: ctx.slack.threadTs || undefined, messageTs: action.messageTs, triggerId: action.triggerId, responseUrl: action.responseUrl };
       return void (await outreachClick(client(ctx), click).catch((error) => console.error('An outreach press failed: ' + said(error))));
+    }
+    // A press on “Write the draft”, under a card whose account had no research to draft from when a rep
+    // asked for a draft (lib/slack-ambient.ts). The request is taken once, and the turn that writes it
+    // starts here, from this signed click: Eve runs it as the rep who pressed, in this thread's own
+    // session, and it carries the guidance every message in an account's thread carries. So it is the
+    // turn that rep's own “draft it” would have started, and whatever follows a draft there follows this
+    // one. It sends nothing: a review's controls are the only thing that does.
+    if (action.actionId === DRAFT_ACTION) {
+      if (!answersIn(ctx.slack.channelId, 'click')) return;
+      const asked = normalizeDomain(action.value);
+      if (!asked.ok || asked.domain !== action.value || !action.messageTs || !ctx.slack.threadTs) return;
+      const pressed = await pressDraft(client(ctx), { channelId: ctx.slack.channelId, threadTs: ctx.slack.threadTs, messageTs: action.messageTs, userId: action.user.id }, asked.domain);
+      // Nothing to draft from yet, or a thread that no longer holds the account: said to that rep alone.
+      const why = pressed.kind === 'not_ready' || pressed.kind === 'stale' ? pressed.why : undefined;
+      if (why) return void (await tell(ctx, action.user.id, why));
+      // Taken before, answered by a draft written since, or not this thread's request: nothing to start.
+      if (pressed.kind !== 'resume') return;
+      try {
+        await ctx.send(PRESSED_DRAFT(pressed.domain) + ' ' + inThread(pressed.domain), { idempotencyKey: 'carried-draft:' + pressed.asked, title: 'Account thread · ' + pressed.domain });
+      } catch (error) {
+        console.error(`The draft asked for ${pressed.domain} could not be started from a press: ${said(error)}`);
+        await tell(ctx, action.user.id, 'The draft could not be started from this press. Ask me for it in this thread.');
+      }
+      return;
     }
     // "Open account" is a link. Slack still reports the click, and there is nothing to do with it.
     if (action.actionId !== ACTION.research && action.actionId !== ACTION.dismiss) return;

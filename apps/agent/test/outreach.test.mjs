@@ -758,7 +758,11 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.match(readback, /draft\.ready \? \{ ready: true as const, id: draft\.draft\.id \} : \{ ready: false as const, note: draft\.note \}/);
   const sendable = library.slice(library.indexOf('export async function latestDraft('), library.indexOf('// ---------------------------------------------------------------- Readback'));
   assert.match(sendable, /const stands = processingOf\(draft\);\n  if \(!stands\.ready\) return \{ ready: false as const, note: /);
-  assert.ok(sendable.indexOf('if (!stands.ready) return') < sendable.indexOf('copy: copyOfDraft(draft)'), 'the check comes before any copy is handed out');
+  // The order inside it: the version has come through, then its copy is read, then that copy is read for
+  // an em dash, and only then is it handed out. There is one way out that carries copy, and it is last.
+  const [gate, reads, dash, hands] = ['if (!stands.ready) return', 'const copy = copyOfDraft(draft);', 'if (emDashIn([copy.subject, copy.body, copy.linkedin].join(', 'return { ready: true as const, draft, copy, '].map((step) => sendable.indexOf(step));
+  assert.ok(gate > 0 && gate < reads && reads < dash && dash < hands, `the checks come before any copy is handed out: ${[gate, reads, dash, hands]}`);
+  assert.deepEqual([[...sendable.matchAll(/ready: true as const/g)].length, [...sendable.matchAll(/copyOfDraft\(/g)].length, sendable.slice(hands).includes('ready: false')], [1, 1, false]);
   assert.equal([...library.matchAll(/copyOfDraft\(/g)].length, 5, 'the brief, a tool’s answer, the send path, the readback and a rep’s own edit of a version they were shown, each behind the same check');
   // A rep's own edit is saved by the save every draft goes through, from a version that has come through.
   const revising = library.slice(library.indexOf('export async function saveRevision('), library.indexOf('// ---------------------------------------------------------------- Feedback'));

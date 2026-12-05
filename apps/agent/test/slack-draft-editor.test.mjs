@@ -240,6 +240,19 @@ test('a text with something wrong on its face stays in the editor with the reaso
   assert.deepEqual([await versions(review.domain), hooks.length, mail.saved().length], [['ada-lovelace-v1'], 0, 0]);
   let offer = await readOffer(id);
   assert.deepEqual([offer.text, offer.draft, offer.edit.state, offer.edit.subject, offer.edit.body, offer.edit.why], [BODY, 'ada-lovelace-v1', 'problem', long, withAddress, 'The subject is 10 words. The limit here is 6.']);
+  // No message goes out with an em dash, the subject included. In the editor that is said under the
+  // field that holds one, for the rep to write what the sentence needs. Nothing is replaced for them:
+  // what they typed is kept exactly as typed, and nothing is saved or passed on.
+  const dashedBody = EDITED.replace(', with 214', ' — with 214');
+  const dashedSubject = 'Java 8 — by June 30';
+  const noDash = 'uses an em dash (—), and no message goes out with one. Write a comma, a full stop or the words the sentence needs in its place.';
+  const dashed = await editSubmitted(slack.call, submission(first, typed(dashedBody, dashedSubject)), deps);
+  assert.deepEqual([dashed.response, dashed.after], [{ response_action: 'errors', errors: { subject: 'The subject ' + noDash, body: 'The email ' + noDash } }, undefined]);
+  offer = await readOffer(id);
+  assert.deepEqual([offer.edit.state, offer.edit.subject, offer.edit.body, offer.text, offer.subject, await versions(review.domain), hooks.length], ['problem', dashedSubject, dashedBody, BODY, SUBJECT, ['ada-lovelace-v1'], 0]);
+  // In one field only, the other is not blamed.
+  assert.deepEqual((await editSubmitted(slack.call, submission(first, typed(dashedBody)), deps)).response.errors, { body: 'The email ' + noDash });
+  assert.deepEqual((await editSubmitted(slack.call, submission(first, typed(EDITED, dashedSubject)), deps)).response.errors, { subject: 'The subject ' + noDash });
   // The other things said at once: no text, too many words, and a placeholder left in.
   for (const [values, field, said] of [
     [typed('   '), 'body', 'The email has no text.'],

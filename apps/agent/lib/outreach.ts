@@ -1,7 +1,7 @@
 // Outreach drafts and the feedback on them. The outreach specialist calls these through its tools, and
 // only when a rep asked for drafts: nothing in a research run reaches this module unless the rep asked.
 //
-// Seven rules hold in code, whatever a model writes:
+// Eight rules hold in code, whatever a model writes:
 //
 //   A direction is not feedback.  What a rep asks of one draft and what a rep wants held for later drafts
 //     arrive in different fields, and the route keeps which it was (openRequest). While a request is open
@@ -46,6 +46,15 @@
 //     A version saved before this rule is under it too: it is shown and sent only where its own record
 //     shows the review of every part, and otherwise once it has been brought through like any other.
 //
+//   No message goes out with an em dash.  Prose is told so with every request (lib/prose.ts), and being
+//     told is not the rule: the text is read at each place words can come in or go out (emDashIn). A
+//     draft that holds one is not saved, a rewrite from Prose that holds one is refused like one that
+//     changed a figure, a corrected rewrite that holds one is not kept, and the copy of a version that
+//     holds one, as a version saved before this rule may, is not put in a review to send. That is the
+//     subject, the email body, which a reply is sent as too, and the LinkedIn text in each of its uses.
+//     A link and an email address are not read for it, and nothing is ever replaced in a text: copy
+//     that breaks the rule is written again, by the specialist or not at all.
+//
 // Nothing here sends a message, and nothing here writes to the account record. Drafts and notes are their
 // own documents beside the accounts: outreach/<domain>.json, which also holds the requests, and
 // outreach/feedback.json. The web draft dialog reads the first. Slack delivery reads the saved draft
@@ -56,7 +65,7 @@ import { dirname, join } from 'node:path';
 import { normalizeDomain, releaseId } from './domain.ts';
 import { MONTHS } from './finding-end.ts';
 import { currentKnowledge, quotableUpdates, type CurrentKnowledge, type PublishedUpdate } from './knowledge.ts';
-import { PROSE, proseRewrite, proseStatus, unsendable, type CopyKind, type ProseDeps } from './prose.ts';
+import { PROSE, emDashIn, proseRewrite, proseStatus, unsendable, type CopyKind, type ProseDeps } from './prose.ts';
 import { findingTiming, latestDate, leadFinding, namedLead, orderedFindings, recommendationKey, retiredIds, savedOutreach, standingOutreach, standingSignals, standsToday, withheldSignals } from './signals.ts';
 import { blobClient, blobPrefix, now, readAccount, storeDir, storeKind, type Account, type Finding, type Person } from './store.ts';
 
@@ -335,6 +344,9 @@ export function keepsFacts(original: string, rewrite: string, protect: string[] 
   if (after.length && after.filter((word) => !base.has(word)).length / after.length > 0.4) return 'it says something else';
   return null;
 }
+// Why a text cannot go out as it is punctuated, or null when it can (emDashIn in lib/prose.ts).
+const EM_DASH = 'it uses an em dash (—), and no message goes out with one';
+const dashed = (text: string) => (emDashIn(text) ? EM_DASH : null);
 const overLimit = (kind: CopyKind, text: string) =>
   kind === 'email'
     ? words(text) > LIMITS.emailWords
@@ -697,6 +709,8 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   if (!email.subject || !email.body || !linkedin) throw new Error('A draft is an email, with a subject and a body, and a LinkedIn note. Give all three.');
   const copy = [email.subject, email.body, linkedin].join('\n');
   if (PLACEHOLDER.test(copy)) throw new Error('The copy still has a placeholder in it. Fill it from the brief or take the sentence out.');
+  // The subject, the body and the note alike. Said here, before anything is saved or sent to Prose.
+  if (emDashIn(copy)) throw new Error('The copy uses an em dash (—), and no message goes out with one. Write a comma, a full stop or the words the sentence needs in its place, in the subject, the email and the LinkedIn note, and save again.');
   if (words(email.subject) > LIMITS.subjectWords) throw new Error(`The subject is ${words(email.subject)} words and the limit is ${LIMITS.subjectWords}.`);
   const long = overLimit('email', email.body) ?? overLimit('linkedin', linkedin);
   if (long) throw new Error(long[0].toUpperCase() + long.slice(1) + '.');
@@ -821,6 +835,8 @@ export type EmailEdit = { subject?: string; body: string };
 // An edit as a version would hold it: the subject on one line, the body with its paragraphs and no stray
 // spacing. What a rep typed is compared with the saved copy only after this.
 export const tidyEdit = (edit: EmailEdit): EmailEdit => ({ ...(edit.subject === undefined ? {} : { subject: line(edit.subject) }), body: copyOf(edit.body) });
+// What a rep is told of an em dash in a field they can change, after the field's name.
+const NO_DASH = 'uses an em dash (—), and no message goes out with one. Write a comma, a full stop or the words the sentence needs in its place.';
 const figures = (found: string[]) => `${found.length === 1 ? 'This figure is' : 'These figures are'} not in anything this email cites, so ${found.length === 1 ? 'it' : 'they'} cannot be checked: ${found.join(', ')}. Take ${found.length === 1 ? 'it' : 'them'} out, or ask for a new draft that cites the source.`;
 export function problemsIn(edit: EmailEdit): EditProblem[] {
   const problems: EditProblem[] = [];
@@ -830,10 +846,14 @@ export function problemsIn(edit: EmailEdit): EditProblem[] {
     if (!subject) problems.push({ field: 'subject', text: 'Give the email a subject.' });
     else if (words(subject) > LIMITS.subjectWords) problems.push({ field: 'subject', text: `The subject is ${words(subject)} words. The limit here is ${LIMITS.subjectWords}.` });
     else if (PLACEHOLDER.test(subject)) problems.push({ field: 'subject', text: 'A placeholder is still in the subject. Fill it in or take it out.' });
+    // No message goes out with an em dash, the subject included. It is said under the field, for the rep
+    // to write what the sentence needs. Nothing they typed is ever replaced for them.
+    else if (emDashIn(subject)) problems.push({ field: 'subject', text: 'The subject ' + NO_DASH });
   }
   if (!body) problems.push({ field: 'body', text: 'The email has no text.' });
   else if (words(body) > LIMITS.emailWords) problems.push({ field: 'body', text: `The email is ${words(body)} words. The limit here is ${LIMITS.emailWords}.` });
   else if (PLACEHOLDER.test(body)) problems.push({ field: 'body', text: 'A placeholder is still in the text. Fill it in or take it out.' });
+  else if (emDashIn(body)) problems.push({ field: 'body', text: 'The email ' + NO_DASH });
   else {
     // What is never sent anywhere to be reworded (lib/prose.ts): an address, a number to call, a key, notes.
     const held = unsendable(body);
@@ -874,6 +894,12 @@ export async function saveRevision(domain: string, from: { draft: string; own?: 
   const shown = copyOfDraft(base);
   const subject = edit.subject === undefined ? base.email.subject : line(edit.subject);
   const body = copyOf(edit.body);
+  // The parts of the version the rep cannot change here go into the next one as they are: the LinkedIn
+  // copy, and the draft's own subject where the email is a reply. A version saved before the rule may
+  // hold an em dash in one of them. The editor has no field to say that under and nothing is ever
+  // replaced in copy, so the edit is not saved and the rep is told what stands in the way.
+  if (emDashIn(shown.linkedin) || (edit.subject === undefined && emDashIn(subject)))
+    return no('superseded', `The draft this review was made from uses an em dash (—) in ${emDashIn(shown.linkedin) ? 'its LinkedIn copy' : 'its subject'}, which is not edited here, and no message goes out with one. Nothing was changed. Ask for a new draft.`);
   const cites = readableFindings(account).filter((finding) => base.findings.includes(finding.id));
   const grounds = groundsOf(account, person, cites, base.proof?.quote);
   const problems: EditProblem[] = [];
@@ -1070,7 +1096,8 @@ async function askProse(copy: Record<CopyKind, string>, kinds: readonly CopyKind
     const answer = answers[index];
     if (!answer.ok) return void (parts[kind] = { result: answer.cause === 'no_answer' ? 'failed' : 'skipped', reason: answer.reason });
     const text = copyOf(answer.text);
-    const problem = keepsFacts(copy[kind], text, protect) ?? overLimit(kind, text);
+    // Prose was told to use no em dash. Whether it did is read here, on what it returned.
+    const problem = keepsFacts(copy[kind], text, protect) ?? overLimit(kind, text) ?? dashed(text);
     if (problem) parts[kind] = { result: 'refused', reason: `${PART[kind]} is kept as written, because in the rewrite ${problem}.` };
     else if (text === copy[kind]) parts[kind] = { result: 'unchanged' };
     else {
@@ -1226,10 +1253,14 @@ export async function reviewPolish(domain: string, personKey: string, review: Po
     if (part.decision === 'refine') {
       const text = copyOf(part.text);
       if (!text) throw new Error('To refine, give the corrected text.');
-      const problem = keepsFacts(written(draft, kind), text, protect) ?? overLimit(kind, text);
+      const problem = keepsFacts(written(draft, kind), text, protect) ?? overLimit(kind, text) ?? dashed(text);
       if (problem) throw new Error(`The corrected ${kind === 'email' ? 'email body' : 'LinkedIn note'} is not kept, because ${problem}. Correct it against the draft as written, or decline.`);
       settled[kind] = text;
-    } else if (part.decision === 'accept') settled[kind] = offered;
+    } else if (part.decision === 'accept') {
+      // A rewrite that has waited since before the rule was read for an em dash by nobody.
+      if (emDashIn(offered)) throw new Error(`The rewrite of the ${kind === 'email' ? 'email body' : 'LinkedIn note'} is not accepted as it is, because ${EM_DASH}. Refine it with the em dash written out, or decline.`);
+      settled[kind] = offered;
+    }
     decisions[kind] = { decision: part.decision, reason: reason.slice(0, 300) };
   }
   const texts: Texts = { ...(before.email ? { email: before.email } : {}), ...(before.linkedin ? { linkedin: before.linkedin } : {}), ...settled };
@@ -1301,7 +1332,11 @@ export async function latestDraft(domain: string, personKey?: string) {
   if (!forStandingAdvice(draft, account)) return { ready: false as const, note: `The latest draft to ${draft.to.name} is not sent. ${STALE_ADVICE} Have outreach write one from the recommendation as it stands now, and give the rep the draft it returns.` };
   const stands = processingOf(draft);
   if (!stands.ready) return { ready: false as const, note: `The latest draft to ${draft.to.name} has not been through Prose and its review, so it has no copy to send. ${stands.note} Have outreach bring it through first, which asks Prose again, and give the rep the draft it returns.` };
-  return { ready: true as const, draft, copy: copyOfDraft(draft), to: contactOf(person, domain) };
+  // A version saved before the rule can hold an em dash, as written or in a rewrite reviewed then. It is
+  // not sent, and nothing is replaced in it: the way on is a new version, which is saved without one.
+  const copy = copyOfDraft(draft);
+  if (emDashIn([copy.subject, copy.body, copy.linkedin].join('\n'))) return { ready: false as const, note: `The latest draft to ${draft.to.name} uses an em dash (—), and no message goes out with one. Have outreach write a new version without it, and give the rep the draft it returns.` };
+  return { ready: true as const, draft, copy, to: contactOf(person, domain) };
 }
 
 // ---------------------------------------------------------------- Readback

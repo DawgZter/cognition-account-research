@@ -1062,7 +1062,9 @@ test('a question in a thread searches fast and saves nothing, and research searc
   // The card tool is hidden and ends the turn, so a card that is the whole answer leaves no status behind.
   const tool = read('agent', 'tools', 'open_account_card.ts');
   assert.match(tool, /\n  availableInSubagents: false,\n  label: false,\n/);
-  assert.match(tool, /\n  endsTurn: \(output\) => output\.opened,\n/);
+  // With no draft carried through the pick, the posted card is what ends it (test/slack-carried-draft.test.mjs holds the rest).
+  assert.match(tool, /\n  endsTurn: cardEndsTurn,\n/);
+  assert.match(read('lib', 'slack-ambient.ts'), /export const cardEndsTurn = \(output: CardFromTurn\) => \(output\.draft \? output\.draft === 'waiting' : output\.opened\);/);
   assert.match(guide, /`open_account_card`/);
 
   // The account agent has no hosted search: Eve's own tool runs inside the model call and leaves nothing

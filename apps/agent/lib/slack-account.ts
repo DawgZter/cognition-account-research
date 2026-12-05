@@ -107,6 +107,11 @@ export type Thread = {
   // nothing. A new click, such as a Refresh once the run has closed, carries a new one. `by` is the
   // request that took it.
   taken?: { action: string; by: string; at: string }[];
+  // A draft a rep asked for before the thread had its account, where the account had no research to
+  // draft from yet (lib/slack-ambient.ts). `ts` is the message under the card that offers it again as a
+  // button, `by` is who asked, and `at` is when. It is taken once, by a press on that message, and a
+  // thread that is given its account again starts without one.
+  pending?: { ts: string; by?: string; at: string };
   updatedAt: string;
 };
 export const threadKey = (channelId: string, threadTs: string) => `${channelId}-${threadTs}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -125,6 +130,30 @@ const changeThread = (key: string, change: (thread: Thread) => void | false) =>
     next.updatedAt = now();
     return next;
   });
+
+// ---------------------------------------------------------------- A draft that waits
+// Keeps the draft a rep asked for with the thread, under the message that offers it. A thread holds one:
+// a second is not kept, and the answer is the one that stands.
+export async function holdDraft(key: string, pending: NonNullable<Thread['pending']>) {
+  const thread = await changeThread(key, (saved) => {
+    if (saved.pending || saved.state === 'dismissed') return false;
+    saved.pending = pending;
+  });
+  return thread?.pending ?? null;
+}
+// Takes it, once. The check that it is still there and the taking are one write, so two deliveries of
+// one press, or two people pressing together, take it once between them. Only the message that offers
+// it takes it. The change can be applied more than once (see updateDocument), so each attempt decides afresh.
+export async function takeDraft(key: string, messageTs: string) {
+  const out: { taken: NonNullable<Thread['pending']> | null } = { taken: null };
+  await changeThread(key, (saved) => {
+    out.taken = null;
+    if (!saved.pending || saved.pending.ts !== messageTs || saved.state === 'dismissed') return false;
+    out.taken = saved.pending;
+    delete saved.pending;
+  });
+  return out.taken;
+}
 
 // ---------------------------------------------------------------- Sending a card
 // Slack's answers for a message whose blocks it will not take. The progress block is the one part newer
