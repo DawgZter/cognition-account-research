@@ -446,7 +446,7 @@ function correctSaved(a: Account, stale: Stale): boolean {
     // An option may still stand on another finding or a verified post of its own.
     return !cited.length || surviving.length > 0 || Boolean(saved.posts?.length);
   };
-  if (a.outreach) correctAdvice(a.outreach);
+  if (a.outreach && !correctAdvice(a.outreach)) delete a.outreach;
   // A post an earlier run kept for a person's page (`signals.posts`) was kept only as their own words, so
   // one the check refused goes.
   const refused = (canonical: string) => stale.withdrawn.has(canonical) || stale.outside.has(canonical);
