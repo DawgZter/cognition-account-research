@@ -34,6 +34,10 @@ export type Intent = {
   // The one thing the rep asked to be drafted, where their own words named only one. The review is then
   // of that. Absent, it is of the email where one can go, and otherwise of the LinkedIn note.
   channel?: 'email' | 'linkedin';
+  // Which of the two the rep asked for on LinkedIn, where their own words said: a connection note or a
+  // message. A LinkedIn review shown for this ask is then of that one, and is never made the other. Absent,
+  // they named neither, and it is the one that can go as they stand to the person.
+  kind?: 'note' | 'message';
   at: string;
   //   waiting  the run is open, or it has closed and nothing has been shown yet
   //   showing  a step holds it and is showing the review. One left here was never confirmed shown
@@ -52,7 +56,7 @@ const documentOf = (domain: string) => 'outreach-intents/' + createHash('sha256'
 const held = async (domain: string) => (await readDocument<Intents>(documentOf(domain)))?.intents ?? [];
 
 // Keeps the ask under its run. A run that already carries one keeps the one it has.
-export async function recordIntent(domain: string, ask: Pick<Intent, 'id' | 'origin' | 'rep' | 'place' | 'channel'>): Promise<Intent> {
+export async function recordIntent(domain: string, ask: Pick<Intent, 'id' | 'origin' | 'rep' | 'place' | 'channel' | 'kind'>): Promise<Intent> {
   const out: { intent?: Intent } = {};
   await updateDocument<Intents>(documentOf(domain), (current) => {
     const intents = current?.intents ?? [];
@@ -63,7 +67,7 @@ export async function recordIntent(domain: string, ask: Pick<Intent, 'id' | 'ori
     }
     const at = now();
     const place = { channelId: ask.place.channelId, ...(ask.place.threadTs ? { threadTs: ask.place.threadTs } : {}) };
-    out.intent = { id: ask.id, domain, origin: ask.origin, rep: { teamId: ask.rep.teamId, userId: ask.rep.userId }, place, ...(ask.channel === 'email' || ask.channel === 'linkedin' ? { channel: ask.channel } : {}), at, state: 'waiting', updatedAt: at };
+    out.intent = { id: ask.id, domain, origin: ask.origin, rep: { teamId: ask.rep.teamId, userId: ask.rep.userId }, place, ...(ask.channel === 'email' || ask.channel === 'linkedin' ? { channel: ask.channel } : {}), ...(ask.kind === 'note' || ask.kind === 'message' ? { kind: ask.kind } : {}), at, state: 'waiting', updatedAt: at };
     return { v: 1, domain, intents: [...intents, out.intent].slice(-KEPT) };
   });
   return out.intent!;

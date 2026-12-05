@@ -22,7 +22,7 @@
 // A press carries an id the page made for it, as a Slack click carries Slack's. A request sent twice
 // carries the same one and writes once.
 import { gmailSignIn, type AccountDeps, type Actor } from './outreach-accounts.ts';
-import { actOnOffer, asRead, draftOfRun, editAsRead, prepareFirst, prepareOffer, readOffer, settingsOf, whyNoReview, type Channel, type DeliveryDeps, type Offer, type Press } from './outreach-delivery.ts';
+import { actOnOffer, asRead, draftOfRun, editAsRead, prepareFirst, prepareOffer, readOffer, settingsOf, stopOf, whyNoReview, type Channel, type DeliveryDeps, type Offer, type Press } from './outreach-delivery.ts';
 import { INTENT_TTL_MS, moveIntent, waitingFor } from './outreach-intent.ts';
 import type { Rep } from './rep-session.ts';
 import { readAccount } from './store.ts';
@@ -87,8 +87,10 @@ function actsOf(offer: Offer, settings: { sendEmail: boolean }): Press['act'][] 
   if (offer.channel === 'email') return [...(settings.sendEmail ? (['send'] as const) : []), 'save', ...(offer.thread ? (['fresh'] as const) : []), 'discard'];
   const kind = offer.kind ?? 'note';
   if (kind === 'comment') return ['comment', 'discard'];
-  if (kind === 'connect' || offer.relation === 'not_connected') return ['invite', 'discard'];
-  return offer.relation === 'connected' ? ['message', 'discard'] : ['invite', 'message', 'discard'];
+  // A note goes as an invitation and a message as a message, and neither as the other (actOnOffer). Where
+  // the rep's account stands to the person so that the one it is cannot go, only Discard is offered.
+  if (stopOf(offer)) return ['discard'];
+  return kind === 'message' ? ['message', 'discard'] : ['invite', 'discard'];
 }
 export function offerView(offer: Offer, settings: { sendEmail: boolean }): OfferView {
   return {
@@ -115,7 +117,7 @@ export function offerView(offer: Offer, settings: { sendEmail: boolean }): Offer
 // missing: it is made for this rep and handed to this rep's browser alone.
 export type Reviewed = { ok: true; offer: OfferView } | { ok: false; channel?: Channel; reason: string; why: string; signIn?: string };
 // With no person named it is the review the rep is owed after research they asked drafts with: the email
-// where one can go, and otherwise the LinkedIn note (prepareFirst), of the version that run's own turn
+// where one can go, and otherwise the LinkedIn copy (prepareFirst), of the version that run's own turn
 // saved, named by its id (draftOfRun), and of no other. Another request drafting for the account at the
 // same moment changes nothing about which version that is, and where one has saved a newer version for
 // the same person since, no review is opened of either and the rep is told. Showing it settles the ask,
@@ -148,7 +150,10 @@ export async function prepareWebReview(domain: string, rep: Rep, ask: { channel?
     version = { person: saved.person, draft: saved.id };
   }
   const base = { domain, ...(version ?? (ask.person ? { person: ask.person } : {})), ...(ask.fresh ? { fresh: true } : {}) };
-  const prepared = ask.channel ? await prepareOffer({ ...base, channel: ask.channel }, rep, WEB_PLACE, deps) : await prepareFirst(base, rep, WEB_PLACE, deps);
+  // The page names a channel and no more. Its LinkedIn review has no word of the rep's on whether a note
+  // or a message is meant, so it is the one that can go as the two stand, settled when the review is made
+  // (`either` on Ask), and the review then says which it is. Nothing here turns one into the other after.
+  const prepared = ask.channel === 'linkedin' ? await prepareOffer({ ...base, channel: 'linkedin', kind: 'either' }, rep, WEB_PLACE, deps) : ask.channel ? await prepareOffer({ ...base, channel: ask.channel }, rep, WEB_PLACE, deps) : await prepareFirst(base, rep, WEB_PLACE, deps);
   if (intent) await moveIntent(domain, intent.id, ['waiting'], prepared.ok ? 'shown' : 'none', prepared.ok ? prepared.offer.id : undefined);
   if (prepared.ok) return { ok: true, offer: offerView(prepared.offer, settingsOf(deps)) };
   const link = prepared.channel === 'email' && prepared.reason === 'not_connected' ? await signInFor(deps, rep) : null;
