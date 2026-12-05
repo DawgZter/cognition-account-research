@@ -19,6 +19,9 @@
 // The key alone turns it on. Every way it can fail is an answer, never a throw, and the answer says which
 // way it was (`cause`): Prose is not set up, the brief was not sent, or Prose was asked and wrote nothing.
 // The caller records which, so a text Prose never wrote is not taken for one it did.
+//
+// One rule of style goes with every request and is checked on every answer: no em dash (NO_EM_DASH and
+// emDashIn below).
 
 export const PROSE = 'Prose';
 export const PROSE_URL = 'https://api.slashy.com/v1/chat/completions';
@@ -76,7 +79,7 @@ export function unsendableBrief(brief: string): string | null {
 // What Prose is told, whatever the brief holds. The choices are its own. The facts are the brief's.
 const AUTHOR = [
   'You are the writer. A sales rep at Cognition, the company that makes Devin, sends what you write under their own name, to one person. The brief that follows is everything that is known: who is writing and who it is to, their team, their company and the people around them, what public sources say and who said it, what Devin does in Cognition’s own words, what the rep asked for, and what the two have written to each other where the rep gave it.',
-  'The angle, the ask and the wording are yours. Choose the one thing in the brief that gives this person a reason to answer, and write to that, within what the brief says of which finding a message may open on. Where the brief gives what the rep asked for, follow it. Where it says the rep chose a recommendation, write to that recommendation.',
+  'The angle, the ask and the wording are yours. Choose the one thing in the brief that gives this person a reason to answer, and write to that, within what the brief says of which finding a message may open on. Where the brief gives what the rep asked for, follow it. Where it says the rep chose a recommendation, write to that recommendation. Where it says the rep asked for a message from one finding, write from that finding.',
   'The facts are not yours. State nothing about the person, their company, Cognition or Devin that the brief does not state. Use a name, a number, a product or a customer only if the brief gives it, and as it gives it. Make at most one claim about Devin, from one passage of Cognition’s own words.',
   'Keep every fact as sure as its source. What the brief marks as not known, aged, undated, one person’s own, or the research’s reading and not a source’s words stays that: ask about it and do not assert it. What one person wrote is theirs and not their team’s or their company’s. When the author of a source is not the person you are writing to, say whose words they are. Never write that someone asked for help, is unhappy with a tool or is looking for another unless a passage says so in its own words. What you only expect, such as how Devin would compare with something they use, is a question to test and never a result.',
   'Refer to what someone wrote by what it says, never by the day it was published. Give a date only when the reader acts on it: a deadline, or a day still ahead. The rep’s preferences and what the rep asked for shape the message and are never a fact about the account.',
@@ -98,6 +101,26 @@ const FORMAT = {
   },
 } as const;
 const AGAIN = (again: NonNullable<Ask['again']>) => `\n\nYOUR LAST TEXT COULD NOT BE USED\n${again.text}\n\nWhy: ${again.problem} Write it again from the brief, without that.`;
+// No message that goes out holds an em dash. Prose is told so in the one place its documented request
+// takes an instruction, the system message, and the same line goes with every piece of copy: an email,
+// which is also what a reply is sent as, a LinkedIn note, message or comment, and every revision of one,
+// since each is asked for through proseRequest and nothing else.
+//
+// Being told is not the rule. Nothing in the request can make Prose obey, so what it returns is read
+// (emDashIn), as a correction is before it is kept, a rep's edit is before it is saved and the copy is
+// before it is sent to anyone (lib/outreach.ts). Text that holds one is refused. Nothing is ever replaced
+// in a text, here or there.
+const NO_EM_DASH = ' Never use an em dash (—). Where a sentence would take one, write a comma, a full stop or the words the sentence needs.';
+// The em dash, and the longer dashes set in its place: the horizontal bar and the two-em and three-em
+// dashes. A hyphen, and the en dash of a range such as 2019–2021, are other marks and are not these.
+// They are given by number, since three of the four cannot be told apart by eye.
+const EM_DASH = new RegExp('[' + String.fromCodePoint(0x2014, 0x2015, 0x2e3a, 0x2e3b) + ']');
+// A link or an email address is not prose: it is copied as it is, whatever characters it is made of. So
+// each is left out before the text is read, as far as it runs, which is to the next space or closing
+// bracket.
+const NOT_PROSE = /https?:\/\/[^\s)>\]]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/gi;
+// Whether a text holds an em dash in its own words. It reads and changes nothing.
+export const emDashIn = (text: string) => EM_DASH.test(text.replace(NOT_PROSE, ' '));
 
 // The whole request. `brief` is the only thing in it that is not fixed here, apart from the lengths and,
 // on a second ask, the text returned before with the reason it was not kept.
@@ -106,7 +129,7 @@ export function proseRequest(brief: string, ask: Ask) {
   return {
     model: PROSE_MODEL,
     messages: [
-      { role: 'system', content: AUTHOR + ' ' + format },
+      { role: 'system', content: AUTHOR + NO_EM_DASH + ' ' + format },
       { role: 'user', content: brief + (ask.again ? AGAIN(ask.again) : '') },
     ],
   };

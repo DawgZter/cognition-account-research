@@ -1,6 +1,6 @@
 import { notFound, redirect } from 'next/navigation';
 import { Panel } from '../../../../../components/parts.tsx';
-import { NoSignals, SignalHead, SignalRow, SignalSheet, SourceSheet } from '../../../../../components/records.tsx';
+import { NoSignals, SignalFilters, SignalHead, SignalRow, SignalSheet, SourceSheet } from '../../../../../components/records.tsx';
 import { readSearch, type Search } from '../../../../../components/shell.tsx';
 import { has, one } from '../../../../../lib/model.ts';
 import { accountFor } from '../../../../../lib/scope.ts';
@@ -25,18 +25,30 @@ export async function generateMetadata({ params }: Props) {
 // its author and its words. A post no signal rests on is not a signal for having been collected, and is
 // not listed. An address that opened a post over this tab, /signals?post=<key>, still lands: on the post
 // as a source of the record that rests on it. A post the account does not hold is an unknown record.
+//
+// A signal that rests on a post on X is found here like any other and says so in its row, and the list is
+// narrowed, by the filter under it, to the signals from one kind of source, such as posts on X, to one
+// type of signal, or to both: /signals?source=x&type=hiring. The narrowing is in the address, so a reload or a shared link
+// lands on the same list, and an open signal keeps it: it closes back to that list and steps through it.
+// A value the account holds no signal for narrows nothing. A signal opened by its own address is shown
+// whatever the list is narrowed to.
 export default async function Signals({ params, searchParams }: Props) {
   const { m, id } = await load(params);
-  const { heldPosts, intentKeys, signals, to } = m;
+  const { feedFilter, feedKeep, feedKeys, heldPosts, intentKeys, signals, to } = m;
   const { source, view, sp } = await readSearch(searchParams);
   const post = one(sp.post);
   if (post) {
     if (!heldPosts.includes(post)) notFound();
     redirect(to('posts', post));
   }
-  const keys = intentKeys();
+  // The list of posts this tab once had was narrowed by network with `filter`, as in /signals?filter=x.
+  // Such an address lands on the signals that rest on posts from there.
+  const feed = feedFilter({ source: one(sp.source) || one(sp.filter), type: one(sp.type) });
+  const keep = feedKeep(feed);
+  const keys = feedKeys(feed);
+  const held = intentKeys().length;
   // A source opens as a layer on the signal under it, and closes back to the list.
-  const under = id ? { href: to('signals', id), label: signals[id].title } : undefined;
+  const under = id ? { href: to('signals', id, keep), label: signals[id].title } : undefined;
   return (
     <>
       <Panel title="Signals" kind="intent" n={keys.length || undefined}>
@@ -45,15 +57,20 @@ export default async function Signals({ params, searchParams }: Props) {
             <SignalHead owner />
             <ul className="rows">
               {keys.map((k) => (
-                <SignalRow k={k} owner selected={id} key={k} />
+                <SignalRow k={k} owner selected={id} feed={feed} key={k} />
               ))}
             </ul>
           </>
+        ) : held ? (
+          // Two choices that each list signals can list none together.
+          <p className="blank">No matching signals.</p>
         ) : (
           <NoSignals />
         )}
       </Panel>
-      {source ? <SourceSheet k={source} closeHref={to('signals')} back={under} /> : id ? <SignalSheet k={id} view={view} /> : null}
+      {/* The filter sits under the list it narrows: the list is what the tab opens on. */}
+      {held > 0 && <SignalFilters filter={feed} />}
+      {source ? <SourceSheet k={source} closeHref={to('signals', null, keep)} back={under} /> : id ? <SignalSheet k={id} view={view} keep={keep} keys={keys} /> : null}
     </>
   );
 }

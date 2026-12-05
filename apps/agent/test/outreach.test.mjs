@@ -979,7 +979,9 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.ok(briefed > 0 && briefed < asks && asks < writes, 'the brief, then Prose, then the write');
   assert.equal([...library.matchAll(/await proseWrite\(/g)].length, 1);
   assert.match(writing, /doc\.drafts = \[\.\.\.doc\.drafts, made\]/);
-  assert.equal([...library.matchAll(/doc\.drafts = /g)].length, 1, 'one place saves a version');
+  // One place saves a version Prose wrote. The only other save in the file is a rep's own edit of an
+  // email, which is the rep's words and is held further down, with the count of both.
+  assert.equal([...library.matchAll(/, written \};\n/g)].length, 1, 'one place makes a version with the record of what Prose was given');
   // Who is writing is the one thing it adds, and it reads that off the turn's own identity, not off its input.
   assert.match(text('subagents', 'outreach', 'tools', 'write_draft.ts'), /execute: \(\{ domain, \.\.\.draft \}, ctx\) => writeDraft\(domain, draft, \{ knowledge, sender: repName\(ctx\.session\.auth\.current\), prose: \{ signal: ctx\.abortSignal \} \}\),/);
   // Earlier messages are in a brief only as a rep gave them. Nothing on the way to a brief can read a
@@ -988,7 +990,7 @@ test('drafting is its own specialist, asked for by name, and no part of research
     assert.doesNotMatch(readFileSync(join(agentDir, '..', file), 'utf8'), /from '[./]+(?:lib\/)?(?:gmail|unipile|outreach-accounts|outreach-delivery|linkedin-mcp|slack-outreach)\.ts'|latestThread|conversation\(/, file);
   // The write tool has no field for copy: what Prose is sent cannot be a model's draft, and what is saved
   // cannot be a model's text. The review can correct a part, and that correction is held to what Prose wrote.
-  assert.deepEqual(Object.keys(outreachTools.write_draft.inputSchema.shape), ['domain', 'person', 'recommendationVersion', 'capabilities', 'findings', 'direction', 'correspondence', 'email', 'linkedin', 'revise', 'sourceDates']);
+  assert.deepEqual(Object.keys(outreachTools.write_draft.inputSchema.shape), ['domain', 'person', 'recommendationVersion', 'finding', 'findingVersion', 'capabilities', 'findings', 'direction', 'correspondence', 'email', 'linkedin', 'revise', 'sourceDates']);
   const input = { domain: 'example.com', person: 'ada-lovelace', capabilities: [PROOF] };
   for (const copy of [{ email: { subject: SUBJECT, body: BODY } }, { email: BODY }, { linkedin: NOTE }]) assert.equal(outreachTools.write_draft.inputSchema.safeParse({ ...input, ...copy }).success, false, JSON.stringify(Object.keys(copy)));
   assert.deepEqual(Object.keys(outreachTools.review_draft.inputSchema.shape), ['domain', 'draftId', 'person', 'findings', 'proof', 'email', 'linkedin']);
@@ -996,15 +998,40 @@ test('drafting is its own specialist, asked for by name, and no part of research
   // Sending reads a draft through one function, which hands out copy only for a version that has come through.
   // The ranking readback asks the same function, once, whether the recommended person's draft is ready,
   // and takes the answer's id or note. It reads no copy and no recipient, so it is no second way to a draft's text.
-  assert.deepEqual(naming(/\blatestDraft\(/), ['lib/outreach-delivery.ts', 'lib/outreach.ts', 'lib/reevaluate.ts']);
+  // A rep's own edit of an email is settled by the same reading: the review shows the edit only once
+  // that function hands out its copy (lib/outreach-edit.ts). Nothing in Slack reads a draft any other way.
+  assert.deepEqual(naming(/\blatestDraft\(/), ['lib/outreach-delivery.ts', 'lib/outreach-edit.ts', 'lib/outreach.ts', 'lib/reevaluate.ts']);
   const readback = readFileSync(join(libDir, 'reevaluate.ts'), 'utf8');
   assert.equal([...readback.matchAll(/\blatestDraft\(/g)].length, 1);
   assert.doesNotMatch(readback, /\.copy\b|\.to\b|copyOfDraft|outreach-delivery/);
   assert.match(readback, /draft\.ready \? \{ ready: true as const, id: draft\.draft\.id \} : \{ ready: false as const, note: draft\.note \}/);
   const sendable = library.slice(library.indexOf('export async function latestDraft('), library.indexOf('// ---------------------------------------------------------------- Readback'));
   assert.match(sendable, /const stands = processingOf\(draft\);\n  if \(!stands\.ready\) return \{ ready: false as const, note: /);
-  assert.ok(sendable.indexOf('if (!stands.ready) return') < sendable.indexOf('copy: copyOfDraft(draft)'), 'the check comes before any copy is handed out');
-  assert.equal([...library.matchAll(/copyOfDraft\(/g)].length, 5, 'the brief, the copy Prose is handed to revise, a tool’s answer, the send path and the readback, each behind the same check');
+  // The order inside it: the version has come through, then its copy is read, then that copy is read for
+  // an em dash, and only then is it handed out. There is one way out that carries copy, and it is last.
+  const [gate, reads, dash, hands] = ['if (!stands.ready) return', 'const copy = copyOfDraft(draft);', 'if (emDashIn([copy.subject, copy.body, copy.linkedin].join(', 'return { ready: true as const, draft, copy, '].map((step) => sendable.indexOf(step));
+  assert.ok(gate > 0 && gate < reads && reads < dash && dash < hands, `the checks come before any copy is handed out: ${[gate, reads, dash, hands]}`);
+  assert.deepEqual([[...sendable.matchAll(/ready: true as const/g)].length, [...sendable.matchAll(/copyOfDraft\(/g)].length, sendable.slice(hands).includes('ready: false')], [1, 1, false]);
+  assert.equal([...library.matchAll(/copyOfDraft\(/g)].length, 6, 'the brief, the copy Prose is handed to revise, a rep’s own edit of a version they were shown, a tool’s answer, the send path and the readback, each behind the same check');
+  // A rep's own edit is the one text Prose does not write. It is made from a version that has come
+  // through, it is the rep's words as given, and nothing on its way asks Prose or a model: the save holds
+  // no call to either, and no tool reaches it. Only the editor's check calls it (lib/outreach-edit.ts).
+  const revising = library.slice(library.indexOf('export async function saveRevision('), library.indexOf('// ---------------------------------------------------------------- Feedback'));
+  assert.ok(revising.indexOf('!processingOf(base).ready') > 0 && revising.indexOf('!processingOf(base).ready') < revising.indexOf('copyOfDraft(base)'), 'the check comes before the copy is read');
+  assert.doesNotMatch(revising, /proseWrite\(|writePart\(|proseBrief\(|writeDraft\(|deps\.prose/);
+  assert.match(revising, /email: \{ subject, body \},\n      linkedin: shown\.linkedin,/);
+  assert.match(revising, /edited: \{ at: now\(\), from: base\.id \},/);
+  assert.match(revising, /const body = copyOf\(edit\.body\);/);
+  assert.deepEqual(naming(/\bsaveRevision\(/), ['lib/outreach-edit.ts', 'lib/outreach.ts']);
+  // Two places save a version and no third: Prose's write, and the rep's own edit. Each is one write.
+  assert.deepEqual([[...writing.slice(0, writing.indexOf('export async function saveRevision(')).matchAll(/doc\.drafts = /g)].length, [...revising.matchAll(/doc\.drafts = /g)].length, [...library.matchAll(/doc\.drafts = /g)].length], [1, 1, 2]);
+  // An edit is ready on its own record alone, and that record is written nowhere else.
+  assert.match(library, /if \(draft\.edited && !draft\.written && !draft\.polish\) return \{ state: 'edited', ready: true, note: EDITED \};/);
+  assert.equal([...library.matchAll(/edited: \{/g)].length, 1);
+  // Nothing of the turn that once reviewed a reworded edit is left: no request for one and no way in for it.
+  assert.deepEqual(naming(/\b(?:revisionRequest|settleRevisions|reviewNotStarted)\b|kind: 'revision'/), []);
+  assert.doesNotMatch(text('channels', 'outreach.ts'), /\breceive\(|slack-outreach|slack-api/);
+  assert.doesNotMatch(text('channels', 'slack.ts'), /from '\.\/outreach\.ts'|to\(drafting/);
   // The library calls nothing but the store, and the adapter makes one request.
   assert.doesNotMatch(library, /\bfetch\(/);
   assert.equal([...readFileSync(join(libDir, 'prose.ts'), 'utf8').matchAll(/\(deps\.http \?\? fetch\)\(/g)].length, 1);

@@ -87,6 +87,12 @@ const lines: Record<string, ReactNode> = {
     </>
   ),
   out: <path d="M5.4 10.6 11 5M6.2 4.8h5v5" />,
+  mail: (
+    <>
+      <rect x="2.2" y="3.4" width="11.6" height="9.2" rx="2" />
+      <path d="m2.8 5.2 5.2 3.6 5.2-3.6" />
+    </>
+  ),
   up: <path d="M4 10l4-4 4 4" />,
   down: <path d="M4 6l4 4 4-4" />,
   left: <path d="M9.6 4 5.6 8l4 4" />,

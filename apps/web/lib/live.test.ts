@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { normalizeDomain } from './domain.ts';
 
 const store = mkdtempSync(join(tmpdir(), 'live-test-'));
 process.env.ACCOUNT_STORE_DIR = store;
@@ -61,6 +62,8 @@ const account: any = {
 test('a typed domain normalizes the way the agent stores it', () => {
   for (const input of ['Vercel.com', 'https://www.vercel.com/pricing', 'someone@vercel.com']) assert.equal(live.normalizeDomain(input), 'vercel.com');
   for (const input of ['', 'vercel', '../secrets', 'a..b.com']) assert.equal(live.normalizeDomain(input), null);
+  // The entry form previews a typed domain in the browser by this same rule, not by a copy of it.
+  assert.equal(live.normalizeDomain, normalizeDomain);
 });
 
 test('only saved accounts with the current shape are read, by their exact domain', async () => {

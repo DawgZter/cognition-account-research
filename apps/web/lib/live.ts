@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { normalizeDomain } from './domain.ts';
 
 export const SCHEMA = 1;
 export type Field = { status: 'pending' | 'found' | 'missing' | 'error' | 'skipped'; value?: string; source?: string; validated?: boolean; validation?: string; lineType?: string; detail?: string; checkedAt?: string };
@@ -98,7 +99,12 @@ export type Signals = { status: 'pending' | 'available' | 'error'; runId: string
 // here, by the rule the agent reads them by (lib/finding-end.ts): that it is there, which makes this
 // person the account's first contact, and `lead`, the finding it was recorded to lead with. Absent on a
 // record saved before the lead finding and the first contact were one decision.
-export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string }; findings: string[]; at: string; runId: string; ranking?: { lead?: string } };
+// `posts` are posts the recommended person wrote that explain it. The agent saves each whole from its own
+// verified copy when it records the recommendation: the address, the day, the words and whose they are.
+// The page draws a linked post from here and from no list of posts, and only while it stands as that
+// person's (lib/x-authorship.ts). Absent on a recommendation that links none, as every one saved before did.
+export type OutreachPost = { url: string; canonical: string; date: string; passage: string; author: { name: string; key: string } };
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string }; findings: string[]; posts?: OutreachPost[]; at: string; runId: string; ranking?: { lead?: string } };
 export type LiveAccount = {
   schema: number;
   domain: string;
@@ -313,17 +319,9 @@ function blobReader(): Promise<BlobReader> {
 // The same prefix the agent writes under.
 const blobPrefix = () => (process.env.ACCOUNT_STORE_PREFIX || 'accounts').replace(/^\/+|\/+$/g, '');
 
-const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-// Mirrors the agent's rule, so the address a rep lands on is the one the agent stores under.
-export function normalizeDomain(input: unknown): string | null {
-  if (typeof input !== 'string' || !input.trim()) return null;
-  let host = input.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
-  if (host.includes('@')) host = host.slice(host.lastIndexOf('@') + 1);
-  host = host.split(/[/?#]/)[0].replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, '');
-  const labels = host.split('.');
-  return labels.length >= 2 && host.length <= 253 && labels.every((label) => LABEL.test(label)) && /^[a-z]{2,}$/.test(labels.at(-1)!) ? host : null;
-}
-const parse = (text: string | null) => {
+// The rule for a typed domain lives in lib/domain.ts, where the entry form in the browser can use it too.
+export { normalizeDomain };
+const parse =(text: string | null) => {
   if (!text) return null;
   try {
     const account = JSON.parse(text) as LiveAccount;

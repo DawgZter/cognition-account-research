@@ -52,7 +52,11 @@ export type HeldPeople = Record<string, { name?: string; linkedinUrl?: string } 
 export type CitedSource = { canonical?: string; publisher?: string; relation?: string; author?: { name?: string; key?: string } };
 export type CitedRecord = { id: string; sources: CitedSource[] };
 export type SavedSignals = { findings: CitedRecord[]; tools: CitedRecord[] };
-export type SavedOutreach = { findings?: string[]; whyNowBasis?: { finding?: string } };
+// `posts` are the posts of the recommended person's own that a recommendation links, each saved with the
+// address sources are compared by and the person it was confirmed as the words of. Absent on a
+// recommendation that links none, as every one saved before did.
+export type LinkedPost = { canonical?: string; author?: { key?: string } | null };
+export type SavedOutreach = { person?: string; findings?: string[]; whyNowBasis?: { finding?: string }; posts?: (LinkedPost | null | undefined)[] };
 
 // An anchor of this kind was a provider's profile handed back as if it were a page of its own.
 const NOT_INDEPENDENT = ['provider profile'];
@@ -167,4 +171,30 @@ export const outreachWithheld = (outreach: SavedOutreach | undefined | null, wit
   if (!outreach) return false;
   const basis = outreach.whyNowBasis ? outreach.whyNowBasis.finding : undefined;
   return (outreach.findings ?? []).some((id) => withheld.findings.includes(id)) || (basis !== undefined && withheld.findings.includes(basis));
+};
+// Whether a post a recommendation links stands today as the words of the person recommended. It was saved
+// as theirs, and for a post on X the account it is on has to be one the record holds for that person on
+// evidence that stands: the handle its address names, or, for an address that names none
+// (x.com/i/status/…), any handle held for them. A handle that is only a candidate, one held for somebody
+// else and one the record no longer holds do not carry it, so nothing is anybody's for want of a record
+// that says otherwise. A post on another network has no handle to stand on, and is read by who it was
+// confirmed as the words of when it was saved.
+export function linkedPostStands(post: LinkedPost | undefined | null, person: string | undefined, handles: HeldHandle[], people: HeldPeople): boolean {
+  if (!post || !person || !post.author || post.author.key !== person) return false;
+  if (typeof post.canonical !== 'string' || !post.canonical) return false;
+  const match = POST.exec(post.canonical);
+  if (!match) return true;
+  const named = match[1].toLowerCase();
+  const theirs = handles.filter((entry) => independent(entry, people) && holderKey(entry, people) === person);
+  return named === 'i' ? theirs.length > 0 : theirs.some((entry) => (entry.handle ?? '').toLowerCase() === named);
+}
+// Whether a saved recommendation links a post that does not stand as the recommended person's own words.
+// A linked post is one the note was written from, so the recommendation is then withheld whole, exactly as
+// one that cites a withheld finding is, and is read again as it was saved once the handle stands again.
+export const outreachPostWithheld = (outreach: SavedOutreach | undefined | null, handles: HeldHandle[] | undefined | null, people: HeldPeople | undefined | null): boolean => {
+  const linked = outreach && Array.isArray(outreach.posts) ? outreach.posts : [];
+  if (!outreach || !linked.length) return false;
+  const held = Array.isArray(handles) ? handles : [];
+  const known = people ?? {};
+  return linked.some((post) => !linkedPostStands(post, outreach.person, held, known));
 };

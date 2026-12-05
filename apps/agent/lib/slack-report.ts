@@ -103,11 +103,15 @@ const published = (account: Account) => Object.values(account.people).filter((pe
 // That is for the research to know. A rep is shown none of it: its sentences were written from a post
 // only a provider's profile attributes, and naming the person here would be the same recommendation
 // without its words. A saved reason to write now is handed on only while its source still carries it.
-function shownOutreach(account: Account, nowMs = Date.now()): { person: string; message: string; whyNow?: string } | undefined {
+//
+// The posts it links are the recommended person's own, as the account holds them on the day it is read
+// (standingOutreach hands on no other). Each is drawn as a link to the post and nothing else.
+type PostLink = { url: string; date?: string };
+function shownOutreach(account: Account, nowMs = Date.now()): { person: string; message: string; whyNow?: string; posts: PostLink[] } | undefined {
   const outreach = standingOutreach(account, nowMs);
   if (!outreach || !('message' in outreach) || typeof outreach.message !== 'string') return undefined;
   const whyNow = (outreach as Record<string, unknown>).whyNow;
-  return { person: outreach.person, message: outreach.message, ...(typeof whyNow === 'string' ? { whyNow } : {}) };
+  return { person: outreach.person, message: outreach.message, ...(typeof whyNow === 'string' ? { whyNow } : {}), posts: (outreach.posts ?? []).map(({ url, date }) => ({ url, date })) };
 }
 // The person the record says to start with: the account agent's recommended outreach, or the first
 // contact a buying-group pass recorded. Only someone still published counts. The buying-group pass names
@@ -116,10 +120,10 @@ function shownOutreach(account: Account, nowMs = Date.now()): { person: string; 
 function firstContact(account: Account, nowMs: number) {
   const outreach = shownOutreach(account, nowMs);
   const fromOutreach = outreach && account.people[outreach.person]?.publishedAt ? account.people[outreach.person] : undefined;
-  if (outreach && fromOutreach) return { person: fromOutreach, why: outreach.message, whyNow: outreach.whyNow };
+  if (outreach && fromOutreach) return { person: fromOutreach, why: outreach.message, whyNow: outreach.whyNow, posts: outreach.posts };
   const recommended = account.recommendation;
   const fromPass = recommended && account.people[recommended.person]?.publishedAt ? account.people[recommended.person] : undefined;
-  return recommended && fromPass ? { person: fromPass, why: recommended.rationale, whyNow: undefined } : undefined;
+  return recommended && fromPass ? { person: fromPass, why: recommended.rationale, whyNow: undefined, posts: [] as PostLink[] } : undefined;
 }
 function group(account: Account) {
   const order = (person: Person) => {
@@ -186,9 +190,16 @@ function findingBlocks(finding: Finding | undefined): Block[] {
   const source = finding.sources[0];
   return [section(`*${shown(finding.title, 160)}*\n${[shown(finding.summary, 500), source ? cite(source) : ''].filter(Boolean).join('  ')}`)];
 }
-// Who to start with, what to write about, and the reason to write now while it stands.
+// Where a linked post is, as a reader would name it, for the words of its link.
+const postedOn = (url: string) => {
+  const host = /^https:\/\/(?:www\.)?([^/]+)/i.exec(url)?.[1]?.toLowerCase() ?? '';
+  return host === 'x.com' || host === 'twitter.com' ? 'X' : host.endsWith('linkedin.com') ? 'LinkedIn' : 'Post';
+};
+// Who to start with, what to write about, the posts of theirs that explain it, each a link to the post,
+// and the reason to write now while it stands.
 function contactBlocks(first: NonNullable<ReturnType<typeof firstContact>>): Block[] {
-  const lines = [`*Start with ${shown(first.person.name, 80)}*${first.person.title ? '  ·  ' + shown(first.person.title, 100) : ''}`, shown(first.why, 500)];
+  const posts = first.posts.map((post) => link(post.url, [postedOn(post.url), shownDate(post.date)].filter(Boolean).join(' · '))).join('  ');
+  const lines = [`*Start with ${shown(first.person.name, 80)}*${first.person.title ? '  ·  ' + shown(first.person.title, 100) : ''}`, [shown(first.why, 500), posts].filter(Boolean).join('  ')];
   if (first.whyNow) lines.push('*Why now*  ' + shown(first.whyNow, 280));
   return [section(lines.filter(Boolean).join('\n'))];
 }

@@ -11,7 +11,8 @@
 // the foot of this file: which one is showing, the pager in the block's header, and each one's frame.
 import Link from 'next/link';
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { deckPlace, deckStart, deckStep } from '../lib/outreach-deck.ts';
+import { createPortal } from 'react-dom';
+import { deckPlace, deckStart, deckStep, draftAnswers, draftAsk, draftReadHref } from '../lib/outreach-deck.ts';
 import { CopyButton, CopyValue } from './client.tsx';
 import { Line } from './icons.tsx';
 
@@ -23,7 +24,16 @@ type Channel = 'email' | 'linkedin';
 // when it saved none, and `fresh` is a person nobody has asked a draft for yet.
 type View = { draft?: DraftCopy; writing?: boolean; fresh?: boolean; last?: { status: string; reason: string }; unavailable?: string };
 type Problem = { at: 'read' | 'start'; text: string };
-type Props = { person: string; name: string; title: string; portrait: ReactNode; saved?: DraftCopy; href?: string };
+// `signal` is set on a draft asked for from one signal: its key, which the route reads and asks the agent
+// by, and its title, which names the button. The draft is then that signal's and no other's
+// (lib/outreach.ts). `as` is where the button sits: the block's own button, a quieter one beside a
+// record's other actions, a small one at the end of a row, or an icon among a row's tools.
+//
+// `person` is who the draft is to, with their name, title and portrait. A signal the record ties to
+// nobody on the account has none. The popup then asks the rep who it is to, from `choices`, the people
+// the account holds, and says so when there is nobody to choose. It never picks for them.
+type Choice = { key: string; name: string; title: string };
+type Props = { person?: string; name?: string; title?: string; portrait?: ReactNode; choices?: Choice[]; saved?: DraftCopy; href?: string; signal?: { key: string; title: string }; as?: 'button' | 'quiet' | 'row' | 'tool' };
 
 const POLL_MS = 2500;
 // A read that fails while a draft is being written is tried this many times before it is reported.
@@ -34,22 +44,47 @@ const words = (body: any, fallback: string): string => (typeof body?.error === '
 export function OutreachDraft(props: Props) {
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
+  const tool = props.as === 'tool';
+  const row = props.as === 'row';
+  // A page can hold many of these. They look the same, so each says who it drafts for, and one on a
+  // signal says which signal it drafts from.
+  const label = 'Draft outreach' + (props.name ? ' to ' + props.name : '') + (props.signal ? ' from “' + props.signal.title + '”' : '');
+  const dialog = open && (
+    <DraftDialog
+      {...props}
+      onClose={() => {
+        setOpen(false);
+        // A browser that does not focus a button on click has nothing to hand focus back to.
+        const button = opener.current;
+        button?.focus({ preventScroll: true });
+        // A row's tools are hidden once focus has left the row, and a hidden button takes no focus. The
+        // row's own link does, and the tools come back with it.
+        if (button && document.activeElement !== button) button.closest('.rowlink')?.querySelector<HTMLElement>('a.stretch')?.focus({ preventScroll: true });
+      }}
+    />
+  );
   return (
     <>
-      {/* A block can hold several of these. They look the same, so each says who it drafts for. */}
-      <button ref={opener} type="button" className="btn primary lg" aria-haspopup="dialog" aria-label={'Draft outreach to ' + props.name} onClick={() => setOpen(true)}>
-        Draft outreach
-      </button>
-      {open && (
-        <DraftDialog
-          {...props}
-          onClose={() => {
-            setOpen(false);
-            // A browser that does not focus a button on click has nothing to hand focus back to.
-            opener.current?.focus({ preventScroll: true });
-          }}
-        />
+      {tool ? (
+        <button ref={opener} type="button" className="tool" aria-haspopup="dialog" aria-label={label} onClick={() => setOpen(true)}>
+          <Line name="mail" />
+          <span className="tip" aria-hidden="true">
+            Draft outreach
+          </span>
+        </button>
+      ) : row ? (
+        // Always drawn at the end of its row, at every width, so the action is there without a hover.
+        <button ref={opener} type="button" className="btn sm" aria-haspopup="dialog" aria-label={label} onClick={() => setOpen(true)}>
+          Draft
+        </button>
+      ) : (
+        <button ref={opener} type="button" className={props.as === 'quiet' ? 'btn lg' : 'btn primary lg'} aria-haspopup="dialog" aria-label={label} onClick={() => setOpen(true)}>
+          Draft outreach
+        </button>
       )}
+      {/* A row's tools are drawn only while the row is hovered or holds focus, and a popup inside them
+          would go when they do. So a popup opened from a row is drawn at the end of the page instead. */}
+      {dialog && (tool || row ? createPortal(dialog, document.body) : dialog)}
     </>
   );
 }
@@ -62,7 +97,15 @@ const Spinner = () => (
 );
 
 // Mounted only while open, so each opening starts from what is saved now.
-function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Props & { onClose: () => void }) {
+function DraftDialog({ person, name, title, portrait, choices = [], saved, href, signal, onClose }: Props & { onClose: () => void }) {
+  // The signal the draft is asked for from, as the route reads it. Every read and every request names it,
+  // so the popup is never shown, and never starts, a draft that is not this signal's.
+  const from = signal?.key;
+  // Who the draft is to: the person the page named, or the one the rep chooses here when the page named
+  // nobody. Until there is one, nothing is read and nothing is asked for.
+  const [chosen, setChosen] = useState<Choice | null>(null);
+  const recipient: Choice | null = person ? { key: person, name: name ?? '', title: title ?? '' } : chosen;
+  const who = recipient?.key;
   const box = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const [view, setView] = useState<View | null>(saved ? { draft: saved } : null);
@@ -120,7 +163,7 @@ function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Pr
 
   // Reads what is saved, and keeps reading while a draft is being written.
   useEffect(() => {
-    if (!href) return;
+    if (!href || !who) return;
     let stopped = false;
     let timer = 0;
     let misses = 0;
@@ -129,9 +172,12 @@ function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Pr
       let body: any = null;
       let ok = false;
       try {
-        const response = await fetch(href + '?person=' + encodeURIComponent(person), { cache: 'no-store', headers: { accept: 'application/json' } });
+        const response = await fetch(draftReadHref(href, who, from), { cache: 'no-store', headers: { accept: 'application/json' } });
         body = await response.json().catch(() => null);
-        ok = response.ok && Boolean(body);
+        // An answer that is not for this signal is some other draft, and is not shown as this signal's
+        // (draftAnswers in lib/outreach-deck.ts).
+        ok = response.ok && draftAnswers(body, from);
+        if (response.ok && body && !ok) body = null;
       } catch {
         /* Offline, or the server is restarting. Reported below. */
       }
@@ -153,17 +199,17 @@ function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Pr
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [href, person, round]);
+  }, [href, who, from, round]);
 
   const start = useCallback(async () => {
-    if (!href) return;
+    if (!href || !who) return;
     setProblem(null);
     setAsking(true);
     setAsked(true);
     let body: any = null;
     let ok = false;
     try {
-      const response = await fetch(href, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ person }) });
+      const response = await fetch(href, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(draftAsk(who, from)) });
       body = await response.json().catch(() => null);
       ok = response.ok && body?.ok === true;
     } catch {
@@ -175,7 +221,7 @@ function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Pr
     waiting.current = true;
     setView((held) => ({ ...held, writing: true, fresh: false, last: undefined }));
     setRound((n) => n + 1);
-  }, [href, person]);
+  }, [href, who, from]);
 
   // Pressing “Draft outreach” for a person nobody has drafted for is the request for a draft, so it is
   // asked for once without a second press. After that a new draft is written only when asked for here.
@@ -198,10 +244,32 @@ function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Pr
   const busy = asking || Boolean(view?.writing) || (first && !asked);
   const channel: Channel = picked ?? (draft?.to?.email ? 'email' : 'linkedin');
   const shown = draft && !busy && !problem ? draft : undefined;
-  const status = problem ? '' : !view ? 'Loading' : busy ? 'Writing the draft' : draft ? 'Draft ready' : '';
+  const status = !recipient ? (choices.length ? 'Choose who the draft is to' : '') : problem ? '' : !view ? 'Loading' : busy ? 'Writing the draft' : draft ? 'Draft ready' : '';
 
   let main: ReactNode;
-  if (problem)
+  if (!recipient)
+    // The record names nobody on the account for this signal. The rep says who the draft is to, and the
+    // draft is asked for only then. With nobody to choose, that is said and nothing is asked for.
+    main = choices.length ? (
+      <div className="draft-choose">
+        <p>This signal names nobody on the account. Choose who the draft is to.</p>
+        <ul>
+          {choices.map((choice) => (
+            <li key={choice.key}>
+              <button type="button" onClick={() => setChosen(choice)}>
+                <span className="name">{choice.name}</span>
+                <span className="sub">{choice.title}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : (
+      <div className="draft-wait">
+        <p className="draft-reason">This signal names nobody on the account, and the account holds no one yet to address a draft to.</p>
+      </div>
+    );
+  else if (problem)
     main = (
       <div className="draft-wait" role="alert">
         <p className="draft-reason">{problem.text}</p>
@@ -289,10 +357,11 @@ function DraftDialog({ person, name, title, portrait, saved, href, onClose }: Pr
     <dialog ref={box} className="draft-dialog" tabIndex={-1} aria-labelledby={heading} onClose={onClose} onMouseDown={onBackdrop}>
       <div className="draft-box">
         <header className="draft-head">
-          {portrait}
+          {person ? portrait : null}
           <div className="grow">
-            <h2 id={heading}>Outreach to {name}</h2>
-            <span className="sub">{title}</span>
+            {/* Until the rep has said who a signal's draft is to, the popup is named for the signal. */}
+            <h2 id={heading}>{recipient ? 'Outreach to ' + recipient.name : 'Draft outreach'}</h2>
+            <span className="sub">{recipient ? recipient.title : signal?.title}</span>
           </div>
           <button type="button" className="close" aria-label="Close" title="Close (Esc)" onClick={close}>
             <Line name="close" />

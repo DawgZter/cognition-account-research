@@ -89,8 +89,45 @@ export type Offer = {
   // Slack's ids for the clicks it has taken, oldest first.
   clicks?: string[];
   result?: { at: string; id?: string; detail?: string };
+  // The rep's own edit of the email, made from this review (lib/outreach-edit.ts). While one is being
+  // checked, or was saved and never came through, the text above is not what would go, and no press
+  // writes it.
+  edit?: OfferEdit;
   createdAt: string;
   updatedAt: string;
+};
+// One edit of an email offer by its rep, from the editor opening to the checked text.
+export type OfferEdit = {
+  // One opening of the editor. The editor carries it, and only the latest one opened is taken.
+  id: string;
+  //   open      the editor was opened, and nothing of it has been taken
+  //   checking  the rep's text is going through the server's checks and the save
+  //   problem   the last text was not taken, or its check did not finish. `why` is for the rep
+  //   reviewed  the offer now shows the checked text, which is the rep's own, word for word
+  state: 'open' | 'checking' | 'problem' | 'reviewed';
+  // The rep's text as they last gave it, kept so that it is never lost, and what tells the same
+  // submission delivered twice from another one.
+  subject?: string;
+  body?: string;
+  hash?: string;
+  why?: string;
+  // The version the text was saved as, and a version an earlier edit from this review was saved as.
+  draft?: string;
+  own?: string;
+  // The saved edit is the latest version and the review was not moved on to it, so the text the offer
+  // shows can no longer go.
+  stuck?: boolean;
+  // Only on an edit checked before a rep's text was saved word for word, when Prose reworded an edit and
+  // an agent's turn reviewed that. Nothing writes either any more, and a review lives for a day:
+  // `request` was the request whose turn reviewed it, and `reworded` says the text it then showed was
+  // not word for word what the rep typed, which the review still tells them.
+  request?: string;
+  reworded?: boolean;
+  // Where the outcome is drawn: the editor while it is open, and the review's own message.
+  view?: string;
+  hook?: string;
+  message?: string;
+  at: string;
 };
 // The ledger's record for one thing that can arrive once.
 type Target = { v: 1; kind: Act; phase: 'claimed' | 'done' | 'unconfirmed' | 'released'; token: string; offer: string; by: Actor; at: string; id?: string };
@@ -124,7 +161,13 @@ const note = (event: Record<string, unknown>) => console.info('outreach ' + JSON
 export const readOffer = async (id: unknown) => (typeof id === 'string' && OFFER_ID.test(id) ? readDocument<Offer>(OFFERS + id) : null);
 // An offer as it is to be read now: one left working past any request's lifetime is not confirmed.
 export const asRead = (offer: Offer, nowMs = Date.now()): Offer => (offer.state === 'working' && nowMs - Date.parse(offer.claim?.at ?? offer.updatedAt) > WORKING_MS ? { ...offer, state: 'unconfirmed' } : offer);
+// An edit left checking past any turn's lifetime is read as one whose check did not finish.
+export const EDIT_CHECK_MS = 10 * 60_000;
+export const UNFINISHED = 'The check of your edit did not finish, so it has no text to save or send yet. Press Edit draft and submit it again.';
+export const editAsRead = (edit: OfferEdit | undefined, nowMs = Date.now()): OfferEdit | undefined =>
+  edit?.state === 'checking' && nowMs - Date.parse(edit.at) > EDIT_CHECK_MS ? { ...edit, state: 'problem', why: UNFINISHED, ...(edit.draft ? { stuck: true } : {}) } : edit;
 // A change to an offer, as one step. Returning false leaves it as it is.
+export const changeOffer = (id: string, apply: (offer: Offer) => void | false) => (OFFER_ID.test(id) ? change(id, apply) : Promise.resolve(null));
 const change = (id: string, apply: (offer: Offer) => void | false) =>
   updateDocument<Offer>(OFFERS + id, (current) => {
     if (!current) return false;
@@ -165,8 +208,12 @@ const SEAT_WHY = {
 
 // `person` is a key or a name the rep used. `fresh` asks for a new email where the mailbox already has a
 // conversation with the person. `kind` says what a LinkedIn offer is of, and `post` is the address of the
-// post a comment goes under.
-export type Ask = { domain: string; channel: Channel; person?: string; fresh?: boolean; kind?: LinkedinKind; post?: string };
+// post a comment goes under. `draft` is the id of one saved version, as the save answered with it: the
+// offer is then of that version or is not made. It can pick a version and can never supply one, so the
+// words are the record's as ever.
+export type Ask = { domain: string; channel: Channel; person?: string; fresh?: boolean; kind?: LinkedinKind; post?: string; draft?: string };
+// A version's id is its person's key and its number, as writeDraft and saveRevision write it (lib/outreach.ts).
+const VERSION_ID = /^(\S{2,80})-v(\d+)$/;
 // A link as it reads in a Slack message, which wraps it and escapes its ampersands.
 const linkOf = (value: unknown) => String(value ?? '').trim().replace(/^<|>$/g, '').split('|')[0].replaceAll('&amp;', '&');
 // Reads the person, the saved copy where the offer has any, and the sender, and saves what the rep may
@@ -182,9 +229,18 @@ export async function prepareOffer(ask: Ask, actor: Actor, place: Offer['place']
   // invitation with no note has no draft to point at a person, so the record points at them.
   const named = ask.person || kind === 'connect' ? await outreachContact(domain, ask.person) : null;
   if (named && !named.ready) return no('no_person', named.note);
+  // Which version, where one was named: the one a turn was just handed, so that the offer is of the
+  // email that turn wrote. Its id says whose it is, and it has to be that person's.
+  const version = kind === 'connect' || !ask.draft ? null : VERSION_ID.exec(ask.draft);
+  const notAnId = `“${String(ask.draft ?? '').slice(0, 80)}” is not the id of a version saved for that person at ${domain}. Call it again with the id outreach returned, or with the person and no id for the latest version saved for them.`;
+  if (ask.draft && kind !== 'connect' && (!version || (named && named.person !== version[1]))) return no('no_draft', notAnId);
   // What. The saved copy, read for every offer that carries words, and for none that does not.
-  const found = kind === 'connect' ? null : await latestDraft(domain, named?.person);
+  const found = kind === 'connect' ? null : await latestDraft(domain, named?.person ?? version?.[1]);
   if (found && !found.ready) return no('no_draft', found.note);
+  // Only the latest version is ever offered. Where the one named is an earlier one, another request has
+  // saved a newer one since, and the rep is not shown a draft this turn did not write as if it had. A
+  // number past the latest names nothing that was saved.
+  if (found && version && found.draft.id !== version[0]) return no('no_draft', Number(version[2]) > found.draft.version ? notAnId : `A newer version has been saved for ${found.to.name} since the one this turn returned, by another request, so no review was made of either. Tell the rep in one sentence that a newer draft for ${found.to.name} exists, and ask whether they want that one reviewed.`);
   const person = found?.draft.person ?? named?.person;
   const to = found?.to ?? named?.to;
   if (!person || !to) return no('no_draft', `Nothing is saved for ${domain} to review.`);
@@ -319,6 +375,9 @@ export type Outcome =
   | { kind: 'closed'; why: string }
   // The offer was already acted on. `offer` is how it stands.
   | { kind: 'state'; offer: Offer }
+  // The rep's own edit of this email is being checked, or was saved and has no copy yet, so the text the
+  // review showed is not what would go. Nothing was written. `offer.edit` says how the edit stands.
+  | { kind: 'editing'; offer: Offer }
   // Someone other than the offer's rep pressed.
   | { kind: 'not_yours' }
   // This click was already taken. Nothing is done and nothing is said.
@@ -357,6 +416,10 @@ export async function actOnOffer(id: string, press: Press, deps: DeliveryDeps = 
     });
     return closed?.result?.detail === 'discarded' ? { kind: 'closed', why: DISCARDED } : { kind: 'state', offer: asRead(closed ?? offer, nowMs) };
   }
+  // The rep is editing this email. Until their text has come through, the review's earlier text is not
+  // the latest version, and a press on it would only be told that the draft has changed.
+  const editing = editAsRead(offer.edit, nowMs);
+  if (editing && (editing.state === 'checking' || (editing.state === 'problem' && editing.stuck))) return { kind: 'editing', offer: { ...offer, edit: editing } };
 
   // The records as they stand now. The offer shows one version of one draft to one address: if any of
   // that has moved, the rep has not seen what would go. An invitation with no note shows a person and no

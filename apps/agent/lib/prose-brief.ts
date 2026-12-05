@@ -19,7 +19,8 @@
 //   How it stands today.  Each finding says whether a rep can still raise it as it is, or whether it has
 //     aged, was resolved or carries no date, in which case it is something to ask about. And the brief
 //     says which a message opens on: one that is current or still falls due where there is one, unless
-//     the rep chose a recommendation, whose own findings then lead.
+//     the rep chose a recommendation, whose own findings then lead, or asked from one finding, which is
+//     then the only one in the brief.
 //
 // Who is writing is said too. The rep's name is in it only where the surface they asked from verified it,
 // and is otherwise left out, with no place left for one.
@@ -76,7 +77,13 @@ export type BriefInput = {
   group: BriefPerson[];
   // The account agent's saved note on what to raise, and its reason to write now while that still stands.
   // `selected` says the rep chose this recommendation, and the findings below are the ones it cites.
-  recommended?: { message: string; whyNow?: string; selected?: boolean };
+  // `posts` are the posts the recommendation links: what the person it is for wrote themselves, from the
+  // record's verified copy. Each is a source like a finding's, in its author's own words.
+  recommended?: { message: string; whyNow?: string; selected?: boolean; posts?: { author: string; authorIs: 'recipient' | 'other'; date?: string; passage: string }[] };
+  // Set when the rep asked for a message from one finding, which is then the only finding below, and no
+  // recommendation is given. `repChose` says the record ties the person written to to none of it: it does
+  // not name them, and none of its sources is theirs.
+  signal?: { repChose: boolean };
   findings: BriefFinding[];
   tools: BriefTool[];
   // Cognition's knowledge, each passage as the skill or Cognition's own page states it.
@@ -152,18 +159,31 @@ function compose(input: BriefInput, findings: number): string {
         : 'This is the research’s own note to the rep and not a source. It says who the research would start with and why. State as fact only what the sources below say.',
       briefLine(input.recommended.message, 900),
       input.recommended.whyNow ? `A reason to write now, which still stands today: ${briefLine(input.recommended.whyNow, 400)}` : '',
+      // The posts the note links. The note is the research's reading of them, and these are the words.
+      ...(input.recommended.posts?.length
+        ? [
+            'The recommendation links these posts. Each is a source: its author’s own words, which are theirs and not their team’s or their company’s. The day one was published is for judging how fresh it is, and is never given in the message.',
+            ...input.recommended.posts.flatMap((post) => source({ where: 'a post of their own', relation: 'employee_statement', author: post.author, authorIs: post.authorIs, date: post.date, passage: post.passage }, '  ')),
+          ]
+        : []),
     ]);
   // Which finding a message may open on is a matter of how each stands today, and is said here because
-  // the writer is the one who chooses. A recommendation the rep chose leads with its own finding, also
-  // where that has aged. Otherwise a finding that is current or still falls due leads where there is one.
+  // the writer is the one who chooses. One finding the rep asked from is the one it opens on, and a
+  // recommendation the rep chose leads with its own finding, each also where it has aged. Otherwise a
+  // finding that is current or still falls due leads where there is one.
   const current = placed.some((finding) => finding.stands === 'current' || finding.stands === 'due');
   const past = 'A finding that is aged, resolved or undated is not work going on now: it can support what was said or done, and a question about where that stands today.';
   sections.push([
     'WHAT PUBLIC SOURCES SAY ABOUT THE ACCOUNT',
     'Each numbered item is one finding. Its summary and what is “not known” are the research’s reading. Only a passage is the source’s own words. The day a source was published is for judging how fresh it is, and is never given in the message.',
-    input.recommended?.selected
-      ? `These are the findings the recommendation above was recorded on, so the message opens on one of them, also where it has aged. ${past}`
-      : `Open the message on a finding that is current or still falls due, where there is one. ${past}`,
+    input.signal
+      ? `The rep asked for a message from this one finding, so the message opens on it, also where it has aged: on what its own sources say, in the company’s terms, to this person. Write no general pitch in its place. ${past}`
+      : input.recommended?.selected
+        ? `These are the findings the recommendation above was recorded on, so the message opens on one of them, also where it has aged. ${past}`
+        : `Open the message on a finding that is current or still falls due, where there is one. ${past}`,
+    input.signal?.repChose
+      ? 'The record does not name this person in the finding, and none of its sources is theirs: the rep chose them for it. Write to them about it as something at their company, and say whose words a source is. Do not write that they said it, own it, lead it or work on it, and ask no question that assumes they do.'
+      : '',
     current ? '' : 'No finding here is current today. Write of nothing as work going on now, and give no reason why this is the moment: say what was said or done, and ask whether it still stands.',
     ...placed.flatMap((finding, index) => [
       `${index + 1}. ${briefLine(finding.title, 200)}`,

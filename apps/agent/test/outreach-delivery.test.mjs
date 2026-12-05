@@ -673,7 +673,7 @@ test('the review shows exactly what would go, with the controls that send it, to
   const offer = { v: 1, id: 'a'.repeat(24), channel: 'email', domain: 'card.example', person: 'ada-lovelace', draft: 'ada-lovelace-v1', actor: REP, place: PLACE, to: { name: 'Ada <!channel> Lovelace', address: 'ada@card.example' }, from: { name: MAILBOX }, subject: SUBJECT, text: BODY, state: 'offered', createdAt: at, updatedAt: at };
   const card = offerCard(offer, { sendEmail: true });
   assert.deepEqual(card.blocks.map((block) => block.type), ['section', 'section', 'section', 'actions']);
-  assert.deepEqual(ids(card), ['outreach_send', 'outreach_save', 'outreach_discard']);
+  assert.deepEqual(ids(card), ['outreach_send', 'outreach_save', 'outreach_edit', 'outreach_discard']);
   for (const element of buttons(card)) assert.equal(element.value, offer.id);
   // Who to, who from, the subject and the copy, word for word. The copy is plain text, so nothing in it
   // is read as markup, and a name from the record cannot open a mention.
@@ -687,13 +687,13 @@ test('the review shows exactly what would go, with the controls that send it, to
 
   // A reply says which conversation, offers a new email instead, and its signature and sandbox are said.
   const reply = offerCard({ ...offer, thread: { id: 't', subject: 'Platform plans', messageId: '<m1@x.example>', at: '2026-12-03T10:00:00.000Z' }, subject: 'Re: Platform plans', signed: true, sandbox: true }, { sendEmail: true }, 'Gmail did not take it, so nothing was sent: <quota>');
-  assert.deepEqual(ids(reply), ['outreach_send', 'outreach_save', 'outreach_fresh', 'outreach_discard']);
+  assert.deepEqual(ids(reply), ['outreach_send', 'outreach_save', 'outreach_edit', 'outreach_fresh', 'outreach_discard']);
   assert.equal(buttons(reply)[0].text.text, 'Send reply');
   assert.match(reply.blocks[0].text.text, /^\*Reply to .*\nFrom rep@cognition\.example, with your Gmail signature\nIn “Platform plans”, last message 3 Dec 2026\nSandbox: this goes to ada@card\.example, not to Ada/);
   assert.equal(reply.blocks[1].text.text, ':warning: Gmail did not take it, so nothing was sent: &lt;quota&gt;');
   // With sending off, the review can only save a draft.
   const off = offerCard(offer, { sendEmail: false });
-  assert.deepEqual(ids(off), ['outreach_save', 'outreach_discard']);
+  assert.deepEqual(ids(off), ['outreach_save', 'outreach_edit', 'outreach_discard']);
   assert.match(off.blocks[0].text.text, /Sending from Slack is off here/);
 
   // LinkedIn: the profile, the account it leaves from, the note, and the two ways it can go.
@@ -740,7 +740,7 @@ test('the agent can only have the rep who asked shown a review, in the thread’
   // One message, to that rep alone, in the thread. Nothing was written to Gmail.
   assert.equal(slack.calls.length, 1);
   assert.deepEqual([slack.calls[0].operation, slack.calls[0].user, slack.calls[0].channel, slack.calls[0].thread_ts], ['chat.postEphemeral', REP.userId, place.channelId, place.threadTs]);
-  assert.deepEqual(ids(slack.calls[0]), ['outreach_send', 'outreach_save', 'outreach_discard']);
+  assert.deepEqual(ids(slack.calls[0]), ['outreach_send', 'outreach_save', 'outreach_edit', 'outreach_discard']);
   const offer = await readOffer(buttons(slack.calls[0])[0].value);
   assert.deepEqual([offer.actor, offer.place, offer.text, offer.state], [REP, place, BODY, 'offered']);
   assert.equal(mail.writes().length, 0);
@@ -845,7 +845,7 @@ test('a press on the review is the rep’s own signed click, and the review show
   const second = await review(refusedPlace, refusedDomain, { ...deps, mailbox: refusing.mailbox });
   hooks.length = 0;
   assert.equal(await outreachClick(slack.call, click(second), { ...deps, mailbox: refusing.mailbox }), 'again');
-  assert.deepEqual(ids(hooks.at(-1)), ['outreach_send', 'outreach_save', 'outreach_discard']);
+  assert.deepEqual(ids(hooks.at(-1)), ['outreach_send', 'outreach_save', 'outreach_edit', 'outreach_discard']);
   assert.match(words(hooks.at(-1)), /:warning: Gmail did not take it, so nothing was sent: Daily sending limit reached\./);
 
   // Signed out by the time of the press: the review stands, and the sign-in link comes beside it for the rep alone.
@@ -935,7 +935,10 @@ test('only a signed click reaches the code that sends, and the agent’s tools c
   // The clients that write to Gmail and LinkedIn are made in one place, for one Slack user at a time.
   assert.deepEqual(naming(/\b(gmailClient|unipileClient)\(/), ['lib/gmail.ts', 'lib/outreach-accounts.ts', 'lib/unipile.ts']);
   assert.deepEqual(naming(/\.(send|saveDraft|invite|message|comment)\((mime|seat\.accountId)/), ['lib/outreach-delivery.ts']);
-  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/linkedin-mcp.ts', 'lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts']);
+  // lib/outreach-edit.ts reads and rewrites a review's record for a rep's own edit. It imports no client
+  // and calls nothing that writes to a provider: a save still goes through the press above.
+  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/linkedin-mcp.ts', 'lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/outreach-edit.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts']);
+  assert.deepEqual(read('lib', 'outreach-edit.ts').split('\n').filter((line) => /^import /.test(line)).map((line) => line.match(/from '([^']+)'/)?.[1]).sort(), ['./outreach-delivery.ts', './outreach-tools.ts', './outreach.ts', './store.ts', 'node:crypto']);
   // The network reader shares account setup helpers. Keep the sending clients outside its imports.
   const networkImports = read('lib', 'linkedin-mcp.ts').split('\n').filter((line) => /from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/.test(line));
   assert.deepEqual(networkImports, ["import { connectSdk, needsSignIn, outreachSettings, subjectOf, type AccountDeps, type Actor } from './outreach-accounts.ts';"]);
@@ -965,7 +968,8 @@ test('only a signed click reaches the code that sends, and the agent’s tools c
   // The review takes the account, the channel, which of three things it is, who, and for a comment the
   // link to the post. `kind` is one of three words. `person` picks among the people on the record
   // (outreachContact in lib/outreach.ts). `post` is the only address the agent can pass.
-  assert.deepEqual(inputs(review), ['domain', 'channel', 'kind', 'person', 'post', 'fresh']);
+  // `draft` names one saved version, by the id the save gave it, and `more` is yes or no: neither is text.
+  assert.deepEqual(inputs(review), ['domain', 'channel', 'kind', 'person', 'post', 'fresh', 'draft', 'more']);
   assert.match(review, /\n    kind: z\.enum\(\['note', 'connect', 'comment'\]\)\.optional\(\)\.describe\(/);
   assert.match(review, /\n    post: z\.string\(\)\.min\(20\)\.max\(600\)\.optional\(\)\.describe\('With kind “comment” only: the link to the LinkedIn post, or to one comment on it, exactly as the rep gave it\.'\),/);
   assert.deepEqual(inputs(connect), ['service', 'again']);

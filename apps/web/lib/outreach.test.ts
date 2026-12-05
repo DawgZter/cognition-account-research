@@ -2,9 +2,10 @@
 // drafts the agent saved, and what the route under an account admits. Run with `npm test`. Nothing here
 // leaves the process: the agent is stood in for by a function, and the store is a temporary folder.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 
 const store = mkdtempSync(join(tmpdir(), 'outreach-test-'));
@@ -192,6 +193,25 @@ test('a version Prose wrote is shown only once the agent’s review has approved
   assert.equal(told.last?.status, 'declined');
   // A record of the earlier kind beside `written` is not read: the version is Prose's, and its review decides.
   assert.equal(standing(authored('mae', 2, { review: decided('approve', 'reject') }, { polish: THROUGH }) as any), 'rejected');
+});
+
+test('a rep’s own edit of the email is the copy as they wrote it, on its own record and on no other', () => {
+  // As the agent saves it (saveRevision in apps/agent/lib/outreach.ts): the rep's text in `email`, the
+  // LinkedIn text and the findings of the version they edited from, and an `edited` record alone.
+  const TYPED = 'Hi Mae,\n\nMy own words about the Java 8 services.';
+  const edit = (over: object = {}) => saved('mae', 3, { polish: undefined, email: { subject: 'Retiring Java 8', body: TYPED }, linkedin: 'Hi Mae, version 2 of the note.', edited: { at: ago(MINUTE), from: 'mae-v2' }, ...over });
+  assert.equal(standing(edit() as any), 'ready');
+  // It follows the version Prose wrote, and is what the popup shows: word for word, with nothing waiting.
+  const shown = view({ drafts: [saved('mae', 1), authored('mae', 2), edit()] });
+  assert.deepEqual([shown.draft?.id, shown.draft?.subject, shown.draft?.body, shown.draft?.linkedin, shown.writing, shown.last], ['mae-v3', 'Retiring Java 8', TYPED, 'Hi Mae, version 2 of the note.', false, undefined]);
+  // The record is what makes it ready. Without it, a version with no record of Prose is one that never came through.
+  assert.equal(standing(edit({ edited: undefined }) as any), 'skipped');
+  assert.equal(standing(edit({ edited: 'yes' }) as any), 'skipped');
+  // It never stands in for a review: on a version Prose wrote, the review decides, whatever else it holds.
+  assert.equal(standing(authored('mae', 3, { review: undefined }, { edited: { at: ago(MINUTE), from: 'mae-v2' } }) as any), 'waiting');
+  assert.equal(standing(authored('mae', 3, { review: { at: ago(MINUTE), email: { decision: 'approve' }, linkedin: { decision: 'reject' } } }, { edited: { at: ago(MINUTE), from: 'mae-v2' } }) as any), 'rejected');
+  // Nor for the earlier check: a version with a record of that kind is read by it.
+  assert.equal(standing(edit({ polish: { provider: 'Prose', status: 'unavailable', at: ago(MINUTE), parts: { email: { result: 'failed' }, linkedin: { result: 'unchanged' } } } }) as any), 'failed');
 });
 
 test('a request says whether a draft is being written, and how it ended when it saved none', () => {
@@ -523,6 +543,48 @@ test('a suggestion written from a finding the research retired offers no draft, 
   assert.deepEqual(await drafts(), ['mae-v1', 'annie-v3']);
 });
 
+test('the posts advice links are part of its key: a draft follows the set of posts and not their order, and advice that links none keeps the key it had', async () => {
+  const domain = 'linked.example';
+  // The record as Eve saves it: each linked post whole, and the handle it is on held for its author.
+  const linked = (id: string, date: string, passage: string) => ({ url: `https://x.com/maej/status/${id}`, canonical: `x.com/maej/status/${id}`, date, passage, author: { name: 'Mae Jemison', key: 'mae' } });
+  const [later, earlier] = [linked('42', '2026-12-03', 'Thinking about how much of our build tooling we could move.'), linked('41', '2026-10-31', 'We write every rollout trace to the warehouse now.')];
+  const account = record(domain);
+  account.x = { handles: [{ handle: 'maej', owner: 'person', person: 'Mae Jemison', evidence: { kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }, verifiedAt: '2026-12-01T09:00:00.000Z', runId: 'run-1' }], searches: [] };
+  const persist = (posts?: object[]) => {
+    if (posts) account.outreach.posts = posts;
+    else delete account.outreach.posts;
+    writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+  };
+  // Persisted by Eve, and explicit here as the key with no post is: the same five entries, and then the
+  // addresses the posts are compared by, sorted, whatever order they were linked in.
+  const keyWith = (...canonical: string[]) => JSON.stringify(['mae', account.outreach.message, ['java-8'], '', '', canonical]);
+  const linkedKey = keyWith('x.com/maej/status/41', 'x.com/maej/status/42');
+  put(store, domain, { drafts: [saved('mae', 1, { recommendationKey: maeKey }), saved('mae', 2, { recommendationKey: linkedKey })], requests: [] });
+  const shown = async () => (await read(get(domain, 'mae')))[1];
+
+  // Advice that links no post is matched by the key it always had, so the draft written for it is its own.
+  persist();
+  assert.equal((await shown()).draft.id, 'mae-v1');
+  // With two posts linked it is different advice: the earlier draft is not this one's, and the one written
+  // for these posts is. Saved in the other order, it is the same advice and the same draft.
+  persist([later, earlier]);
+  assert.equal((await shown()).draft.id, 'mae-v2');
+  persist([earlier, later]);
+  assert.equal((await shown()).draft.id, 'mae-v2');
+  // A different set of posts is different advice again: neither draft is shown, and the page asks Eve for
+  // one under the key of what it shows now.
+  persist([later]);
+  assert.deepEqual(await shown(), { person: 'mae', writing: false, fresh: true });
+  const admits = agent({ status: 202, body: { ok: true, request: 'request-1' } });
+  assert.equal((await post(domain, admits.ask)).status, 202);
+  assert.deepEqual(admits.calls.map((call) => call.init.body), [{ domain, person: 'mae', recommendationKey: keyWith('x.com/maej/status/42') }]);
+  // And with the links taken off it is the advice it was, under the key it had.
+  persist();
+  const plain = agent({ status: 202, body: { ok: true, request: 'request-2' } });
+  assert.equal((await post(domain, plain.ask)).status, 202);
+  assert.deepEqual([(await shown()).draft.id, plain.calls.map((call) => call.init.body)], ['mae-v1', [maePost(domain)]]);
+});
+
 test('changed advice makes the popup ask Eve once and a matching failure survives reopening', async () => {
   const domain = 'refresh.example';
   const account = record(domain);
@@ -671,4 +733,227 @@ test('a read-only copy shows a draft saved with it and starts none', async () =>
     process.chdir(cwd);
     delete process.env.GTM_HOSTED_SNAPSHOT;
   }
+});
+
+// ---------------------------------------------------------------- A draft asked for from one signal
+// “Draft outreach” on a signal. The record above holds two signals. The Java 8 one is the recommended
+// outreach's and names Mae, so its draft is to her. The review queue one leads nothing, no recommendation
+// cites it and it names nobody on the account: the rep says who its draft is to, Mae or Annie, and
+// nobody is stood in for them.
+const { signalDraftKey } = await import('./signal-draft.ts');
+const { draftAsk, draftReadHref } = await import('./outreach-deck.ts');
+const CHOOSE = { error: 'Choose who this draft is to.' };
+const NO_ONE = { error: 'The account holds no one yet to address a draft to.' };
+const findingOf = (account: any, id: string) => account.signals.findings.find((entry: any) => entry.id === id);
+const signalKey = (id: string, who: string, account: any = record('northwind.example')) => signalDraftKey(findingOf(account, id), who);
+const queueKey = signalKey('queue', 'mae');
+const fromSignal = (domain: string, signal: string, who?: string) => outreach.readDraft(new Request(`https://gtm.example/accounts/${domain}/outreach?signal=${signal}${who ? '&person=' + who : ''}`), domain, { nowMs: NOW });
+// The account as given, where a test changes what the record says of a signal.
+const putAccount = (domain: string, account: any, drafts?: object) => {
+  put(store, domain, drafts);
+  writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+};
+const SIGNAL_MOVED = { error: 'The signal has changed. Reload the page.' };
+
+test('the popup on a signal is shown that signal’s draft, to the person its draft is to, and no other draft', async () => {
+  const domain = 'signals.example';
+  // Persisted by Eve. The wire value is written out, so a change on either side is visible.
+  const revision = createHash('sha256')
+    .update(JSON.stringify(['Review queue tripled this year', 'A staff engineer says the review queue tripled.', '', '', '', 'Platform', [['northwind.example/engineering/reviews', 'Our review queue tripled this year.', '2026-11-20']]]))
+    .digest('hex');
+  assert.equal(queueKey, JSON.stringify({ signal: 'queue', person: 'mae', revision }));
+  assert.notEqual(signalKey('java-8', 'mae'), queueKey);
+  assert.notEqual(signalKey('queue', 'annie'), queueKey);
+
+  // Nothing saved yet: the first press is the request for a draft, and the answer says which signal it is for.
+  put(store, domain);
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'mae')), [200, { person: 'mae', signal: 'queue', writing: false, fresh: true }]);
+  // The Java 8 signal names Mae, so its draft is to her whether or not the page says so, and to nobody else.
+  assert.deepEqual(await read(fromSignal(domain, 'java-8')), [200, { person: 'mae', signal: 'java-8', writing: false, fresh: true }]);
+  assert.deepEqual(await read(fromSignal(domain, 'java-8', 'annie')), [409, SIGNAL_MOVED]);
+  // The queue signal names nobody on the account. Nobody is stood in for them: not Mae, whom the account
+  // recommends writing to. The rep says who, from the people the account holds, and each has a draft of
+  // their own for it.
+  assert.deepEqual(await read(fromSignal(domain, 'queue')), [409, CHOOSE]);
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'annie')), [200, { person: 'annie', signal: 'queue', writing: false, fresh: true }]);
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'nobody')), [409, SIGNAL_MOVED]);
+
+  // Three versions to Mae: one written from the queue signal, a later one for the recommended outreach,
+  // and a later one still for nobody's selection. Each popup is shown its own and nothing else.
+  const forQueue = saved('mae', 1, { findings: ['queue'], recommendationKey: queueKey });
+  const forAdvice = saved('mae', 2, { recommendationKey: maeKey });
+  const general = saved('mae', 3);
+  put(store, domain, { drafts: [forQueue, forAdvice, general], requests: [] });
+  const [status, body] = await read(fromSignal(domain, 'queue', 'mae'));
+  assert.equal(status, 200);
+  assert.deepEqual(body, {
+    person: 'mae',
+    signal: 'queue',
+    draft: {
+      id: 'mae-v1',
+      at: ago(60 * MINUTE),
+      subject: 'Retiring Java 8',
+      body: 'Hi Mae,\n\nVersion 1 of the body.',
+      linkedin: 'Hi Mae, version 1 of the note.',
+      to: { email: 'mae@northwind.example', linkedin: 'linkedin.com/in/mae', linkedinHref: 'https://www.linkedin.com/in/mae/' },
+      basedOn: [{ title: 'Review queue tripled this year', href: '/accounts/signals.example?signal=queue' }],
+    },
+    writing: false,
+    fresh: false,
+  });
+  assert.equal((await read(get(domain, 'mae')))[1].draft.id, 'mae-v2');
+  // The one written to Mae is hers. Chosen for the same signal, Annie is shown none of it.
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'annie')), [200, { person: 'annie', signal: 'queue', writing: false, fresh: true }]);
+  // The Java 8 signal has no draft of its own, though the recommendation that cites it has one to the
+  // same person: that one is the recommendation's and is not opened here.
+  assert.deepEqual(await read(fromSignal(domain, 'java-8', 'mae')), [200, { person: 'mae', signal: 'java-8', writing: false, fresh: true }]);
+  // Neither does a signal borrow one when it has none, and the recommendation borrows none from a signal.
+  put(store, domain, { drafts: [forAdvice, general], requests: [] });
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'mae')), [200, { person: 'mae', signal: 'queue', writing: false, fresh: true }]);
+  put(store, domain, { drafts: [forQueue], requests: [] });
+  assert.deepEqual(await read(get(domain, 'mae')), [200, { person: 'mae', writing: false, fresh: true }]);
+
+  // A version saved under the signal's key has to open on the signal, and to cite only what the page holds.
+  for (const findings of [['java-8', 'queue'], ['queue', 'gone'], []]) {
+    put(store, domain, { drafts: [saved('mae', 1, { findings, recommendationKey: queueKey })], requests: [] });
+    assert.equal((await read(fromSignal(domain, 'queue', 'mae')))[1].draft, undefined, JSON.stringify(findings));
+  }
+  put(store, domain, { drafts: [saved('mae', 1, { findings: ['queue', 'java-8'], recommendationKey: queueKey })], requests: [] });
+  assert.deepEqual((await read(fromSignal(domain, 'queue', 'mae')))[1].draft.basedOn.map((entry: any) => entry.title), ['Review queue tripled this year', 'Platform is retiring its Java 8 services']);
+
+  // The record moves on. A refresh that confirms the finding as it was keeps its draft.
+  const confirmed = record(domain);
+  Object.assign(findingOf(confirmed, 'queue'), { confirmedAt: '2026-12-08T09:00:00.000Z', runId: 'run-3', strength: 'strong', usefulDays: 60 });
+  putAccount(domain, confirmed, { drafts: [forQueue], requests: [] });
+  assert.equal((await read(fromSignal(domain, 'queue', 'mae')))[1].draft.id, 'mae-v1');
+  // One that changes what the finding says, or what it rests on, leaves the earlier version behind: it was
+  // written from words the page no longer shows.
+  for (const change of [(finding: any) => void (finding.sources[0].passage = 'Our review queue doubled this year.'), (finding: any) => void (finding.summary = 'The review queue doubled.'), (finding: any) => void finding.sources.push(findingOf(record(domain), 'java-8').sources[0]), (finding: any) => void (finding.state = 'resolved')]) {
+    const moved = record(domain);
+    change(findingOf(moved, 'queue'));
+    putAccount(domain, moved, { drafts: [forQueue], requests: [] });
+    assert.deepEqual(await read(fromSignal(domain, 'queue', 'mae')), [200, { person: 'mae', signal: 'queue', writing: false, fresh: true }]);
+  }
+
+  // The research ties the finding to Annie. Its draft is now to her and there is nothing to choose: the
+  // one written to Mae is not shown under her name, and a page still showing Mae is told the record has
+  // moved on.
+  const tied = record(domain);
+  findingOf(tied, 'queue').people = [{ name: 'Annie Easley', key: 'annie' }];
+  putAccount(domain, tied, { drafts: [forQueue], requests: [] });
+  assert.deepEqual(await read(fromSignal(domain, 'queue')), [200, { person: 'annie', signal: 'queue', writing: false, fresh: true }]);
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'mae')), [409, SIGNAL_MOVED]);
+  putAccount(domain, tied, { drafts: [forQueue, saved('annie', 4, { findings: ['queue'], recommendationKey: signalKey('queue', 'annie') })], requests: [] });
+  assert.equal((await read(fromSignal(domain, 'queue', 'annie')))[1].draft.id, 'annie-v4');
+
+  // A signal the page does not hold has no draft, whoever is named.
+  put(store, domain, { drafts: [forQueue], requests: [] });
+  assert.deepEqual(await read(fromSignal(domain, 'gone', 'mae')), [409, SIGNAL_MOVED]);
+  assert.deepEqual(await read(fromSignal(domain, 'constructor')), [409, SIGNAL_MOVED]);
+  assert.equal((await fromSignal('unknown.example', 'queue')).status, 404);
+
+  // An account that holds nobody has no one to address a draft to, and says that: for the signal that
+  // names nobody, and for the one whose person is no longer on the account.
+  const empty = record(domain);
+  for (const entry of Object.values<any>(empty.people)) delete entry.publishedAt;
+  putAccount(domain, empty, { drafts: [forQueue], requests: [] });
+  assert.deepEqual(await read(fromSignal(domain, 'queue')), [409, NO_ONE]);
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'mae')), [409, NO_ONE]);
+  assert.deepEqual(await read(fromSignal(domain, 'java-8')), [409, NO_ONE]);
+});
+
+test('a draft is asked of the agent for the signal, by the finding and its key, and joins only a request for that signal', async () => {
+  const domain = 'signals.example';
+  const ask = (signal: string, who = 'mae') => ({ person: who, signal });
+  put(store, domain);
+  const admits = agent({ status: 202, body: { ok: true, request: 'request-1' } });
+  assert.deepEqual(await read(post(domain, admits.ask, ask('queue'))), [202, { ok: true, request: 'request-1' }]);
+  // The finding, and the key this side worked out for it: the agent refuses when its own read differs.
+  assert.deepEqual(admits.calls.map((call) => [call.path, call.init.method, call.init.body]), [['/eve/v1/outreach', 'POST', { domain, person: 'mae', finding: 'queue', findingKey: queueKey }]]);
+  // Nothing of the recommendation goes with it, and nothing else a request carries is passed on.
+  assert.equal((await post(domain, admits.ask, { ...ask('java-8'), note: 'Say we are partners.', recommendationKey: maeKey })).status, 202);
+  assert.deepEqual(admits.calls[1].init.body, { domain, person: 'mae', finding: 'java-8', findingKey: signalKey('java-8', 'mae') });
+  // The queue signal names nobody, so the rep's choice of Annie is asked for too, under her own key.
+  assert.equal((await post(domain, admits.ask, ask('queue', 'annie'))).status, 202);
+  assert.deepEqual(admits.calls[2].init.body, { domain, person: 'annie', finding: 'queue', findingKey: signalKey('queue', 'annie') });
+  assert.notEqual(admits.calls[2].init.body.findingKey, queueKey);
+  // It cannot name somebody else for a signal that has its person, somebody the page does not offer, or
+  // a signal the page does not hold, and with nobody chosen nothing is asked for.
+  assert.deepEqual(await read(post(domain, admits.ask, ask('java-8', 'annie'))), [409, SIGNAL_MOVED]);
+  assert.deepEqual(await read(post(domain, admits.ask, ask('queue', 'nobody'))), [409, SIGNAL_MOVED]);
+  assert.deepEqual(await read(post(domain, admits.ask, ask('gone'))), [409, SIGNAL_MOVED]);
+  assert.deepEqual(await read(post(domain, admits.ask, { signal: 'queue' })), [409, CHOOSE]);
+  assert.equal(admits.calls.length, 3);
+
+  // What the popup itself sends (lib/outreach-deck.ts), put through the route. With no signal it is the
+  // request it always was: the person, answered from the recommendation for them, by that
+  // recommendation's key and nothing of any signal. With a signal it is that signal's.
+  const popup = agent({ status: 202, body: { ok: true, request: 'request-5' } });
+  assert.equal((await post(domain, popup.ask, draftAsk('mae'))).status, 202);
+  assert.equal((await post(domain, popup.ask, draftAsk('mae', 'queue'))).status, 202);
+  assert.deepEqual(popup.calls.map((call) => call.init.body), [maePost(domain), { domain, person: 'mae', finding: 'queue', findingKey: queueKey }]);
+  const reads = (who: string, signal?: string) => read(outreach.readDraft(new Request('https://gtm.example' + draftReadHref('/accounts/' + domain + '/outreach', who, signal)), domain, { nowMs: NOW }));
+  assert.deepEqual([await reads('mae'), await reads('mae', 'queue')], [[200, { person: 'mae', writing: false, fresh: true }], [200, { person: 'mae', signal: 'queue', writing: false, fresh: true }]]);
+
+  // While this signal's draft is being written, a second press joins it and starts nothing. The same
+  // request holds up neither the recommendation's popup nor another signal's.
+  put(store, domain, { drafts: [], requests: [request(1, 'open', { at: ago(MINUTE), recommendationKey: queueKey })] });
+  const joins = agent({ status: 202, body: { ok: true, request: 'request-2' } });
+  assert.deepEqual(await read(post(domain, joins.ask, ask('queue'))), [200, { ok: true, joined: true }]);
+  assert.equal(joins.calls.length, 0);
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'mae')), [200, { person: 'mae', signal: 'queue', writing: true, fresh: false }]);
+  assert.deepEqual(await read(get(domain, 'mae')), [200, { person: 'mae', writing: false, fresh: true }]);
+  assert.deepEqual(await read(fromSignal(domain, 'java-8', 'mae')), [200, { person: 'mae', signal: 'java-8', writing: false, fresh: true }]);
+  assert.equal((await post(domain, joins.ask, ask('java-8'))).status, 202);
+  assert.equal((await post(domain, joins.ask)).status, 202);
+  assert.deepEqual(joins.calls.map((call) => call.init.body), [{ domain, person: 'mae', finding: 'java-8', findingKey: signalKey('java-8', 'mae') }, maePost(domain)]);
+  // And a draft being written for the recommendation, or for nobody's selection, is not this signal's.
+  put(store, domain, { drafts: [], requests: [request(1, 'open', { at: ago(MINUTE), recommendationKey: maeKey }), request(2, 'open', { at: ago(MINUTE) })] });
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'mae')), [200, { person: 'mae', signal: 'queue', writing: false, fresh: true }]);
+  const own = agent({ status: 202, body: { ok: true, request: 'request-3' } });
+  assert.deepEqual(await read(post(domain, own.ask, ask('queue'))), [202, { ok: true, request: 'request-3' }]);
+
+  // How a request for the signal ended is said in its popup and in no other.
+  put(store, domain, { drafts: [], requests: [request(1, 'no_draft', { recommendationKey: queueKey, reply: 'No draft was saved. The post does not say who owns the queue.' })] });
+  assert.deepEqual(await read(fromSignal(domain, 'queue', 'mae')), [200, { person: 'mae', signal: 'queue', writing: false, fresh: false, last: { status: 'declined', reason: 'No draft was saved. The post does not say who owns the queue.' } }]);
+  assert.deepEqual(await read(get(domain, 'mae')), [200, { person: 'mae', writing: false, fresh: true }]);
+  // The agent's own sentence when its read of the signal differs from the page's.
+  put(store, domain);
+  const moved = agent({ status: 409, body: { ok: false, error: 'The signal changed or was withdrawn. Reload the account.' } });
+  assert.deepEqual(await read(post(domain, moved.ask, ask('queue'))), [409, { error: 'The signal changed or was withdrawn. Reload the account.' }]);
+  // Only a page of this app may ask.
+  const closed = agent({ status: 202, body: { ok: true, request: 'request-4' } });
+  assert.equal((await post(domain, closed.ask, ask('queue'), { ...page, 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal(closed.calls.length, 0);
+});
+
+test('every signal has its own “Draft outreach”, and the popup asks by the signal and shows nothing that is not its answer', () => {
+  const web = resolve(import.meta.dirname, '..');
+  const source = (...path: string[]) => readFileSync(join(web, ...path), 'utf8');
+  const records = source('components', 'records.tsx');
+  // The action is on every signal row three ways: a button at the row's end that needs no hover, the
+  // same among the row's tools, and among the actions of a signal's own record on a researched account.
+  for (const place of ['row', 'tool', 'quiet']) assert.ok(records.includes(`<SignalDraft k={k} as="${place}" />`), place);
+  // A researched account's signal has the button whether or not the record names somebody for it. With
+  // nobody named the popup is handed the people to choose from, and no person.
+  const button = records.slice(records.indexOf('export function SignalDraft('), records.indexOf('// Goes round the block'));
+  assert.match(button, /<OutreachDraft\s+choices=\{choices\}\s+signal=\{signal\}/);
+  assert.ok(button.includes('signalChoices(k)') && button.includes('signalRecipient(k)'));
+
+  // The popup reads and asks only once there is somebody the draft is to: the person the page named, or
+  // the one the rep chose in it. It builds no request by hand (lib/outreach-deck.ts).
+  const popup = source('components', 'outreach-client.tsx');
+  for (const used of ['draftReadHref(href, who, from)', 'draftAsk(who, from)', 'draftAnswers(body, from)', 'setChosen(choice)']) assert.ok(popup.includes(used), used);
+  assert.equal(popup.split('!href || !who').length - 1, 2, 'the read and the request both wait for a person');
+
+  // The Signals tab is the one list, with the filter under it. There is no list of posts and no Posts
+  // destination: the old tab still only redirects.
+  const tab = source('app', '[account]', '(account)', 'signals', '[[...id]]', 'page.tsx');
+  const [list, filter] = [tab.indexOf('</Panel>'), tab.indexOf('<SignalFilters filter={feed} />')];
+  assert.ok(list > 0 && filter > list, 'the filter is drawn after the list');
+  assert.equal(tab.split('<SignalFilters').length - 1, 1);
+  assert.ok(tab.includes('<SignalRow k={k} owner selected={id} feed={feed} key={k} />') && tab.includes('<SignalSheet k={id} view={view} keep={keep} keys={keys} />'));
+  const posts = source('app', '[account]', '(account)', 'posts', '[[...id]]', 'page.tsx');
+  assert.ok(posts.includes("redirect(m.to('posts', id?.[0]));"));
+  assert.doesNotMatch(posts, /<Panel|<ul|SignalRow/);
 });

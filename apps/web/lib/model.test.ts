@@ -320,6 +320,126 @@ test('a post is read on the signal or the tool that rests on it, and one nothing
   for (const k of Object.keys(people)) assert.ok(personSignals(k).every((key) => intentKeys().includes(key)), k);
 });
 
+test('a signal that rests on a post on X is found in the one list, and the list is narrowed by source and by type', () => {
+  const { feedFilter, feedKeep, feedKeys, feedOptions, signalAlso, signalLead, signalSources, sourceKind } = sample;
+  // Where each signal's sources were published, once each, in the order it cites them. One signal is one
+  // entry whatever it rests on, and it is listed under every place one of its sources was published.
+  assert.deepEqual(
+    intentKeys().map((key) => [key, signalSources(key)]),
+    [['staffing', ['company', 'linkedin']], ['deadline', ['company', 'x']], ['backlog', ['github', 'x']], ['hiring', ['company', 'linkedin']], ['backfill', ['linkedin']], ['cto', ['press', 'company']]],
+  );
+  // The whole list is the tab's own, in its order. Narrowing changes neither what is held nor the order.
+  assert.deepEqual(feedKeys(), intentKeys());
+  assert.deepEqual(feedKeys({}), intentKeys());
+  assert.deepEqual(feedKeys({ source: 'x' }), ['deadline', 'backlog']);
+  assert.deepEqual(feedKeys({ source: 'linkedin' }), ['staffing', 'hiring', 'backfill']);
+  assert.deepEqual(feedKeys({ type: 'hiring' }), ['hiring', 'backfill']);
+  assert.deepEqual(feedKeys({ source: 'linkedin', type: 'hiring' }), ['hiring', 'backfill']);
+  assert.deepEqual(feedKeys({ source: 'company', type: 'public-ask' }), ['staffing']);
+  assert.deepEqual(feedKeys({ source: 'x', type: 'hiring' }), []);
+  // Every post on X a signal rests on is found under posts on X, on that signal, and nothing else is: a
+  // post only a tool rests on, and one nothing rests on, are not signals for being on X.
+  const onX = Object.keys(evidence).filter((key) => sourceKind(key) === 'x' && signalKeys().some((signal) => signals[signal].evidence.includes(key)));
+  assert.deepEqual(onX, ['dates', 'review']);
+  for (const key of onX) assert.ok(feedKeys({ source: 'x' }).some((signal) => signals[signal].evidence.includes(key)), key);
+  for (const signal of feedKeys({ source: 'x' })) assert.ok(signals[signal].evidence.some((key: string) => sourceKind(key) === 'x'), signal);
+  assert.ok(sourceKind('claude') === 'x' && !feedKeys({ source: 'x' }).some((signal) => signals[signal].evidence.includes('claude')));
+
+  // The choices offered: every place and every type the account holds a signal for, a post on X leading,
+  // each with how many signals it lists as the other choice stands.
+  assert.deepEqual(feedOptions(), {
+    sources: [
+      { key: 'x', label: 'Posts on X', count: 2 },
+      { key: 'linkedin', label: 'LinkedIn', count: 3 },
+      { key: 'github', label: 'GitHub', count: 1 },
+      { key: 'company', label: 'Company pages', count: 4 },
+      { key: 'press', label: 'Press', count: 1 },
+    ],
+    types: [
+      { key: 'public-ask', label: 'Public ask', count: 1 },
+      { key: 'deadline', label: 'Deadline', count: 1 },
+      { key: 'workload', label: 'Workload', count: 1 },
+      { key: 'hiring', label: 'Hiring', count: 2 },
+      { key: 'leadership', label: 'Leadership', count: 1 },
+    ],
+    all: { sources: 6, types: 6 },
+  });
+  const narrowed = feedOptions({ source: 'x' });
+  assert.deepEqual(narrowed.sources.map((option) => option.count), [2, 3, 1, 4, 1]);
+  assert.deepEqual(narrowed.types.map((option) => [option.key, option.count]), [['public-ask', 0], ['deadline', 1], ['workload', 1], ['hiring', 0], ['leadership', 0]]);
+  assert.deepEqual(narrowed.all, { sources: 6, types: 2 });
+  assert.deepEqual(feedOptions({ type: 'hiring' }).sources.map((option) => [option.key, option.count]), [['x', 0], ['linkedin', 2], ['github', 0], ['company', 1], ['press', 0]]);
+  // The counts are the lists: no choice says a number its list does not have.
+  for (const option of feedOptions().sources) assert.equal(feedKeys({ source: option.key }).length, option.count, option.key);
+  for (const option of feedOptions().types) assert.equal(feedKeys({ type: option.key }).length, option.count, option.key);
+
+  // The address carries the narrowing, and only a value the account holds a signal for narrows anything.
+  assert.deepEqual(feedFilter({ source: 'x', type: 'deadline' }), { source: 'x', type: 'deadline' });
+  assert.deepEqual([feedFilter({ source: 'x', type: 'nope' }), feedFilter({ source: 'mastodon' }), feedFilter({ source: 'talk' }), feedFilter({ source: '', type: null }), feedFilter()], [{ source: 'x' }, {}, {}, {}, {}]);
+  assert.equal(to('signals', null, feedKeep({ source: 'x' })), '/halden-freight/signals?source=x');
+  assert.equal(to('signals', 'deadline', feedKeep({ source: 'x', type: 'deadline' })), '/halden-freight/signals/deadline?source=x&type=deadline');
+  assert.equal(to('signals', 'deadline', feedKeep()), '/halden-freight/signals/deadline');
+  // There is still no list of posts to go to: the old addresses land on Signals, as they did.
+  assert.equal(to('posts'), '/halden-freight/signals');
+
+  // A row leads with the signal's first source, the one its excerpt quotes. In a list narrowed to one
+  // place it leads with the first source from there, so the row names the post that was asked for. Every
+  // other place the signal rests on is marked on the row by its first source there.
+  assert.deepEqual([signalLead('deadline'), signalLead('deadline', 'x'), signalLead('backlog', 'x'), signalLead('backlog', 'github'), signalLead('staffing', 'x')], ['blog', 'dates', 'review', 'queue', 'blog']);
+  assert.deepEqual([signalAlso('deadline'), signalAlso('deadline', 'x'), signalAlso('backlog'), signalAlso('backlog', 'x'), signalAlso('backfill')], [['dates'], ['blog'], ['review'], ['queue'], []]);
+  for (const key of signalKeys()) {
+    const shown = [signalLead(key), ...signalAlso(key)];
+    // The lead and the marks are the signal's own sources, one for each place it rests on.
+    assert.ok(shown.every((source) => signals[key].evidence.includes(source)), key);
+    assert.deepEqual(shown.map((source) => sourceKind(source)), signalSources(key), key);
+  }
+});
+
+test('a signal that rests on a post on X says so in its row, with who wrote it and the post’s own words', () => {
+  const { signalPost, sourceKind } = sample;
+  // Two of the six rest on a post on X. Each stays the one signal it was, with its own type.
+  assert.deepEqual(
+    intentKeys().map((key) => [key, signals[key].kind, signalPost(key)?.label, signalPost(key)?.by, signalPost(key)?.key]),
+    [
+      ['staffing', 'Public ask', undefined, undefined, undefined],
+      ['deadline', 'Deadline', 'X post', 'Priya Raman', 'dates'],
+      ['backlog', 'Workload', 'X post', 'Tomás Arrieta', 'review'],
+      ['hiring', 'Hiring', undefined, undefined, undefined],
+      ['backfill', 'Hiring', undefined, undefined, undefined],
+      ['cto', 'Leadership', undefined, undefined, undefined],
+    ],
+  );
+  for (const key of signalKeys()) {
+    const post = signalPost(key);
+    // The line is there exactly when the signal rests on a post on X, and it is one of the signal's own sources.
+    assert.equal(Boolean(post), signals[key].evidence.some((source: string) => sourceKind(source) === 'x'), key);
+    if (!post) continue;
+    assert.ok(signals[key].evidence.includes(post.key) && post.count === signals[key].evidence.filter((source: string) => sourceKind(source) === 'x').length, key);
+    // The words are the post's own, from its start, and never the signal's reading of it.
+    const words = post.excerpt!.replace(/…$/, '');
+    assert.ok(words.length > 0 && evidence[post.key].quote.startsWith(words), key);
+  }
+  assert.equal(signalPost('backlog')!.excerpt, 'Reviewing my 38th dependency upgrade this month. They all look the same.');
+});
+
+test('a draft asked for from a signal is to the person that signal’s row names', () => {
+  const { signalChoices, signalRecipient } = sample;
+  // Every signal of the sample is about someone on the account, and its draft is to them. Nobody else is offered.
+  assert.deepEqual(intentKeys().map((key) => [key, signalRecipient(key)]), [['staffing', 'marcus'], ['deadline', 'marcus'], ['backlog', 'tomas'], ['hiring', 'marcus'], ['backfill', 'marcus'], ['cto', 'priya']]);
+  for (const key of signalKeys()) assert.deepEqual(signalChoices(key), [], key);
+  for (const key of signalKeys()) {
+    const who = signalRecipient(key)!;
+    assert.equal(who, signals[key].person, key);
+    // The copy is the signal's own: its subject and opening, and its sources, never the person's general draft.
+    const basis = draftBasis(who, { signal: key });
+    assert.deepEqual([basis.signal, basis.subject, basis.opening, basis.evidence], [key, signals[key].subject, signals[key].draft, signals[key].evidence], key);
+    assert.notEqual(basis.opening, people[who].draft, key);
+    assert.ok(draftText(who, 'email', { signal: key }).includes(signals[key].draft), key);
+  }
+  // Two signals to the same person are two drafts.
+  assert.notEqual(draftText('marcus', 'email', { signal: 'staffing' }), draftText('marcus', 'email', { signal: 'hiring' }));
+});
+
 test('the org chart orders people top-down and keeps the unplaced apart', () => {
   assert.deepEqual(orgPlaced(), ['priya', 'marcus', 'tomas', 'dana', 'wen', 'ingrid']);
   assert.deepEqual(orgLoose(), ['jude', 'lena']);
@@ -569,6 +689,16 @@ test('the recommended outreach is one person, a short note and the signals it re
   try {
     account.outreach = { ...saved, signals: ['staffing', 'gone'] };
     assert.deepEqual(sample.outreach()!.signals, ['staffing']);
+    // A recommendation that links no post has no such part, as the sample's has none. One that does is
+    // drawn with the posts that come with it, each with its own words and an https address to open. A
+    // post is no record of its own here: the key of a source, an entry with no words and one whose
+    // address is not a page are not drawn, and the note then stands as it was.
+    assert.equal('posts' in outreach, false);
+    const post = { url: 'https://x.example/marcus/status/1', on: 'x', handle: '@marcus', date: '21 Nov 2026', quote: 'If you have staffed a migration like this, I would like to hear how.' };
+    account.outreach = { ...saved, posts: [post, { ...post, url: 'javascript:void(0)' }, { ...post, quote: '' }, 'blog', null] };
+    assert.deepEqual(sample.outreach(), { ...outreach, posts: [post] });
+    account.outreach = { ...saved, posts: ['blog', null] };
+    assert.deepEqual(sample.outreach(), outreach);
     account.outreach = { ...saved, person: 'nobody' };
     assert.equal(sample.outreach(), null);
     account.outreach = undefined;

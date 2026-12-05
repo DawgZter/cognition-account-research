@@ -1085,10 +1085,13 @@ export function LogoImage({ src, size, letter }: { src: string; size: number; le
 // Appears when a row is hovered or holds focus: open the record, copy its link, open its source.
 // Enter on the row already opens it, so the first tool is for the pointer and stays out of the tab order.
 // `jump` marks a row whose record lives on another page, which opens from the top like any page change.
-export function RowTools({ href, swap, source, sourceLabel = 'Open source', jump }: { href: string; swap?: boolean; source?: string; sourceLabel?: string; jump?: boolean }) {
+// `children` is a tool the row brings itself, such as a signal's “Draft outreach”. It leads, since it is
+// the one that acts on the record and the rest only open it.
+export function RowTools({ href, swap, source, sourceLabel = 'Open source', jump, children }: { href: string; swap?: boolean; source?: string; sourceLabel?: string; jump?: boolean; children?: ReactNode }) {
   const [copied, run] = useCopied();
   return (
     <span className="row-tools">
+      {children}
       <Link className="tool" href={href} scroll={Boolean(jump)} prefetch={false} replace={swap} data-swap={swap ? '' : undefined} tabIndex={-1} aria-label="Open details">
         <Line name="panel" />
         <span className="tip" aria-hidden="true">

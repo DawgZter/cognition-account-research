@@ -55,6 +55,21 @@
     margin-block: -6px;
   }
 }
+/* The posts of the recommended person's own that the note rests on: where and when each was posted, then
+   its own words, which open the post. They read at the note's size, above the smaller list of signals. */
+.outreach .outreach-posts {
+  gap: 10px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.outreach-posts li {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.outreach-posts .post-text {
+  -webkit-line-clamp: 2;
+}
 .draft-dialog {
   width: min(560px, calc(100vw - 32px));
   max-width: none;
@@ -193,6 +208,41 @@ html:has(.draft-dialog[open]) #notice {
   max-width: 100%;
   color: var(--ink-body);
   white-space: pre-line;
+}
+/* Choosing who a signal's draft is to, when the record names nobody: one row a person. */
+.draft-choose {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--ink-body);
+}
+.draft-choose ul {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -8px;
+  padding: 0;
+  list-style: none;
+}
+.draft-choose button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.draft-choose button:hover {
+  background: var(--fill-1);
+}
+.draft-choose .name {
+  font-weight: 500;
 }
 .draft-basis {
   display: flex;
