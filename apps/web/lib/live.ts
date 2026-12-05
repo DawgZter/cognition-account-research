@@ -89,9 +89,15 @@ export type AgenticTool = { productSite?: { domain: string; url: string; passage
 // One post a published person wrote about their own work, kept for their page. The agent keeps it only as
 // that person's own words (apps/agent/lib/signals.ts). It is neither a finding nor a tool.
 export type PersonPost = { id: string; person: { name: string; key: string }; source: SignalSource; recordedAt: string; confirmedAt: string; runId: string };
+// What a provider returned for one public item in the latest run that searched: the item's own address,
+// its own words, and the author and day the provider gave (apps/agent/lib/store.ts). The server writes
+// one from the provider's response, never from anything a model wrote, and takes one out again when the
+// post turns out to be on another account. The page reads one thing of them: the posts a search of X
+// returned, for account search (xPosts in lib/live-model.ts). `provider` is "X" on those.
+export type SourceReceipt = { url: string; canonical: string; provider: string; kind?: string; text: string; author?: { name: string; role?: string }; date?: string; at: string; runId: string };
 // `retired` are findings the research took off the page and kept, with why. None is drawn. They are read
 // for one thing: a recommendation written from one is no longer shown (retiredSupport in lib/finding-end.ts).
-export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; retired?: { id: string }[]; tools: AgenticTool[]; posts?: PersonPost[]; top?: string; stopReason?: string };
+export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; retired?: { id: string }[]; tools: AgenticTool[]; posts?: PersonPost[]; receipts?: SourceReceipt[]; top?: string; stopReason?: string };
 // Who to write to and what about, as the account agent put it together. `findings` are the ones it rests on.
 // `whyNowBasis` is the one source the reason was recorded on, and `until` the moment that basis runs to:
 // `days` after the source's date, a number chosen for that reason, or the end of the `event` it states.

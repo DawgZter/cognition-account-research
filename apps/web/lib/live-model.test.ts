@@ -11,6 +11,7 @@ delete process.env.NEXT_PUBLIC_LOGO_CLIENT_ID;
 const { fromLive } = await import('./live-model.ts');
 const { createModel, found, sample, tabs } = await import('./model.ts');
 const { plainOutcome, withoutSetup } = await import('./run-copy.ts');
+const { SNIPPET, searchOrder, shownDetail, snippet } = await import('./search.ts');
 const { draftAnswers, draftAsk, draftReadHref } = await import('./outreach-deck.ts');
 
 const field = (status: string, value?: string, extra: object = {}) => ({ status, value, ...extra });
@@ -522,7 +523,7 @@ test('signals are listed strongest first and then by date, each with every sourc
   // Signals are records of the Signals tab, in search, and on the run that recorded them.
   assert.equal(s.to('intent', 'java-8'), base + '/signals/java-8');
   assert.ok(s.hasRecord('signals', 'queue') && s.hasRecord('intent', 'agents') && !s.hasRecord('signals', 'gone'));
-  assert.deepEqual(s.searchScopes.map(([scope]) => scope), ['signals', 'people', 'posts', 'tools', 'org', 'facts']);
+  assert.deepEqual(s.searchScopes.map(([scope]) => scope), ['signals', 'people', 'posts', 'tools', 'sources', 'org', 'facts']);
   assert.deepEqual(s.runFor('run-2').outputs, [['people', 'annie'], ['people', 'mae'], ['intent', 'queue'], ['intent', 'java-8'], ['tools', 'cursor-like--company-wide'], ['tools', 'cloud-agent--platform']]);
   for (const [name, record] of s.runFor('run-2').outputs) assert.ok(s.hasRecord(name, record), name + '/' + record);
   // Nothing is said to be uncollected once it is. Posts have no tab and no list of their own: a published
@@ -771,12 +772,16 @@ test('one person’s own use of a tool is drawn as theirs and never as a team’
 
   // The two posts an earlier run kept for her page are not signals for having been collected or kept.
   // No signal is made of them, no signal or tool lists them, and they are on no list: not among the posts
-  // a page shows, not in search, and not what the filter for people with posts on X goes by.
+  // a page shows, and not what the filter for people with posts on X goes by.
   assert.deepEqual([s.signalKeys().sort(), s.personSignals('mae')], [['agents', 'java-8', 'queue'], ['java-8']]);
   for (const record of [...Object.values(s.signals), ...Object.values(s.toolsUsed)] as any[]) assert.ok(!record.evidence.includes(p23) && !record.evidence.includes(p24));
   assert.deepEqual([s.posts.includes(p23), s.posts.includes(p24), s.postHome(p23), s.postTool(p23)], [false, false, undefined, undefined]);
-  assert.deepEqual(s.searchIndex().filter((entry) => entry.scope === 'posts').map((entry) => entry.key), s.posts);
-  assert.ok(s.searchIndex().every((entry) => !JSON.stringify(entry).includes(weighing.passage)));
+  // Account search is the one place that finds them, by her words, as the sources they are. Each opens
+  // as a source by itself, and its “Open source” is the post on X. Nobody else's kept post is found.
+  const foundPosts = s.searchIndex().filter((entry) => entry.scope === 'posts');
+  assert.deepEqual(foundPosts.map((entry) => entry.key), s.heldPosts);
+  assert.deepEqual(foundPosts.filter((entry) => entry.key === p23).map((entry) => [entry.title, entry.details, entry.href, entry.source]), [['Mae Jemison', [weighing.passage], `${base}?evidence=${p23}`, 'https://x.com/maej/status/23']]);
+  assert.ok(s.searchIndex().every((entry) => !JSON.stringify(entry).includes('x.com/dv/status/9') && entry.title !== 'Dorothy Vaughan'));
   // Nothing is deleted for that. The account still holds them as sources in her own words, so an address
   // that opened one still lands, on the post as a source over the Signals list and no longer as a post.
   assert.deepEqual(s.heldPosts, [p23, p22, p21, p24, p18]);
@@ -811,6 +816,160 @@ test('one person’s own use of a tool is drawn as theirs and never as a team’
   assert.deepEqual([candidate.posts, candidate.heldPosts, candidate.unsupported('posts'), candidate.hasRecord('tools', 'terminal-agent--personal-mae'), candidate.hasRecord('tools', 'terminal-agent--platform')], [[], [], 'Not collected yet.', false, true]);
   const confirmed = researched(holding({ kind: 'page', url: 'https://northwind.example/team', tie: 'card', shown: 'Mae Jemison → x.com/maej' }));
   assert.deepEqual([confirmed.heldPosts.length, confirmed.posts.length], [5, 3]);
+});
+
+test('account search finds every source by its passage and every post a search of X returned, each as evidence that opens, and nothing the record does not stand behind', () => {
+  // Read on 10 June 2026, as the signals above are, so the order the record is read in does not follow the clock.
+  const JUNE = Date.UTC(2026, 5, 10);
+  // A handle a page of the company's own site ties to a person or to the company, and what the search
+  // of X saves for one post it returned: X's own words under the address X returned it for.
+  const tied = (handle: string, owner: string, person?: string) => ({ handle, owner, person, evidence: { kind: 'page', url: 'https://northwind.example/team', tie: owner === 'account' ? 'site_link' : 'card', shown: 'x.com/' + handle }, verifiedAt: '2026-12-07T10:01:00.000Z', runId: 'run-2' });
+  const returned = (path: string, text: string, name: string, over: object = {}) => ({ url: 'https://' + path, canonical: path, provider: 'X', kind: 'post', text, author: { name }, date: '2026-06-01', at: '2026-12-07T10:02:30.000Z', runId: 'run-2', ...over });
+  const SUITE =
+    'We spent the autumn untangling the fleet scheduler and most of it went to plan. The part nobody warns you about is the flaky integration suite: forty minutes a run, and a third of the failures are not ours. We are rewriting the slowest tests first and measuring every week.';
+  const REPLY = 'Agreed. We tried the hosted runners first and went back to our own after a month.';
+  const HIRING = 'We are hiring platform engineers in Leeds to work on the fleet scheduler.';
+  // The whole of the post the Java 8 signal cites one sentence of.
+  const WHOLE = xPost.passage + ' Each still depends on a library nobody has touched in three years.';
+  // What the record also holds and no search may find. Each is worded so that finding it would show.
+  const hidden = {
+    candidate: 'Annie’s candidate handle says the pilot slipped.',
+    unpublished: 'Dorothy says sales tooling is under review.',
+    stranger: 'An account the record does not hold repeats the rumour.',
+    linkedin: 'Our platform group is looking at agents for dependency upgrades.',
+    misnamed: 'Saved under another name than the handle’s holder.',
+    unnamed: 'A post at an address that names no account.',
+    leftOut: 'Says nothing a rep can act on.',
+    reading: 'The search model’s own sentence about the post.',
+    withdrawn: 'X later showed this post on another account.',
+    retired: 'The team set the hosted runners aside.',
+    withheld: 'Unverified words attributed to Annie.',
+  };
+  const withPosts = (change: (account: any) => void = () => {}) =>
+    researched((account) => {
+      account.x = {
+        handles: [
+          tied('maej', 'person', 'Mae Jemison'),
+          tied('northwindhq', 'account'),
+          // Verified, for somebody the account never published.
+          tied('dv', 'person', 'Dorothy Vaughan'),
+          // Only a provider's profile ties this one to Annie.
+          { handle: 'annie_e', owner: 'person', person: 'Annie Easley', evidence: { kind: 'profile', provider: 'A provider', person: 'annie' }, verifiedAt: '2026-12-07T10:01:00.000Z', runId: 'run-2' },
+        ],
+        // The saved search still names a post the receipts no longer hold, with the search model's own sentence.
+        searches: [{ key: 'survey', runId: 'run-2', at: '2026-12-07T10:02:00.000Z', query: 'survey', handles: ['maej'], survey: true, outcome: { status: 'found', sources: [{ url: 'https://x.com/maej/status/99', date: '2026-06-02', text: hidden.withdrawn, passage: hidden.withdrawn, reading: hidden.reading, author: { name: 'Mae Jemison', handle: 'maej', key: 'mae' } }] } }],
+        discovery: [{ key: 'annie', runId: 'run-2', at: '2026-12-07T10:01:30.000Z', outcome: 'candidate_unconfirmed', email: 'none', tried: [], settled: true, attempts: 1, detail: 'A lookup suggested a profile.' }],
+      };
+      account.signals.receipts = [
+        returned('x.com/maej/status/40', SUITE, 'Mae Jemison', { date: '2026-06-04' }),
+        returned('x.com/maej/status/41', REPLY, 'Mae Jemison', { kind: 'reply', date: '2026-06-06' }),
+        returned('x.com/northwindhq/status/50', HIRING, 'Northwind Robotics', { date: '2026-06-02' }),
+        returned('x.com/maej/status/18', WHOLE, 'Mae Jemison', { date: '2026-06-05' }),
+        returned('x.com/annie_e/status/60', hidden.candidate, 'Annie Easley'),
+        returned('x.com/dv/status/61', hidden.unpublished, 'Dorothy Vaughan'),
+        returned('x.com/stranger/status/62', hidden.stranger, 'Mae Jemison'),
+        returned('www.linkedin.com/posts/mae-activity-7', hidden.linkedin, 'Mae Jemison', { provider: 'Crustdata, through Deepline' }),
+        returned('x.com/maej/status/63', hidden.misnamed, 'Someone Else'),
+        returned('x.com/i/status/64', hidden.unnamed, 'Mae Jemison'),
+      ];
+      account.signals.postsLeftOut = [{ url: 'https://x.com/maej/status/41', canonical: 'x.com/maej/status/41', reason: hidden.leftOut, at: '2026-12-07T10:03:30.000Z', runId: 'run-2' }];
+      account.signals.retired = [{ id: 'runners', title: 'Hosted runners were dropped', summary: hidden.retired, kind: 'Tooling', strength: 'weak', people: [], sources: [cited('https://northwind.example/engineering/runners', 'northwind.example', hidden.retired)], ...stamp, retired: { at: '2026-12-07T10:04:00.000Z', runId: 'run-2', reason: 'Set aside.' } }];
+      // Withheld: it cites a post as Annie's own words on the handle that is only a candidate.
+      account.signals.findings.push({ id: 'slipped', title: 'The pilot slipped', summary: hidden.withheld, kind: 'Tooling', strength: 'weak', people: [{ name: 'Annie Easley', key: 'annie' }], sources: [cited('https://x.com/annie_e/status/70', 'X', hidden.withheld, { relation: 'employee_statement', date: '2026-06-03', author: { name: 'Annie Easley', key: 'annie' } })], ...stamp });
+      change(account);
+    }, JUNE);
+
+  const s = withPosts();
+  const at = (path: string) => Object.keys(s.evidence).find((k) => s.evidence[k].path === path)!;
+  const [p18, p40, p41, p50] = ['maej/status/18', 'maej/status/40', 'maej/status/41', 'northwindhq/status/50'].map((path) => at('x.com/' + path));
+  const [page, said, file, vendor] = ['northwind.example/engineering/java-8', 'conf.example.org/talks/42', 'github.com/northwind/platform/blob/HEAD/AGENTS.md', 'vendor.example.dev/customers/northwind'].map(at);
+  const index = s.searchIndex();
+  const order = s.searchScopes.map(([scope]) => scope);
+  const find = (term: string, from = index) => searchOrder(from, term, order).map((entry) => entry.scope + ':' + entry.key);
+  const hit = (scope: string, key: string) => index.find((entry) => entry.scope === scope && entry.key === key)!;
+  assert.ok([p18, p40, p41, p50, page, said, file, vendor].every(Boolean));
+
+  // ---- Posts. The one the signal cites, then what the search of X returned that nothing cites, the
+  // latest first. Each is named for whose words it is: the published person the handle stands as the
+  // account of, or the company for its own account. A reply is marked as one.
+  assert.deepEqual(index.filter((entry) => entry.scope === 'posts').map((entry) => entry.key), [p18, p41, p40, p50]);
+  assert.deepEqual([p40, p41, p50].map((k) => [hit('posts',k).title, hit('posts',k).details, hit('posts',k).tag, hit('posts',k).href, hit('posts',k).source]), [
+    ['Mae Jemison', [SUITE], undefined, `${base}?evidence=${p40}`, 'https://x.com/maej/status/40'],
+    ['Mae Jemison', [REPLY], 'Reply', `${base}?evidence=${p41}`, 'https://x.com/maej/status/41'],
+    ['Northwind Robotics', [HIRING], undefined, `${base}?evidence=${p50}`, 'https://x.com/northwindhq/status/50'],
+  ]);
+  assert.deepEqual([hit('posts',p40).initials, Boolean(hit('posts',p40).photo), hit('posts',p50).initials, hit('posts',p50).photo], ['MJ', true, 'NR', undefined]);
+  // Enter opens the post as a source: a record with its author, where and when it was posted, its own
+  // words and the page it opens. The address names a source the account holds, so it lands.
+  const opened = (k: string) => [s.evidence[k].source, s.evidence[k].label, s.evidence[k].url, s.evidence[k].date, s.evidence[k].author, s.evidence[k].byline, s.evidence[k].type, s.evidence[k].quote, s.evidence[k].context];
+  assert.deepEqual(opened(p40), ['X', 'Mae Jemison on X', 'https://x.com/maej/status/40', '4 Jun 2026', 'mae', undefined, 'Employee statement', SUITE, '']);
+  assert.deepEqual(opened(p50), ['X', 'Northwind Robotics on X', 'https://x.com/northwindhq/status/50', '2 Jun 2026', undefined, 'Northwind Robotics', 'Company post', HIRING, '']);
+  assert.deepEqual([s.sourceKind(p40), s.sourceWhere(p40), s.sourceWhere(p50), s.sourceName(p50), s.sourceOpen(p41, hit('posts',p41).href!)], ['x', { icon: true, text: '@maej' }, { icon: true, text: '@northwindhq' }, 'Northwind Robotics on X', { href: 'https://x.com/maej/status/41', external: true }]);
+  // Being found makes none of them anything else. No signal or tool rests on one, none is among the
+  // posts a page counts or filters by, and none is a record of the posts section.
+  assert.deepEqual([s.posts, s.heldPosts, s.signalKeys().sort(), s.personSignals('mae'), s.unsupported('posts')], [[p18], [p18], ['agents', 'java-8', 'queue'], ['java-8'], undefined]);
+  for (const held of [...Object.values(s.signals), ...Object.values(s.toolsUsed)] as any[]) assert.ok(![p40, p41, p50].some((k) => held.evidence.includes(k)));
+  assert.deepEqual([p40, p41, p50].map((k) => [s.hasRecord('posts', k), s.postHome(k)]), [[false, undefined], [false, undefined], [false, undefined]]);
+
+  // ---- Found by their words, whatever the case typed, with the stretch around the match to show.
+  assert.deepEqual(find('flaky integration suite'), ['posts:' + p40]);
+  assert.deepEqual(find(' FLEET scheduler '), ['posts:' + p40, 'posts:' + p50]);
+  assert.deepEqual(find('hosted runners'), ['posts:' + p41]);
+  const shot = snippet(shownDetail(hit('posts',p40), 'flaky integration suite')!, 'flaky integration suite');
+  assert.ok(shot.startsWith('…') && shot.includes('flaky integration suite') && shot.length <= SNIPPET + 2 && SUITE.includes(shot.replace(/^…|…$/g, '')), shot);
+  // A post the account already holds as a source is one row and one record. It is found by the rest of
+  // its words too, and still opens on the signal that cites it, whose excerpt is the passage cited.
+  assert.deepEqual(find('nobody has touched'), ['posts:' + p18]);
+  assert.deepEqual(
+    [hit('posts',p18).details, hit('posts',p18).more, shownDetail(hit('posts',p18), 'nobody has touched'), shownDetail(hit('posts',p18), ''), hit('posts',p18).href, s.evidence[p18].quote],
+    [[xPost.passage], [WHOLE], WHOLE, xPost.passage, `${base}?signal=java-8&evidence=${p18}`, xPost.passage],
+  );
+  assert.equal(Object.keys(s.evidence).filter((k) => s.evidence[k].path === 'x.com/maej/status/18').length, 1);
+
+  // ---- Every other source: the page, the talk, the repository file and the vendor's page. Each is
+  // found by the passage it is cited for and by what that passage supports, under the name the pages
+  // give it, with where and when it was published. Enter opens it on the signal or the tool that rests
+  // on it, and “Open source” the page itself.
+  assert.deepEqual(index.filter((entry) => entry.scope === 'sources').map((entry) => [entry.key, entry.title, entry.details, entry.meta, entry.href, entry.source]), [
+    [page, 'Retiring Java 8', [blog.passage, blog.supports], 'northwind.example · 2 Apr 2026', `${base}?signal=java-8&evidence=${page}`, blog.url],
+    [said, 'Mary Jackson on conf.example.org', [talk.passage, talk.supports], 'conf.example.org · 2026', `${base}?signal=queue&evidence=${said}`, talk.url],
+    [file, 'GitHub', [repoFile.passage, repoFile.supports], 'Undated', `${base}?signal=agents&evidence=${file}`, repoFile.url],
+    [vendor, 'vendor.example.dev', [vendorPage.passage, vendorPage.supports], 'Mar 2026', `${base}/tools/cursor-like--company-wide?evidence=${vendor}`, vendorPage.url],
+  ]);
+  // A signal is found by what its sources add up to, and its record leads the source it rests on.
+  assert.deepEqual(find('every java 8 service'), ['signals:java-8', 'sources:' + page]);
+  assert.deepEqual(find('rolled it out'), ['sources:' + vendor]);
+  assert.deepEqual(find('how many services are left'), ['signals:java-8']);
+  // Every result that is a source names a source the account holds, so its address lands.
+  for (const entry of index.filter((found) => found.scope === 'posts' || found.scope === 'sources')) assert.ok(s.evidence[new URL(entry.href!, 'http://x').searchParams.get('evidence')!], entry.key);
+
+  // ---- What stays out. A post on a handle that is only a candidate, one by somebody never published,
+  // one on an account the record does not hold, one saved under another name, one whose address names
+  // no account, and another provider's result. The research's note on a post it left out, the search
+  // model's sentence, a post only the saved search still names, a retired finding and a withheld one.
+  const drawn = JSON.stringify(index);
+  for (const [name, words] of Object.entries(hidden)) assert.ok(!drawn.includes(words), name);
+  assert.doesNotMatch(drawn, /annie_e|x\.com\/dv|x\.com\/stranger|status\/(63|64|99)|linkedin\.com\/posts|Someone Else|A Third|Dorothy|@northwind\.example|Ask how they are staffed|Set aside|A lookup suggested|The pilot slipped|Hosted runners were dropped/);
+
+  // ---- Whose words a post is, is read from the record on the day. Once a page ties Annie's handle to
+  // her, the post the search returned on it is found as hers. While Mae's is only a candidate, nothing
+  // returned on it is found, and neither is the post the signal cited: the company's own post still is.
+  const confirmed = withPosts((account) => void (account.x.handles[3] = tied('annie_e', 'person', 'Annie Easley')));
+  assert.deepEqual(confirmed.searchIndex().filter((entry) => entry.details[0] === hidden.candidate).map((entry) => [entry.scope, entry.title, entry.source]), [['posts', 'Annie Easley', 'https://x.com/annie_e/status/60']]);
+  const doubted = withPosts((account) => void (account.x.handles[0] = { ...account.x.handles[0], evidence: { kind: 'profile', provider: 'A provider', person: 'mae' } }));
+  assert.deepEqual(doubted.searchIndex().filter((entry) => entry.scope === 'posts').map((entry) => entry.title), ['Northwind Robotics']);
+  assert.ok(![SUITE, REPLY, xPost.passage].some((words) => JSON.stringify(doubted.searchIndex()).includes(words)));
+  // A record no search of X saved anything on is searched as it was: nothing is made up for it.
+  assert.equal(researched(() => {}, JUNE).searchIndex().filter((entry) => entry.scope === 'posts').length, 1);
+  assert.deepEqual(m.searchIndex().filter((entry) => entry.scope === 'posts' || entry.scope === 'sources'), []);
+
+  // ---- A run that returned as many posts as a record keeps, each longer than a post is kept at.
+  // Every one is found, and no text in the index outgrows its allowance.
+  const many = withPosts((account) => void (account.signals.receipts = Array.from({ length: 150 }, (_, n) => returned('x.com/maej/status/' + (1000 + n), `Post ${n} ` + 'about the scheduler rewrite '.repeat(80), 'Mae Jemison'))));
+  const rows = many.searchIndex().filter((entry) => entry.scope === 'posts');
+  assert.equal(rows.length, 151);
+  assert.ok(many.searchIndex().every((entry) => [...entry.details, ...(entry.more ?? [])].every((text) => text.length <= 1200)));
+  assert.deepEqual(find('post 149 about', many.searchIndex()).length, 1);
 });
 
 test('agentic tools are one record per tool and team, labelled by how far their sources go', () => {

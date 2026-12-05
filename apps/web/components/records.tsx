@@ -3,6 +3,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type FeedFilter, type FeedOption, type ReportingTree as TreeData, type SheetState, type SignalPost, type Suggestion, type TierBand, type TierCard, type TierChart, type ToolProduct } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
+import { fullText } from '../lib/source-text.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
 import { OutreachDeck, OutreachDraft, OutreachSlide, OutreachSlides, type DraftCopy } from './outreach-client.tsx';
 import { ContactValue, Dot, Face, Glyph, Icon, Line, More, Panel, Pill, Portrait, Role, SheetStepper, SourceIcon, Src, Stay, ToolLogo, When, Who, srcHref, type Keep } from './parts.tsx';
@@ -1341,6 +1342,33 @@ export function PersonSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: st
 // A post is a source like any other and has no inspector of its own: it opens here, on the signal or the
 // tool that rests on it, with its author, its words and everything it is used in.
 type Use = { href: string; label: string; where: string; page?: boolean };
+// The source's own words. A record that holds only the passage it is cited for shows that passage. A post
+// the account captured in full is shown in full, so words a search found it by can be read here, and the
+// passage it is cited for is marked in place. That passage is printed on its own only when the post does
+// not hold it word for word. What a signal or a tool quotes from the source is the passage either way.
+function SourceWords({ k }: { k: string }) {
+  const s = model().evidence[k];
+  const full = fullText(s);
+  const excerpt = (
+    <SheetSec title="Excerpt">
+      <blockquote className="sheet-quote">“{s.quote}”</blockquote>
+    </SheetSec>
+  );
+  if (!full) return excerpt;
+  const [from, to] = full.cited ?? [0, 0];
+  return (
+    <>
+      {!full.cited && s.quote && excerpt}
+      <SheetSec title={full.title}>
+        <blockquote className="sheet-quote">
+          “{full.text.slice(0, from)}
+          {full.cited && <mark>{full.text.slice(from, to)}</mark>}
+          {full.text.slice(to)}”
+        </blockquote>
+      </SheetSec>
+    </>
+  );
+}
 function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: Use[] }) {
   const { evidence, sourceName } = model();
   const s = evidence[k];
@@ -1373,9 +1401,7 @@ function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: U
           s.context && [s.url ? 'Supports' : 'Notes', s.context],
         ]}
       />
-      <SheetSec title="Excerpt">
-        <blockquote className="sheet-quote">“{s.quote}”</blockquote>
-      </SheetSec>
+      <SourceWords k={k} />
       {uses.length > 0 && (
         <SheetSec title="Used in" n={uses.length}>
           <ul className="sheet-card">

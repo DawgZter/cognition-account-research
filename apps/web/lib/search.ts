@@ -1,6 +1,10 @@
 // The order account search shows its results in. It holds no fixture, so the dialog in the browser and the
 // tests share it: the first row it returns is the row the dialog highlights and the one Enter opens.
-export type Ranked = { scope: string; title: string; details: string[] };
+// `details` are the lines a row shows under its title as it stands. `more` is text the row shows only
+// where it holds the search: what a signal's sources add up to, or the whole of a post beyond the
+// passage it is cited for. Both are searched, so every match is text a row can show and mark.
+export type Ranked = { scope: string; title: string; details: string[]; more?: string[] };
+export const searchTexts = (entry: Ranked): string[] => (entry.more?.length ? [...entry.details, ...entry.more] : entry.details);
 
 // How well an entry answers a search: its exact title, a title that starts with it, a title that holds it,
 // then text under the title. -1 is no match.
@@ -10,7 +14,28 @@ export function searchRank(entry: Ranked, needle: string) {
   if (title === needle) return 0;
   if (title.startsWith(needle)) return 1;
   if (title.includes(needle)) return 2;
-  return entry.details.some((text) => text.toLowerCase().includes(needle)) ? 3 : -1;
+  return searchTexts(entry).some((text) => text.toLowerCase().includes(needle)) ? 3 : -1;
+}
+
+// ---------------------------------------------------------------- What a row shows
+// `needle` is the search as the dialog holds it: trimmed and in lower case.
+// The line under a row's title: the first of its texts that holds the search, and otherwise its own
+// first line, which is also what a row found by meaning or by its title shows.
+export const shownDetail = (entry: Ranked, needle: string): string | undefined =>
+  (needle ? searchTexts(entry).find((text) => text.toLowerCase().includes(needle)) : undefined) ?? entry.details[0];
+// The stretch of a long text a row has room for. It starts a few words before the first place the text
+// holds the search, so the match is on screen, and otherwise at the start. It is cut at a word, never
+// inside the match, and marked where it is cut. A source's passage or a whole post can run to a
+// thousand characters, and a row shows one line of it.
+export const SNIPPET = 180;
+export function snippet(text: string, needle = '', max = SNIPPET): string {
+  const at = needle ? text.toLowerCase().indexOf(needle) : -1;
+  const end = at < 0 ? 0 : at + needle.length;
+  const from = at < 36 ? 0 : text.lastIndexOf(' ', at - 20) + 1;
+  const to = Math.max(from + max, end);
+  if (to >= text.length) return (from ? '…' : '') + text.slice(from);
+  const space = text.lastIndexOf(' ', to);
+  return (from ? '…' : '') + text.slice(from, space > Math.max(from, end) ? space : to) + '…';
 }
 
 // Matches stay grouped by scope. The group holding the best match comes first, so a record's exact title is

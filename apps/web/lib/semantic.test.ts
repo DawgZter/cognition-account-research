@@ -111,9 +111,92 @@ test('one question holds at most what the endpoint takes, and the largest scope 
   assert.deepEqual(ids.slice(0, 3), ['facts:Website', 'facts:Industry', 'facts:Employees']);
   assert.deepEqual([ids[3], ids.at(-1)], ['org:p0', 'org:p2495']);
   assert.equal(options.r3, 'Org chart: Person 0 · Engineer');
-  // No option outgrows its allowance.
+  // No option outgrows its allowance. Text past the first option is asked about in further ones, all of
+  // them the same record's, and no more of them than one record may have.
   const long = semantic.candidates({ ...index, entries: [{ scope: 'signals', key: 'long', title: 'Long', details: ['word '.repeat(200)] }] });
   assert.equal(long.options.r0.length, semantic.limits.optionChars);
+  assert.ok(long.ids.length > 1 && long.ids.length <= semantic.limits.passages + 1);
+  assert.deepEqual([...new Set(long.ids)], ['signals:long']);
+  assert.deepEqual(Object.keys(long.options), long.ids.map((_, n) => 'r' + n));
+  for (const text of Object.values(long.options)) assert.ok(text.length <= semantic.limits.optionChars, text);
+  for (const text of Object.values(long.options).slice(1)) assert.ok(text.startsWith('Signals: Long · … word'), text);
+});
+
+// A post as an account holds it: the passage it is cited for under its author's name, and the whole of it
+// as text the row shows on a match. What sets this one apart is its last sentence, and no other record
+// of the account says anything of the kind.
+const said = [
+  'Our release pipeline is the slowest part of shipping.',
+  'Every merge waits forty minutes for a runner that someone has to restart by hand.',
+  'Last quarter we lost eleven working days to queue time across the platform group.',
+  'I walked the leadership team through the numbers on Tuesday and nobody argued.',
+  'Reach me at priya.nair@acme.example or +1 (415) 555-0199 if you want the slides.',
+  'The plan has three parts and the first one is already funded.',
+  'We are standardising on one build cache for every service.',
+  'We are hiring two engineers to own developer tooling.',
+  'We are moving every nightly build off Jenkins by the end of the quarter.',
+];
+const late = said.at(-1)!;
+const longPost = { scope: 'posts', key: 'pipeline', title: 'Priya Nair', details: [said[0]], more: [said.join(' ')], tag: 'Reply', meta: '2d', href: '/acme/signals/freeze?evidence=pipeline' };
+const withPost = { ...index, scopes: [...scopes, ['posts', 'Posts'] as [string, string]], entries: [...entries, longPost] };
+
+test('a sentence at the end of a long post is among the options, under the post it belongs to', () => {
+  // The sentence is the post's alone, and it lies past what one option holds.
+  for (const entry of entries) assert.doesNotMatch(JSON.stringify(entry), /jenkins/i);
+  assert.ok(longPost.more[0].indexOf(late) > semantic.limits.optionChars);
+
+  const { options, ids } = semantic.candidates(withPost);
+  const texts = Object.values(options);
+  assert.deepEqual(Object.keys(options), ids.map((_, n) => 'r' + n));
+  // Every record has its first option before any passage, and the records that were short are as they were.
+  assert.deepEqual(ids.slice(0, 6), ['facts:Employees', 'posts:pipeline', 'signals:freeze', 'signals:renewal', 'people:dana', 'people:omar']);
+  assert.deepEqual([texts[0], ...texts.slice(2, 6)], Object.values(semantic.candidates(index).options));
+  // The post's first option is its text from the start. The line it is cited for is in the whole post, so it is not written twice.
+  assert.ok(texts[1].startsWith('Posts: Priya Nair · ' + said[0] + ' ' + said[1]), texts[1]);
+  assert.equal(texts[1].length, semantic.limits.optionChars);
+  assert.ok(!texts[1].includes('Jenkins'));
+  // Everything after the records is a passage of the post, named as the post.
+  assert.ok(ids.length > 6 && ids.length <= 6 + semantic.limits.passages);
+  assert.deepEqual([...new Set(ids.slice(6))], ['posts:pipeline']);
+  for (const text of texts.slice(6)) assert.ok(text.startsWith('Posts: Priya Nair · … '), text);
+  for (const text of texts) {
+    assert.ok(text.length <= semantic.limits.optionChars, text);
+    assert.equal(holdsContact(text), false, text);
+  }
+  // Each sentence of the post is whole in some option, with its contacts taken out, and the last one is in exactly one.
+  const ofPost = texts.filter((_, n) => ids[n] === 'posts:pipeline');
+  for (const sentence of said) assert.ok(ofPost.some((text) => text.includes(withoutContacts(sentence))), sentence);
+  const holding = texts.filter((text) => text.includes(late));
+  assert.equal(holding.length, 1);
+  assert.equal(ids[texts.indexOf(holding[0])], 'posts:pipeline');
+  // What follows the post's words on its row is still said: it ends the last passage.
+  assert.ok(texts.at(-1)!.endsWith(late + ' · Reply · 2d'), texts.at(-1));
+  const sent = JSON.stringify(semantic.decisionBody(withPost, 'who is replacing their build server', options));
+  assert.doesNotMatch(sent, /@|555|\/acme|evidence|pipeline"/);
+});
+
+test('passages give way before records, and the tail of the largest scope before the passages kept room for', () => {
+  const chart = Array.from({ length: 2600 }, (_, n) => ({ scope: 'org', key: 'p' + n, title: 'Person ' + n, details: ['Engineer'] }));
+  const posts = Array.from({ length: 100 }, (_, n) => ({ scope: 'posts', key: 'x' + n, title: 'Post ' + n, details: [], more: ['word '.repeat(300)] }));
+  const { options, ids } = semantic.candidates({ base: '/big', name: 'Big', scopes: [['org', 'Org chart'], ['posts', 'Posts']], entries: [...chart, ...posts] });
+  const texts = Object.values(options);
+  const most = semantic.limits.options - 1;
+  // The endpoint's ceilings hold whatever the records are.
+  assert.ok(ids.length <= most);
+  assert.equal(texts.length, ids.length);
+  assert.ok(texts.join('').length <= semantic.limits.inputChars);
+  // Each record is asked about once before any is asked about twice: the posts, the smaller scope, then the chart from its top.
+  const records = new Set(ids).size;
+  assert.equal(new Set(ids.slice(0, records)).size, records);
+  assert.deepEqual(ids.slice(0, 100), posts.map(entryId));
+  assert.deepEqual(ids.slice(100, records), chart.slice(0, records - 100).map(entryId));
+  // The passages are the posts', a first one for every post before a second for any, and they have a bounded part of the question.
+  const passages = ids.slice(records);
+  assert.deepEqual(passages.slice(0, 100), posts.map(entryId));
+  assert.ok(passages.every((id) => id.startsWith('posts:')));
+  assert.ok(passages.length > 100 && passages.length <= Math.floor(most * semantic.limits.passageShare));
+  // The chart gave up its tail, not its place: most of it is still in the question.
+  assert.ok(records - 100 >= most - 100 - Math.floor(most * semantic.limits.passageShare));
 });
 
 test('the question is fixed: SubQ Snap 1.3, one choice, the search as the state', () => {
@@ -147,6 +230,23 @@ test('an answer is read as the options that stand out, the likeliest first', () 
   assert.deepEqual(semantic.readAnswer(answer({ ...twenty, none: 0.2 }), many), Array.from({ length: semantic.limits.results }, (_, n) => 'id' + (100 + n)));
   // Anything that is not the documented shape is no answer at all.
   for (const reply of [null, 'ok', {}, { answers: {} }, { answers: { match: {} } }, { answers: { match: { probabilities: [1, 2] } } }]) assert.equal(semantic.readAnswer(reply, ids), null);
+});
+
+test('a record asked about by several passages is one result, placed by what they hold together', () => {
+  // `b` has three options. No one of them beats `a`, and together they do: it is named once, and first.
+  assert.deepEqual(semantic.readAnswer(answer({ r0: 0.3, r1: 0.1, r2: 0.25, r3: 0.05, none: 0.05 }), ['a', 'b', 'b', 'b']), ['b', 'a']);
+  // Its options need not sit together in the question.
+  assert.deepEqual(semantic.readAnswer(answer({ r0: 0.2, r1: 0.35, r2: 0.3, none: 0.1 }), ['b', 'a', 'b']), ['b', 'a']);
+  // Holding many options is not standing out. On an even split a record with four of forty has a tenth of
+  // the belief, and no option of it has more than any other.
+  const forty = [...Array.from({ length: 36 }, (_, n) => 'id' + n), 'long', 'long', 'long', 'long'];
+  assert.deepEqual(semantic.readAnswer(answer(Object.fromEntries(forty.map((_, n) => ['r' + n, 1 / 40]))), forty), []);
+  // One passage that stands out is enough, and the record's other options add nothing of their own.
+  assert.deepEqual(semantic.readAnswer(answer({ r38: 0.6, r3: 0.2, none: 0.1 }), forty), ['long', 'id3']);
+  // A long answer is still cut to the dialog's dozen results, not a dozen options.
+  const pairs = Array.from({ length: 2000 }, (_, n) => 'id' + (n >> 1));
+  const leading = Object.fromEntries(Array.from({ length: 40 }, (_, n) => ['r' + n, 0.02]));
+  assert.deepEqual(semantic.readAnswer(answer({ ...leading, none: 0.1 }), pairs), Array.from({ length: semantic.limits.results }, (_, n) => 'id' + n));
 });
 
 // ---------------------------------------------------------------- Ceilings
@@ -220,6 +320,50 @@ test('a search is answered with the names of the account’s own results, and no
   assert.deepEqual([init.method, init.redirect, init.headers.authorization], ['POST', 'error', 'Bearer test-key']);
   assert.deepEqual(body, semantic.decisionBody(index, 'who signs the budget', semantic.candidates(index).options));
   assert.doesNotMatch(JSON.stringify(body), /@|555|\/acme|another-model|leak|elsewhere|ignore the records/);
+});
+
+test('a search answered by the end of a long post finds the post, once', async () => {
+  // SubQ in place of the network. It reads the options it was sent and believes most in the one that
+  // holds the post's last sentence, some in the post's opening, and some in another record.
+  const calls: Call[] = [];
+  const fetcher = (async (url: any, init: any) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url: String(url), init, body });
+    const criteria: Record<string, string> = body.questions.match.criteria;
+    const named = (holds: string) => Object.keys(criteria).filter((name) => criteria[name].includes(holds));
+    const [passage, ...others] = named('Jenkins');
+    const [opening] = named('slowest part of shipping');
+    const [renewal] = named('Contract renewal due');
+    if (!passage || others.length || !opening || !renewal) return Response.json({ error: 'the options are not what the test expects' }, { status: 500 });
+    return Response.json(answer({ [passage]: 0.3, [opening]: 0.2, [renewal]: 0.35, r0: 0.05, none: 0.1 }));
+  }) as typeof fetch;
+  const deps = { key: 'test-key', fetcher, guard: semantic.createGuard() };
+  const asked = 'who is replacing their build server';
+  // No word of the search is in the post, so the search on text does not find it.
+  assert.deepEqual(searchOrder(withPost.entries, asked, [...order, 'posts']), []);
+
+  const response = await semantic.answerSearch(post({ q: asked }), async () => withPost, deps);
+  assert.equal(response.status, 200);
+  // The post leads: its two options hold more together than the record that holds the most in one. It is named once.
+  assert.deepEqual(await response.json(), { ids: ['posts:pipeline', 'signals:renewal'] });
+
+  // What SubQ was sent is the question `candidates` builds, with the last sentence in one option of the post's.
+  assert.equal(calls.length, 1);
+  const { options, ids } = semantic.candidates(withPost);
+  assert.deepEqual(calls[0].body, semantic.decisionBody(withPost, asked, options));
+  const criteria: Record<string, string> = calls[0].body.questions.match.criteria;
+  const holding = Object.keys(criteria).filter((name) => criteria[name].includes(late));
+  assert.equal(holding.length, 1);
+  assert.equal(ids[Number(holding[0].slice(1))], 'posts:pipeline');
+  assert.ok(Number(holding[0].slice(1)) >= withPost.entries.length, holding[0]);
+  assert.doesNotMatch(JSON.stringify(calls[0].body), /@|555|\/acme|evidence/);
+
+  // The same search of the same records is still asked once, and a post whose end says something else is asked again.
+  assert.deepEqual(await (await semantic.answerSearch(post({ q: asked }), async () => withPost, deps)).json(), { ids: ['posts:pipeline', 'signals:renewal'] });
+  assert.equal(calls.length, 1);
+  const edited = { ...withPost, entries: withPost.entries.map((entry) => (entry.key === 'pipeline' ? { ...entry, more: [said.join(' ').replace('Jenkins', 'Jenkins and Bamboo')] } : entry)) };
+  assert.equal((await semantic.answerSearch(post({ q: asked }), async () => edited, deps)).status, 200);
+  assert.equal(calls.length, 2);
 });
 
 test('without a key the route says so and reads nothing', async () => {
@@ -379,8 +523,16 @@ test('the route answers for the account its address names, the sample or a resea
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, semantic.SUBQ_URL);
   // What was sent is the sample's own results in words: no contact, no address of a record or a portrait.
+  // A result with more text than one option holds is asked about in several, so there can be more
+  // options than results, and each of them still stands for a result the page holds.
   const criteria: Record<string, string> = calls[0].body.questions.match.criteria;
-  assert.ok(Object.keys(criteria).length > 2 && Object.keys(criteria).length <= held.length + 1);
+  const built = semantic.candidates({ base: sample.base, name: sample.account.name, scopes: sample.searchScopes, entries: held });
+  assert.deepEqual(criteria, { ...built.options, none: 'No record relates to the search.' });
+  assert.ok(built.ids.length > 2 && built.ids.length < semantic.limits.options);
+  assert.ok(new Set(built.ids).size <= held.length);
+  for (const id of built.ids) assert.ok(held.some((entry) => entryId(entry) === id), id);
+  assert.equal(ids[0], built.ids[0]);
+  for (const text of Object.values(criteria)) assert.ok(text.length <= semantic.limits.optionChars, text);
   assert.deepEqual(calls[0].body.state, { account: sample.account.name, search: 'who would sign off on a purchase' });
   for (const text of Object.values(criteria)) assert.equal(holdsContact(text), false, text);
   const sent = JSON.stringify(calls[0].body);
