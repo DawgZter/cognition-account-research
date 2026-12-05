@@ -53,15 +53,13 @@ import { leadOf, ranked, rankedLead, reasonStands, retiredSupport } from './find
 import { holderKey, independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
-import { logoUrl } from './tool-logos.ts';
+import { domainLogo, logoClient } from './domain.ts';
 import { LOOKING_UP, PENDING, type Dataset, type ReportingTree, type TierBand, type TierCard, type TierChart, type TierGroup, type TreeCard } from './model.ts';
 
+// The logo is decided from the domain alone (lib/domain.ts), so the entry form can show the same one while
+// the domain is still being typed.
 export function markOf(account: LiveAccount): { logo: string } | { letter: string } {
-  // Use the sites’ own favicons where Logo Link supplies a wordmark.
-  const domain = account.domain.toLowerCase().replace(/^www\./, '');
-  if (domain === 'chainguard.dev') return { logo: '/chainguard-icon.png' };
-  if (domain === 'turso.tech') return { logo: '/turso-icon.png' };
-  const logo = logoUrl(account.domain);
+  const logo = domainLogo(account.domain, logoClient());
   return logo ? { logo } : { letter: initials(displayName(account)).slice(0, 1) };
 }
 

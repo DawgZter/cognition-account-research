@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { normalizeDomain } from './domain.ts';
 
 export const SCHEMA = 1;
 export type Field = { status: 'pending' | 'found' | 'missing' | 'error' | 'skipped'; value?: string; source?: string; validated?: boolean; validation?: string; lineType?: string; detail?: string; checkedAt?: string };
@@ -313,17 +314,9 @@ function blobReader(): Promise<BlobReader> {
 // The same prefix the agent writes under.
 const blobPrefix = () => (process.env.ACCOUNT_STORE_PREFIX || 'accounts').replace(/^\/+|\/+$/g, '');
 
-const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-// Mirrors the agent's rule, so the address a rep lands on is the one the agent stores under.
-export function normalizeDomain(input: unknown): string | null {
-  if (typeof input !== 'string' || !input.trim()) return null;
-  let host = input.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
-  if (host.includes('@')) host = host.slice(host.lastIndexOf('@') + 1);
-  host = host.split(/[/?#]/)[0].replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, '');
-  const labels = host.split('.');
-  return labels.length >= 2 && host.length <= 253 && labels.every((label) => LABEL.test(label)) && /^[a-z]{2,}$/.test(labels.at(-1)!) ? host : null;
-}
-const parse = (text: string | null) => {
+// The rule for a typed domain lives in lib/domain.ts, where the entry form in the browser can use it too.
+export { normalizeDomain };
+const parse =(text: string | null) => {
   if (!text) return null;
   try {
     const account = JSON.parse(text) as LiveAccount;

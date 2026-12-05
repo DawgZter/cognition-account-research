@@ -202,10 +202,88 @@
   flex-direction: column;
   gap: 6px;
 }
+.entry-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
 .entry-line {
   display: flex;
+  flex: 1;
   gap: 8px;
+  min-width: 0;
   max-width: 480px;
+}
+/* Cognition's mark beside the mark of the company typed into the field. Its place is always kept, so the
+   field never moves. It comes in softly once the domain has settled and leaves at once when the text names
+   no domain. The company's mark is the same shape an account's mark has in the list below: its letter
+   first, and its logo over the letter once that has loaded. */
+.entry-lockup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 28px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-6px);
+  pointer-events: none;
+  user-select: none;
+}
+.entry-lockup[data-on] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity 0.2s ease-out,
+    transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* The cross between the two marks is drawn small, so its stroke is thickened to stay a hairline. */
+.entry-lockup .line {
+  color: #b3b3b3;
+  stroke-width: 1.8;
+}
+.lockup-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 23%;
+  background: var(--charcoal);
+  overflow: hidden;
+  font: 500 11px/1 var(--sans);
+  color: #fff;
+  transform: scale(0.8);
+}
+.entry-lockup[data-on] .lockup-mark {
+  transform: none;
+  transition:
+    transform 0.36s cubic-bezier(0.34, 1.4, 0.64, 1) 0.06s,
+    background-color 0.24s ease-out;
+}
+.lockup-mark span {
+  transition: opacity 0.16s ease-out;
+}
+.lockup-mark img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 0.24s ease-out;
+}
+/* A loaded logo stands on the page as an account's does, with nothing of the letter's tile behind it. */
+.lockup-mark[data-ready] {
+  background: transparent;
+}
+.lockup-mark[data-ready] span {
+  opacity: 0;
+}
+.lockup-mark[data-ready] img {
+  opacity: 1;
 }
 .entry-line .search {
   flex: 1;
@@ -354,8 +432,30 @@
   .dot.pulse {
     animation: none;
   }
+  /* The pairing and the logo simply appear. */
+  .entry-lockup,
+  .entry-lockup[data-on],
+  .lockup-mark,
+  .entry-lockup[data-on] .lockup-mark,
+  .lockup-mark span,
+  .lockup-mark img {
+    transform: none;
+    transition: none;
+  }
 }
 @media (max-width: 720px) {
+  /* A phone has no room beside the field, so the pairing sits at the end of the heading's line. */
+  .entry-start {
+    position: relative;
+  }
+  .entry-start h1 {
+    padding-right: 84px;
+  }
+  .entry-lockup {
+    position: absolute;
+    top: 8px;
+    right: 0;
+  }
   .tier,
   .callout {
     flex-direction: column;
