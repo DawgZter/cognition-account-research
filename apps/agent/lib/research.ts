@@ -15,7 +15,7 @@ import { companyPeople, nonEmployee, type PeopleResult } from './people.ts';
 import { sameSite } from './domain.ts';
 import { baselineSearches, contactOrder, needsEvidence, roleFromTitle, scriptedContext } from './roles.ts';
 import { placeLead, SEMANTIC_MAX_RESULTS, SEMANTIC_SOURCE, semanticLeads, semanticQuery, semanticSearchAllowance } from './semantic-people.ts';
-import { settleSignals, signalsReadback, standingOutreach } from './signals.ts';
+import { firstContact, rankingReadback, REEVALUATION_OPEN_MS, reevaluating, settleSignals, signalsReadback, standingOutreach } from './signals.ts';
 import { emptyAccount, listDomains, now, readAccount, startStep, updateAccount, type Account, type BuyingRole, type ContactField, type Coverage, type OrgProvider, type OrgTree, type Person, type Run, type SemanticLead } from './store.ts';
 import { fetchOrgTree, orgTreeEndpoint, THE_ORG_SOURCE, theOrgRetry, theOrgStatus, type OrgTreeResult } from './theorg.ts';
 import { groupOnX } from './x-coverage.ts';
@@ -57,13 +57,22 @@ function closeRun(account: Account, status: Run['status'], details: { error?: st
   account.history.unshift({ id: run.id, kind: run.kind, status: run.status, mode: run.mode, model: run.model, startedAt: run.startedAt, finishedAt: run.finishedAt, error: run.error });
   account.history = account.history.slice(0, 20);
 }
-export type Admission = { admitted: true; run: Run } | { admitted: false; run: Run };
+// `held` is there when nothing was admitted because a re-evaluation is open for the account: its id, and
+// the moment it stops being open whether or not its turn reports an end. `run` is then the last run, closed.
+export type Admission = { admitted: true; run: Run } | { admitted: false; run: Run; held?: { reevaluation: string; until: string } };
 // Decides whether a new run may start and starts it, in one step under the account's lock. Two requests
 // for the same domain cannot both be admitted: the second sees the first one's open run and joins it.
 // An open run that has written nothing for staleMs is treated as stopped and replaced.
+//
+// No run starts while a re-evaluation is open (lib/reevaluate.ts). A re-evaluation refuses to open while
+// research is, and this is the other half of that, decided in the same step as the admission: its turn
+// records the recommendation as a re-evaluation of the saved record, and a run opened under it would have
+// that turn record as research, in a run it did not do. The request is refused and can be made again:
+// the re-evaluation closes when its turn ends, and is read as closed after REEVALUATION_OPEN_MS.
 export async function admitRun(domain: string, make: (kind: Run['kind']) => Run, staleMs: number): Promise<Admission> {
   // The change can be applied more than once (see updateAccount), so each attempt decides afresh.
   let admitted = false;
+  let held: { reevaluation: string; until: string } | undefined;
   let fresh: Account | null = null;
   const account = await updateAccount(
     domain,
@@ -71,17 +80,21 @@ export async function admitRun(domain: string, make: (kind: Run['kind']) => Run,
       // The record this attempt just made is already the new run.
       if (existing === fresh) return void (admitted = true);
       admitted = false;
-      if (isOpen(existing.run)) {
-        if (Date.now() - Date.parse(existing.run.updatedAt) < staleMs) return false;
-        closeRun(existing, 'failed', { error: 'The run stopped reporting progress and was replaced.' });
+      held = undefined;
+      if (isOpen(existing.run) && Date.now() - Date.parse(existing.run.updatedAt) < staleMs) return false;
+      const asked = existing.reevaluation;
+      if (asked && reevaluating(existing)) {
+        held = { reevaluation: asked.id, until: new Date(Date.parse(asked.startedAt) + REEVALUATION_OPEN_MS).toISOString() };
+        return false;
       }
+      if (isOpen(existing.run)) closeRun(existing, 'failed', { error: 'The run stopped reporting progress and was replaced.' });
       existing.run = { ...make('refresh'), status: 'running' };
       existing.stopReason = undefined;
       admitted = true;
     },
     () => (fresh = emptyAccount(domain, { ...make('first'), status: 'running' as const })),
   );
-  return { admitted, run: account.run };
+  return admitted ? { admitted, run: account.run } : { admitted, run: account.run, ...(held ? { held } : {}) };
 }
 // Settles the given run, or whichever run is open. A run that already closed, or was replaced, is left alone.
 // A turn that ends late must not close a run it did not do: a session left on an earlier release can finish
@@ -1310,9 +1323,13 @@ export async function reviewAccount(domain: string) {
   const run = account.run;
   const open = isOpen(run);
   const since = (at?: string) => Boolean(at && at > run.startedAt);
+  // Who the record says to start with: the person of a recommendation recorded with its comparison while
+  // a rep may be shown it, and otherwise the first contact the buying-group pass named (firstContact in
+  // lib/signals.ts). The page and the Slack card read the same.
+  const first = firstContact(account)?.person;
   const order = (person: Person) => {
     const at = contactOrder.indexOf(person.buyingRole?.label ?? '');
-    return person.key === account.recommendation?.person ? -1 : at < 0 ? contactOrder.length : at;
+    return person.key === first ? -1 : at < 0 ? contactOrder.length : at;
   };
   const group = published(account).sort((a, b) => order(a) - order(b));
   const contacts = contactReadback(account);
@@ -1355,7 +1372,7 @@ export async function reviewAccount(domain: string) {
       role: person.buyingRole?.label,
       basis: person.buyingRole?.basis,
       rationale: person.buyingRole?.rationale,
-      firstContact: person.key === account.recommendation?.person || undefined,
+      firstContact: person.key === first || undefined,
       email: person.email.status,
       phone: person.phone.status,
       photo: person.photo?.status ?? ('skipped' as const),
@@ -1392,9 +1409,17 @@ export async function reviewAccount(domain: string) {
       .filter((entry) => account.people[entry.person]?.publishedAt)
       .map((entry) => standingOutreach(account, Date.now(), entry.person))
       .filter((entry) => entry?.message || entry?.retiredFindings),
+    // Which finding leads and who is first, as the page and the Slack card show them today, with the
+    // findings a rep can raise today and what the record shows of each. It is what recommend_outreach's
+    // `lead` is chosen from, and what the saved decision is read back by.
+    ranking: rankingReadback(account),
     outcome: { recommendation: account.recommendation, coverage: account.coverage, gaps: account.gaps.map((gap) => ({ question: gap.question, reason: gap.reason })), stopReason: account.stopReason },
     outstanding: open ? outstanding : [],
-    ...(open ? {} : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),
+    ...(open
+      ? {}
+      : reevaluating(account)
+        ? { note: 'No research run is open for this account, and none is needed: a re-evaluation of the saved record is. Nothing can be looked up. recommend_outreach records the recommendation again from what this answer holds.' }
+        : { note: 'No research run is open for this account, so nothing more can be looked up until one is started from the account page.' }),
   };
 }
 

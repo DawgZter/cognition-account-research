@@ -524,7 +524,10 @@ test('a recommendation written from a retired finding is withheld for whoever it
   // The account agent records a recommendation for Owen again, from what is published now. It replaces
   // the recommended one, and it stands: a rep is shown what the parent wrote today.
   const owenNow = 'Owen Hale works on the billing service the CTO tested three coding agents on. Ask him which of their pull requests he is still fixing.';
-  await recommend(R, { person: OWEN, message: owenNow, findings: [compared.id] });
+  // Held in code: the comparison is in Priya Shah's own words, so she is who a rep starts with. Naming
+  // somebody else is the account agent's to choose, and it says why. Left unsaid, it is refused.
+  await assert.rejects(recommend(R, { person: OWEN, message: owenNow, findings: [compared.id] }), /is in Priya Shah’s own words, and you recommended Owen Hale\..*say in `lead\.contactWhy`/);
+  await recommend(R, { person: OWEN, message: owenNow, findings: [compared.id], lead: { finding: compared.id, contactWhy: 'Owen Hale works on the billing service day to day and is the one fixing the pull requests she describes.' } });
   account = await readAccount(R);
   assert.deepEqual([signals.standingOutreach(account).message, signals.standingOutreach(account).retiredFindings, JSON.stringify(report(account)).includes('which of their pull requests he is still fixing')], [owenNow, undefined, true]);
   // The draft written for the recommendation Owen had before is not this one's, so it is still not sent.

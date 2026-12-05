@@ -8,7 +8,7 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 
 | Agent | Code | What it does |
 | --- | --- | --- |
-| Account agent | `agent/tools/` | Resolves the company, delegates to the specialists, reads the saved record back, and records one recommended contact. It can also ask for contact details, the reporting tree and org chart photos itself. |
+| Account agent | `agent/tools/` | Resolves the company, delegates to the specialists, reads the saved record back, and records one recommended contact with the finding that leads. That record is the account’s one decision on both, and the page, the Slack card and the drafting brief read it. It can also ask for contact details, the reporting tree and org chart photos itself. |
 | `buying_group` | `agent/subagents/buying_group/` | Finds and publishes who to approach, with evidence, and chooses its own enrichment. |
 | `signals`, with `scout` | `agent/subagents/signals/` | Reads public sources and publishes only findings it can quote from a source it read, and only those that change who a rep should contact, what to bring up or when. On a refresh it puts the findings the account holds to the same test and retires the rest, which are kept with the reason. Scouts search in parallel and publish nothing. |
 | `outreach` | `agent/subagents/outreach/` | Drafts one email and one LinkedIn note, only when a rep asks. Every version is rewritten by Prose as it is saved, and the specialist checks the rewrite against the draft and its evidence before a rep is shown anything. It has no tool that sends. A rep sends a saved draft themselves, from a private review in Slack, and only one that has come through that check. |
@@ -22,7 +22,9 @@ The account agent decides every lookup ([agent/instructions.md](agent/instructio
 | --- | --- |
 | `GET /eve/v1/health` | Liveness. |
 | `GET /eve/v1/research` | What this server will run: whether it is ready and why not, the mode and model, the store, providers and limits. Names and numbers, never a credential. |
+| `GET /eve/v1/research?domain=…` | The readback for one saved account: which finding leads and who is first, the comparison that was recorded, and what each place a rep reads would show today. It reads the record and nothing else. |
 | `POST /eve/v1/research` | `{"domain": "example.com"}` starts or refreshes research. 202 when a run starts, 200 when it joins one already open. `"outreach": true` asks for drafts after the research. |
+| `POST /eve/v1/research` | `{"domain": "example.com", "reevaluate": true}` has the account agent record the recommended outreach again from the saved record. It opens no research run and looks nothing up. Needs a model. See [deciding again for a saved account](../../docs/account-research.md#deciding-again-for-a-saved-account). |
 | `GET /eve/v1/outreach?domain=…` | The drafts and feedback saved for an account. |
 | `POST /eve/v1/outreach` | `{"domain", "person"?, "note"?, "feedback"?}` drafts for an account that is already researched. Needs a model. Starts no research run. |
 | `POST /eve/v1/slack` | Slack's events and button clicks, signed by Slack. See [Slack](#slack). |
@@ -109,6 +111,7 @@ Run these in `apps/agent`.
 | `npm run typecheck`, `npm run build` | `tsc --noEmit` and `eve build`. |
 | `npm run plays` | Rewrites `lib/play-sources.ts` after a play in `plays/` changes. `npm test` fails when it is out of date. |
 | `npm run org-tree` | Adds a reporting tree to one saved account. See [reporting lines](../../docs/account-research.md#reporting-lines). |
+| `npm run ranking -- <domain>` | Prints which finding leads one saved account and who is first, the recorded comparison, and what each place a rep reads would show. Read-only. See [reading the decision back](../../docs/account-research.md#reading-the-decision-back). |
 | `npm run seed:hosted` | Copies local accounts to the hosted store. It only reports what it would copy unless given `--write`. |
 | `npm run slack:socket` | The Socket Mode relay, and `--replay` for a missed mention. Hosted events arrive through the [Slack ingress](../slack-ingress/README.md). See [the relay](#the-socket-mode-relay). |
 
@@ -170,8 +173,8 @@ The card is drawn from the account record and from nothing else (`lib/slack-repo
 | --- | --- |
 | Header | The company's name, or the domain until the company is resolved. |
 | Progress | Only while a run is open: company, buying group, public signals and first contact, each read from the record. |
-| Signal | The strongest finding: its title, its summary, and one link to its first source with the publisher and the source's date. |
-| Contact | The one person to start with, their title, what to raise with them, and the reason to write now while it stands. Before the record names anyone, one line of the buying group stands in its place. |
+| Signal | The finding that leads: its title, its summary, and one link to its first source with the publisher and the source's date. It is the finding the recommended outreach was recorded to lead with while that stands, and otherwise the one the signals research named. |
+| Contact | The one person to start with, their title, what to raise with them, and the reason to write now while it stands. The signal and the contact come from the one saved recommendation, so the card never leads with one finding and recommends somebody for another. Before the record names anyone, one line of the buying group stands in its place. |
 | Buttons | Open account, and Refresh once the run has closed. Slack asks before a refresh is sent, and says when the account was last researched. A company that was never identified gets Research again instead, with no second question. |
 
 It carries no grey context lines. The company's facts, the rest of the buying group, the other findings, the tools, the counts and the run's times stay on the account page, and so does every contact detail. A run that failed, was stopped or found nothing says so in the card's body. A domain with no record shows that it has none.

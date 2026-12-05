@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
+import { OutreachPager } from '../../../components/outreach-client.tsx';
 import { More, Panel } from '../../../components/parts.tsx';
-import { NoSignals, NoTools, OrgPanel, Outreach, OverviewSheet, PeopleRows, SignalRow, ToolTile, ToolTiles } from '../../../components/records.tsx';
+import { NoSignals, NoTools, OrgPanel, Outreach, OutreachBlock, OverviewSheet, PeopleRows, SignalRow, ToolTile, ToolTiles } from '../../../components/records.tsx';
 import { ContactProgress, readSearch, type Search } from '../../../components/shell.tsx';
 import { has, one, sheetStack, type SheetState } from '../../../lib/model.ts';
 import { accountFor, model, type AccountParams } from '../../../lib/scope.ts';
@@ -26,8 +27,8 @@ async function readSheet(searchParams: Search): Promise<SheetState> {
 // Every block but one is the head of one tab, in the same shape: a title, a count, a way to the full list,
 // then rows. A preview is the first three rows in the order the tab itself uses, whatever the account holds.
 // The count beside the title says how many the tab has, and the inspector still steps through all of them.
-// The one that is not is Recommended outreach: a person and a short note, with the signals behind it, and
-// under that a second suggestion for somebody else when the account holds one.
+// The one that is not is Recommended outreach: a person and a short note, with the signals behind it. An
+// account can hold up to five of them, each for somebody else, and the block shows one at a time.
 const PREVIEW = 3;
 // Agentic tools are tiles, not rows: a logo, a name and how firmly the tool is known. Each tool is shown
 // once, as on the tab, and a tile opens its record there. Tiles are small, so the block has room for two
@@ -75,10 +76,13 @@ export default async function Overview({ params, searchParams }: { params: Accou
             )}
           </Panel>
         </div>
-        {/* Who to write to and what about, with the signals that rests on. What people posted is on Signals. */}
-        <Panel title="Recommended outreach" kind="mail">
-          <Outreach selected={mark('person')} />
-        </Panel>
+        {/* Who to write to and what about, with the signals that rests on. What people posted is on Signals.
+            With more than one recommendation the header carries the arrows that step through them. */}
+        <OutreachBlock selected={mark('person')}>
+          <Panel title="Recommended outreach" kind="mail" action={<OutreachPager />}>
+            <Outreach selected={mark('person')} />
+          </Panel>
+        </OutreachBlock>
       </div>
       <Panel
         title="Buying group"

@@ -182,13 +182,42 @@ export const listedDate = (finding: Dated): string => finding.date ?? finding.so
 // stands. Once it does not, the best of those that still stand leads in its place, with no new research:
 // the best supported, and among equals the most recent. When nothing stands, nothing leads. A finding
 // that does not lead is still on the account to be read.
-export function leadOf<T extends Dated>(findings: T[], top: string | undefined, nowMs: number): T | undefined {
+//
+// More than one finding can be named, in the order they are to be asked: the one the recommended outreach
+// was recorded to lead with (rankedLead, below), then the one the signals research named. The first of
+// them that stands leads. A caller hands the first over only while that recommendation is one a rep may
+// be shown, so the list of signals and the recommendation beside it are read from one decision.
+export function leadOf<T extends Dated>(findings: T[], top: string | undefined | (string | undefined)[], nowMs: number): T | undefined {
   const standing = findings.filter((finding) => stands(finding, nowMs));
-  return (top === undefined ? undefined : standing.find((finding) => finding.id === top)) ?? [...standing].sort((a, b) => (RANK[a.strength ?? ''] ?? 3) - (RANK[b.strength ?? ''] ?? 3) || listedDate(b).localeCompare(listedDate(a)))[0];
+  for (const name of Array.isArray(top) ? top : [top]) {
+    const named = name === undefined ? undefined : standing.find((finding) => finding.id === name);
+    if (named) return named;
+  }
+  return [...standing].sort((a, b) => (RANK[a.strength ?? ''] ?? 3) - (RANK[b.strength ?? ''] ?? 3) || listedDate(b).localeCompare(listedDate(a)))[0];
 }
-// What the rule reads of a saved recommendation: the findings it cites, and the one its reason to write
-// now was recorded on.
-export type Advice = { findings?: unknown; whyNowBasis?: { finding?: unknown } | null };
+// What the rule reads of a saved recommendation: the findings it cites, the one its reason to write now
+// was recorded on, and the comparison it was recorded with, when it has one.
+export type Advice = { findings?: unknown; whyNowBasis?: { finding?: unknown } | null; ranking?: { lead?: unknown } | null };
+// The finding a saved recommendation was recorded to lead with, or none. Only a recommendation recorded
+// with its comparison carries one. A record saved before that was kept has none, and is read as it always
+// was: the finding the signals research named leads.
+export const rankedLead = (advice: Advice | undefined | null): string | undefined => (advice && advice.ranking && typeof advice.ranking.lead === 'string' ? advice.ranking.lead : undefined);
+// Whether a saved recommendation was recorded with its comparison, which is what makes its person the
+// account's one answer to who a rep starts with. An earlier record is not, and the first contact the
+// buying-group pass named stands beside it as before.
+export const ranked = (advice: Advice | undefined | null): boolean => Boolean(advice && advice.ranking && typeof advice.ranking === 'object');
+// What the rule reads of a finding to say whose own words it is in.
+export type Told = { people?: ({ key?: string } | null)[]; sources: ({ relation?: string; author?: { key?: string } | null } | null)[] };
+// The people a finding is first-hand from: each person it names who is published on the account and wrote
+// one of its sources themselves, as the record holds that source (an employee's own statement, joined to
+// that person by key). It is read from the record and from nothing else: no word in a title or a passage
+// is looked for, and a name alone joins nobody. A finding about a team that a colleague commented on is
+// first-hand from that colleague only when the finding names them.
+export function ownWords(finding: Told, published: string[]): string[] {
+  const named = new Set((finding.people ?? []).map((person) => person?.key).filter((key): key is string => typeof key === 'string' && published.includes(key)));
+  const wrote = finding.sources.filter((source) => source?.relation === 'employee_statement').map((source) => source?.author?.key);
+  return [...new Set(wrote.filter((key): key is string => typeof key === 'string' && named.has(key)))];
+}
 // The findings a saved recommendation was written from that the research has since taken off the page:
 // each one it cites, or rests its reason to write now on, that is among the retired and not among the
 // published. `published` and `retired` are the two lists of the saved signals, read as they come.

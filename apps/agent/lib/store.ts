@@ -429,7 +429,53 @@ export type Signals = {
 // lib/finding-end.ts), so one saved before a date had to be written as one date is withheld on read.
 // Nothing here is a draft: the rep writes the message.
 export type WhyNowBasis = { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string };
-export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; at: string; runId: string };
+// The comparison a recommendation was recorded with (rankingFor in lib/signals.ts). It is the account
+// agent's one decision on which finding a rep raises first and who they start with, saved with what the
+// record showed at that moment, so the decision can be read back beside its evidence. Every reader takes
+// the lead and the first contact from here while the recommendation is one a rep may be shown: the
+// Signals list, the overview, the Slack card and the drafting brief (leadOf and ranked in
+// lib/finding-end.ts). Absent on a recommendation saved before it was kept, which is read as before.
+//   lead        the finding raised first, one of those cited that stood on the day. Absent when the
+//               recommendation rests on no finding that stood
+//   why         the agent's sentence on why that one leads, when it gave one
+//   setAside    the other findings it weighed, each with why it does not lead. `ground` is there when the
+//               finding set aside is first-hand and the lead is not, and names what the record shows for
+//               that: `deadline`, with the day a passage of the lead states (`date`), or `team_blocker`,
+//               with the one source of the lead in the team's own voice that the agent read as saying so
+//               (`source` and its `passage`, as saved)
+//   contactWhy  why the person recommended is somebody other than the one whose own words the lead is in
+//   compared    what stood on the day, as the record showed it: how each stood and until when, its latest
+//               source's date, and the published people it is first-hand from (ownWords)
+//   basis       whether a research run recorded it, or a re-evaluation of the saved record (below)
+export type RankingGround = 'deadline' | 'team_blocker';
+export type RankedFinding = { finding: string; stands: 'current' | 'due'; until?: string; latestSource?: string; ownWords: string[] };
+export type Ranking = {
+  lead?: string;
+  why?: string;
+  setAside?: { finding: string; because: string; ground?: RankingGround; source?: string; passage?: string; date?: string }[];
+  contactWhy?: string;
+  compared: RankedFinding[];
+  basis: 'research' | 'reevaluation';
+};
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: WhyNowBasis; findings: string[]; at: string; runId: string; ranking?: Ranking };
+// A re-evaluation of the recommended outreach from the saved record alone (lib/reevaluate.ts). It is not a
+// research run: `run` is untouched, no lookup tool works inside it, and it is listed in no history. It
+// lets one thing happen, the account agent recording the recommendation again, for as long as it is open.
+// `before` is who and what led when it was asked for, and `outcome` how it ended: `recorded` when a
+// recommendation was saved in it, `unchanged` when its turn ended without one, and otherwise how the turn
+// failed. A re-evaluation still open long after it began is read as ended (reevaluating in lib/signals.ts).
+export type Reevaluation = {
+  id: string;
+  startedAt: string;
+  model?: string;
+  sessionId?: string;
+  before: { person?: string; lead?: string; findings?: string[] };
+  recordedAt?: string;
+  closedAt?: string;
+  outcome?: 'recorded' | 'unchanged' | 'failed' | 'cancelled';
+  error?: string;
+  summary?: string;
+};
 export type Identity = {
   status: 'pending' | 'resolved' | 'unresolved' | 'error';
   source: string;
@@ -477,6 +523,8 @@ export type Account = {
   signals?: Signals;
   outreach?: Outreach;
   additionalOutreach?: Outreach[];
+  // The latest re-evaluation of the recommended outreach from the saved record. Absent until one is asked for.
+  reevaluation?: Reevaluation;
 };
 
 // ---------------------------------------------------------------- Location

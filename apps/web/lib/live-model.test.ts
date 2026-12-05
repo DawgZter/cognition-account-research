@@ -952,6 +952,90 @@ test('a second suggestion is for somebody else, and is read on its own by every 
   assert.deepEqual(bare.outreaches()[1], { person: 'annie', text: 'Ask Annie.', whyNow: undefined, signals: [] });
 });
 
+test('an account shows as many recommendations as it holds, up to five, the recommended one first and the rest in the order they were ranked', () => {
+  // The agent keeps the others beside the recommended one, strongest first, in the shape it saves that
+  // one in (recommendOutreachOptions in apps/agent/lib/signals.ts).
+  const advice = (key: string, finding: string, over: object = {}) => ({ person: key, message: `Ask ${key} what the work on ${finding} is holding up.`, findings: [finding], at: '2026-12-07T10:04:56.000Z', runId: 'run-2', ...over });
+  const beside = (...entries: any[]) => (account: any) => {
+    for (const key of ['grace', 'katherine', 'mary', 'evelyn', 'jean']) account.people[key] = person(key, key[0].toUpperCase() + key.slice(1) + ' Example', 'Staff Engineer');
+    account.additionalOutreach = entries;
+  };
+  const shownFor = (...changes: ((account: any) => void)[]) => researched((account) => void changes.forEach((change) => change(account))).outreaches().map((o) => o.person);
+
+  // One, two and four, as accounts hold them today. Each shows what it holds and nothing is added.
+  assert.deepEqual(
+    [researched().outreaches().map((o) => o.person), shownFor(beside(advice('annie', 'queue'))), shownFor(beside(advice('annie', 'queue'), advice('grace', 'agents'), advice('katherine', 'java-8')))],
+    [['mae'], ['mae', 'annie'], ['mae', 'annie', 'grace', 'katherine']],
+  );
+  // Five at the most. A record that holds more shows its first five, in the order saved.
+  const six = ['annie', 'grace', 'katherine', 'mary', 'evelyn', 'jean'].map((key, i) => advice(key, ['queue', 'agents', 'java-8'][i % 3]));
+  assert.deepEqual(shownFor(beside(...six)), ['mae', 'annie', 'grace', 'katherine', 'mary']);
+  // Each keeps its own note and its own signals, and opens its own person and its own sources.
+  const s = researched(beside(...six));
+  assert.deepEqual(
+    s.outreaches().slice(1).map((o) => [o.text, o.whyNow, o.signals, s.sheetHref({ person: o.person }), o.signals.map((key) => s.sheetHref({ signal: key }))]),
+    [
+      ['Ask annie what the work on queue is holding up.', undefined, ['queue'], base + '?person=annie', [base + '?signal=queue']],
+      ['Ask grace what the work on agents is holding up.', undefined, ['agents'], base + '?person=grace', [base + '?signal=agents']],
+      ['Ask katherine what the work on java-8 is holding up.', undefined, ['java-8'], base + '?person=katherine', [base + '?signal=java-8']],
+      ['Ask mary what the work on queue is holding up.', undefined, ['queue'], base + '?person=mary', [base + '?signal=queue']],
+    ],
+  );
+  // The recommended one is the record's own and leads whatever is kept beside it.
+  assert.deepEqual([s.outreach()!.person, s.outreaches()[0]], ['mae', s.outreach()]);
+
+  // One person has one recommendation, settled on the record as the agent settles it: the recommended
+  // one for its person, and otherwise the first kept for theirs. A later entry for the same person is
+  // never shown, also when the one that counts is withheld, so the page never offers a draft the agent
+  // would write from different advice.
+  assert.deepEqual(shownFor(beside(advice('mae', 'queue'), advice('annie', 'queue'), advice('annie', 'agents'), advice('grace', 'agents'))), ['mae', 'annie', 'grace']);
+  const lapsed = (account: any) => void (account.signals.retired = [{ id: 'old', retired: { at: '2026-12-08T09:00:00.000Z', runId: 'run-3', reason: 'Ordinary work that changes nothing a rep would do.' } }]);
+  assert.deepEqual(shownFor(beside(advice('annie', 'old'), advice('annie', 'queue'), advice('grace', 'agents')), lapsed), ['mae', 'grace']);
+  const firstLapsed = (account: any) => void (account.outreach.findings = ['old']);
+  assert.deepEqual(shownFor(beside(advice('mae', 'queue'), advice('annie', 'queue')), lapsed, firstLapsed), ['annie']);
+  // Someone the research never published has none, and takes nobody's place among the five.
+  assert.deepEqual(shownFor(beside(advice('dorothy', 'queue'), ...six)), ['mae', 'annie', 'grace', 'katherine', 'mary']);
+});
+
+test('several recommendations are one block stepped by hand, and one or none has no pager', () => {
+  const read = (...parts: string[]) => readFileSync(resolve(import.meta.dirname, '..', ...parts), 'utf8');
+  const [client, records, overview, css] = [read('components', 'outreach-client.tsx'), read('components', 'records.tsx'), read('app', '[account]', '(account)', 'page.tsx'), read('app', 'outreach.css')];
+  const deck = client.slice(client.indexOf('One recommendation at a time'));
+  assert.ok(deck.length > 0 && deck.length < client.length);
+
+  // One recommendation is drawn as it always was, with no frame round it, and the pager draws nothing
+  // for fewer than two. None is the line that says so.
+  assert.match(records, /if \(!shown\.length\) return <p className="blank">/);
+  assert.match(records, /if \(shown\.length === 1\) return <Suggested o=\{shown\[0\]\} selected=\{selected\} \/>;/);
+  assert.match(deck, /if \(!deck \|\| deck\.people\.length < 2\) return null;/);
+  // The overview's block is the same panel, with the pager in its header.
+  assert.match(overview, /<OutreachBlock selected=\{mark\('person'\)\}>\s*<Panel title="Recommended outreach" kind="mail" action=\{<OutreachPager \/>\}>\s*<Outreach selected=\{mark\('person'\)\} \/>\s*<\/Panel>\s*<\/OutreachBlock>/);
+
+  // Stepped by hand: nothing turns it on a timer.
+  assert.doesNotMatch(deck, /setInterval|setTimeout|requestAnimationFrame|autoplay/i);
+  // Two named buttons that say which block they move. At the end of the list an arrow keeps its place in
+  // the tab order and says it is unavailable, so the keyboard never loses its focus to a disabled control.
+  assert.match(deck, /const label = by < 0 \? 'Previous recommendation' : 'Next recommendation';/);
+  assert.match(deck, /<button type="button" [^>]*aria-label=\{label\}[^>]*aria-controls=\{id\} aria-disabled=\{off \|\| undefined\}/);
+  assert.doesNotMatch(deck, /\sdisabled[=\s>]/);
+  // Each recommendation is named by its person and its place, the ones not showing are out of reach, and
+  // a step is said to a screen reader.
+  assert.match(deck, /role="group" aria-roledescription="carousel" aria-label="Recommended outreach"/);
+  assert.match(deck, /role="group" aria-roledescription="slide" aria-label=\{deck\.people\[at\]\.name \+ ', ' \+ deckPlace\(at, deck\.people\.length\)\} inert=\{at !== deck\.index\}/);
+  assert.match(deck, /<span className="sr" role="status">\s*\{said\}\s*<\/span>/);
+  assert.match(css, /\.outreach-slide\[inert\] \{\s*visibility: hidden;/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^@]*\.outreach-slide \{\s*transition: none;/);
+  // The block follows the person whose record is open, and which one shows is kept by person.
+  assert.match(deck, /const opened = selected && keys\.includes\(selected\) \? selected : undefined;/);
+  assert.match(deck, /const index = deckStart\(keys, shown\);/);
+
+  // Nothing ranks or heads them in words, and the popup is asked for the person each one is for.
+  assert.doesNotMatch(records + client, /Also consider/);
+  assert.match(records, /const who = \{ person: o\.person, name: p\.name as string, title: p\.title as string, portrait: <Portrait k=\{o\.person\} \/> \};/);
+  assert.match(client, /fetch\(href \+ '\?person=' \+ encodeURIComponent\(person\)/);
+  assert.match(client, /body: JSON\.stringify\(\{ person \}\)/);
+});
+
 test('a suggestion written from a finding the research has since retired is not drawn, for the recommended one or the second, and one that cites nothing still is', () => {
   const first = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: undefined, signals: ['java-8'] };
   const second = (over: object = {}) => ({ person: 'annie', message: 'Annie runs tool evaluations for the group whose review queue tripled. Ask what a trial would have to show.', findings: ['queue'], at: '2026-12-07T10:04:56.000Z', runId: 'run-2', ...over });
@@ -1605,4 +1689,44 @@ test('no page or component reaches for the sample’s data on its own', () => {
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/^\s*\/\/.*$/gm, '');
   for (const file of files.filter((file) => !file.endsWith('icons.tsx'))) assert.doesNotMatch(written(file), /Halden|Kai Brennan|priya|marcus/, relative(web, file));
+});
+
+// ---------------------------------------------------------------- One decision for the lead signal and the first contact
+test('a recommendation recorded with its comparison decides which signal leads and who is first, and an earlier record is read as it was', () => {
+  const JUNE = Date.UTC(2026, 5, 10);
+  const firstRow = (m: any, key: string) => m.people[key].rows.some((row: any) => row.label === 'First contact');
+  // As records were saved before: the research names the Java 8 deadline, the buying-group pass names
+  // Annie, and the recommendation is to Mae. Each is read where it always was.
+  const earlier = researched(() => {}, JUNE);
+  assert.deepEqual([earlier.topKey(), earlier.buyingGroup, firstRow(earlier, 'annie'), firstRow(earlier, 'mae'), earlier.outreach()?.person, earlier.account.runLog.notes.first.key], ['java-8', ['annie', 'mae'], true, false, 'mae', 'annie']);
+
+  // The same record with the recommendation recorded as the agent records it now (apps/agent/lib/store.ts):
+  // to Mae, leading with the review queue, which a source dates to the month. The Signals list leads with
+  // that finding, though the research named another, and Mae is the first contact on the people list and
+  // in the run's notes, though the buying-group pass named Annie. Nothing of either earlier choice is
+  // rewritten: `signals.top` and `recommendation` are as they were saved.
+  const decided = (lead?: string) => (account: any) => {
+    account.signals.findings[0].sources = [{ ...talk, date: '2026-06' }];
+    account.outreach.findings = ['queue', 'java-8'];
+    account.outreach.ranking = { ...(lead ? { lead } : {}), compared: [], basis: 'research' };
+  };
+  const ranked = researched(decided('queue'), JUNE);
+  assert.deepEqual([ranked.topKey(), ranked.intentKeys(), ranked.buyingGroup, firstRow(ranked, 'mae'), firstRow(ranked, 'annie'), ranked.outreach()?.person, ranked.account.runLog.notes.first.key], ['queue', ['queue', 'java-8', 'agents'], ['mae', 'annie'], true, false, 'mae', 'mae']);
+  // A recommendation that rests on no finding still says who is first, and leaves the lead to the research.
+  const noLead = researched(decided(), JUNE);
+  assert.deepEqual([noLead.topKey(), noLead.buyingGroup[0]], ['java-8', 'mae']);
+  // The lead is read on the day like any finding: one no source dates does not lead, whoever named it, and
+  // one that has run out of days gives way to the finding the research named.
+  assert.equal(researched(decided('agents'), JUNE).topKey(), 'java-8');
+  assert.equal(researched((account) => void (decided('queue')(account), (account.signals.findings[0].sources = [{ ...talk, date: '2026-03' }])), JUNE).topKey(), 'java-8');
+
+  // A recommendation the page does not draw decides neither. One written from a finding the research has
+  // since retired is withheld whole, so the research's finding leads and the buying-group pass's contact
+  // is marked again.
+  const retired = researched((account) => {
+    decided('queue')(account);
+    account.signals.retired = [{ ...account.signals.findings[0], retired: { at: '2026-06-09T10:00:00.000Z', runId: 'run-3', reason: 'No longer something a rep would raise.' } }];
+    account.signals.findings = account.signals.findings.slice(1);
+  }, JUNE);
+  assert.deepEqual([retired.outreach(), retired.topKey(), retired.buyingGroup, firstRow(retired, 'annie'), firstRow(retired, 'mae')], [null, 'java-8', ['annie', 'mae'], true, false]);
 });

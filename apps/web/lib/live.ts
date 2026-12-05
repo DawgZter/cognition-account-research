@@ -94,7 +94,11 @@ export type Signals = { status: 'pending' | 'available' | 'error'; runId: string
 // Who to write to and what about, as the account agent put it together. `findings` are the ones it rests on.
 // `whyNowBasis` is the one source the reason was recorded on, and `until` the moment that basis runs to:
 // `days` after the source's date, a number chosen for that reason, or the end of the `event` it states.
-export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string }; findings: string[]; at: string; runId: string };
+// `ranking` is the comparison it was recorded with (apps/agent/lib/store.ts). Only two things are read of it
+// here, by the rule the agent reads them by (lib/finding-end.ts): that it is there, which makes this
+// person the account's first contact, and `lead`, the finding it was recorded to lead with. Absent on a
+// record saved before the lead finding and the first contact were one decision.
+export type Outreach = { person: string; message: string; whyNow?: string; whyNowBasis?: { finding: string; url: string; passage: string; date?: string; days?: number; event?: string; until: string }; findings: string[]; at: string; runId: string; ranking?: { lead?: string } };
 export type LiveAccount = {
   schema: number;
   domain: string;
@@ -138,8 +142,8 @@ export type LiveAccount = {
   signals?: Signals;
   outreach?: Outreach;
   // Suggestions beside the recommended one, each for somebody else, in the same shape and read by the
-  // same rules. `outreach` stays the primary. The overview shows the first of these that stands, as a
-  // second suggestion. Absent on every record saved before a second one was kept.
+  // same rules, the strongest first. `outreach` stays the primary. The overview shows it and then these,
+  // one at a time and five in all at the most. Absent on a record that keeps none.
   additionalOutreach?: Outreach[];
   // The X handles the agent holds for the account, each with the evidence it was saved on. Only what the
   // authorship rule reads is described here (lib/x-authorship.ts): the page shows none of them, and reads
@@ -463,8 +467,9 @@ const rank = (person: LivePerson) => {
   return at < 0 ? roleOrder.length : at;
 };
 // Published people, the recommended first contact leading, then by buying role.
-export function buyingGroup(account: LiveAccount) {
-  const first = account.recommendation?.person;
+// `first` is who leads the list: the first contact the buying-group pass named, unless the caller hands in
+// the person of a recommendation that now answers that (firstContactOf in lib/live-model.ts).
+export function buyingGroup(account: LiveAccount, first: string | undefined = account.recommendation?.person) {
   return Object.values(account.people)
     .filter((person) => person.publishedAt)
     .sort((a, b) => Number(b.key === first) - Number(a.key === first) || rank(a) - rank(b) || a.name.localeCompare(b.name));

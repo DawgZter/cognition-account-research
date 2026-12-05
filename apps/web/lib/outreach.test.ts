@@ -403,6 +403,50 @@ test('a second suggestion has a draft of its own, read and asked for under its o
   assert.equal((await get('northwind.example', 'annie')).status, 409);
 });
 
+test('each of up to five recommendations has its own draft, recipient and sources, and one the page does not show has none', async () => {
+  // The record with five kept beside the recommended one, as the agent saves them: six in all, of which
+  // the page shows the first five.
+  const domain = 'five.example';
+  const account = record(domain);
+  const others = ['annie', 'grace', 'katherine', 'mary', 'evelyn'];
+  for (const key of others.slice(1)) account.people[key] = person(key, key[0].toUpperCase() + key.slice(1) + ' Example', 'Staff Engineer');
+  const kept: { person: string; message: string; findings: string[]; at: string; runId: string }[] = others.map((key, i) => ({ person: key, message: `Ask ${key} what the work is holding up for them.`, findings: [i % 2 ? 'java-8' : 'queue'], at: '2026-12-07T10:04:56.000Z', runId: 'run-2' }));
+  account.additionalOutreach = kept;
+  const keyOf = (advice: (typeof kept)[number]) => JSON.stringify([advice.person, advice.message, advice.findings, '', '']);
+  put(store, domain, { drafts: [saved('mae', 1, { recommendationKey: maeKey }), ...kept.map((advice, i) => saved(advice.person, i + 2, { findings: advice.findings, recommendationKey: keyOf(advice) }))], requests: [] });
+  writeFileSync(join(store, domain + '.json'), JSON.stringify(account));
+
+  // Each popup is handed the draft written for the recommendation it sits under: that person's copy, their
+  // own address, and the signals that recommendation cites, each opening on the overview.
+  const shown = [{ person: 'mae', findings: ['java-8'] }, ...kept.slice(0, 4)];
+  for (const [i, advice] of shown.entries()) {
+    const [status, body] = await read(get(domain, advice.person));
+    assert.deepEqual(
+      [status, body.person, body.draft.id, body.draft.to.email, body.draft.basedOn.map((signal: { href: string }) => signal.href), body.writing],
+      [200, advice.person, `${advice.person}-v${i + 1}`, advice.person + '@northwind.example', advice.findings.map((id) => `/accounts/${domain}?signal=${id}`), false],
+      advice.person,
+    );
+  }
+  // With nobody named it is the recommended person, whatever is kept beside them.
+  assert.equal((await read(get(domain)))[1].draft.id, 'mae-v1');
+
+  // The sixth is saved and is not on the page, so its draft is neither read nor asked for.
+  assert.deepEqual(await read(get(domain, 'evelyn')), [409, { error: 'The recommendation has changed. Reload the page.' }]);
+  const asked = agent({ status: 202, body: { ok: true, request: 'request-1' } });
+  assert.equal((await post(domain, asked.ask, { person: 'evelyn' })).status, 409);
+  // A new draft is asked of the agent for the person and the advice the page shows, and for no other.
+  assert.equal((await post(domain, asked.ask, { person: 'mary' })).status, 202);
+  assert.equal((await post(domain, asked.ask, { person: 'grace' })).status, 202);
+  assert.deepEqual(asked.calls.map((call) => call.init.body), [{ domain, person: 'mary', recommendationKey: keyOf(kept[3]) }, { domain, person: 'grace', recommendationKey: keyOf(kept[1]) }]);
+
+  // One being written for the fourth is joined for them, and holds up nobody else's.
+  writeFileSync(join(store, 'outreach', domain + '.json'), JSON.stringify({ domain, drafts: [], requests: [request(1, 'open', { at: ago(MINUTE), person: 'mary', recommendationKey: keyOf(kept[3]) })] }));
+  const next = agent({ status: 202, body: { ok: true, request: 'request-2' } });
+  assert.deepEqual(await read(post(domain, next.ask, { person: 'mary' })), [200, { ok: true, joined: true }]);
+  assert.deepEqual([(await read(get(domain, 'mary')))[1].writing, (await read(get(domain, 'annie')))[1].writing, (await read(get(domain, 'mae')))[1].writing], [true, false, false]);
+  assert.equal(next.calls.length, 0);
+});
+
 test('a suggestion written from a finding the research retired offers no draft, and the one beside it keeps its own', async () => {
   const domain = 'retired.example';
   // Annie's suggestion rests on the queue finding and on the Java 8 one, which Mae's rests on alone. Each

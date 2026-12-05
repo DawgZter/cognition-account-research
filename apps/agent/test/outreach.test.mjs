@@ -747,7 +747,13 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.match(saving, /doc\.drafts = \[\.\.\.doc\.drafts, \{ \.\.\.made, polish \}\]/);
   assert.deepEqual(naming(/import \{[^}]*\bsaveDraft\b[^}]*\} from '[./]+(lib\/)?outreach\.ts'/), ['agent/subagents/outreach/tools/save_draft.ts']);
   // Sending reads a draft through one function, which hands out copy only for a version that has come through.
-  assert.deepEqual(naming(/\blatestDraft\(/), ['lib/outreach-delivery.ts', 'lib/outreach.ts']);
+  // The ranking readback asks the same function, once, whether the recommended person's draft is ready,
+  // and takes the answer's id or note. It reads no copy and no recipient, so it is no second way to a draft's text.
+  assert.deepEqual(naming(/\blatestDraft\(/), ['lib/outreach-delivery.ts', 'lib/outreach.ts', 'lib/reevaluate.ts']);
+  const readback = readFileSync(join(libDir, 'reevaluate.ts'), 'utf8');
+  assert.equal([...readback.matchAll(/\blatestDraft\(/g)].length, 1);
+  assert.doesNotMatch(readback, /\.copy\b|\.to\b|copyOfDraft|outreach-delivery/);
+  assert.match(readback, /draft\.ready \? \{ ready: true as const, id: draft\.draft\.id \} : \{ ready: false as const, note: draft\.note \}/);
   const sendable = library.slice(library.indexOf('export async function latestDraft('), library.indexOf('// ---------------------------------------------------------------- Readback'));
   assert.match(sendable, /const stands = processingOf\(draft\);\n  if \(!stands\.ready\) return \{ ready: false as const, note: /);
   assert.ok(sendable.indexOf('if (!stands.ready) return') < sendable.indexOf('copy: copyOfDraft(draft)'), 'the check comes before any copy is handed out');
