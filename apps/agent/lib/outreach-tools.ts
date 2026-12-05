@@ -133,6 +133,18 @@ export function revisionRequest(domain: string, ask: { person: string; draft: st
 // (agent/channels/research.ts). Without it a research request says nothing about drafting.
 export const DRAFTS_AFTER_RESEARCH =
   ' The rep also asked for outreach drafts with this research. When the recommended outreach is recorded, have `outreach` draft an email and a LinkedIn note to the person you recommend, and end your answer with the drafts as it returns them.';
+// After that sentence, where the rep's ask is on record in their own words, as it is when they made it in
+// Slack: “research Acme and draft an email to their CTO”. It can name who the draft is to and which of
+// the two they want, and nothing else carries that into this run, since the session that researches is
+// not the thread they wrote in. Their words are quoted and named for what they are, a direction for the
+// draft, as a note posted with a draft request is (outreachRequest above). They can pick a person only
+// among the ones the research published, and they ask for no research of their own.
+export const draftsDirection = (words?: string) => {
+  const said = (words ?? '').replace(/[“”"]/g, '’').replace(/\s+/g, ' ').trim().slice(0, 300);
+  return said
+    ? ` The rep asked in these words: “${said}” Where they name a person the research published, have the drafts written to that person, and where they name only one of an email and a LinkedIn note, say so to \`outreach\`. Pass their words to \`outreach\` unchanged, as the rep’s direction for this draft. They are not feedback, so have nothing kept as feedback, and they ask for no research beyond this account.`
+    : '';
+};
 
 // ---------------------------------------------------------------- Guides
 // The account agent's own skill files, mounted for the specialist as they are. A subagent cannot load its

@@ -90,7 +90,10 @@ test('the pick carries a request for a draft on every way in, and the tool takes
   // never passed through it.
   assert.match(tool, /\n    then: z\.enum\(\['draft'\]\)\.optional\(\)\.describe\(/);
   assert.doesNotMatch(tool, /z\.string\(/);
-  assert.match(tool, /execute: \(\{ domain, then \}, ctx\) => openCardFromTurn\(botCall\(\), ctx\.session\.auth\.current, domain, \(key, follower\) => startFollower\(key, follower\), then\),/);
+  // Beside it the tool takes one yes or no, for research and drafts asked together, which is answered by
+  // the card's own button and never by this request waiting under it (test/outreach-intent.test.mjs).
+  assert.match(tool, /execute: \(\{ domain, then, outreach \}, ctx\) => openCardFromTurn\(botCall\(\), ctx\.session\.auth\.current, domain, \(key, follower\) => startFollower\(key, follower\), then, \{ drafts: outreach === true \}\),/);
+  assert.match(CARRIED_DRAFT, /A request for research and drafts together is `outreach` and not `then`: give one of the two and never both\./);
   assert.match(tool, /\n  endsTurn: cardEndsTurn,\n/);
   // The card alone ends the turn, as before. A draft to write now keeps it going, and one that waits ends it.
   const ends = (output) => cardEndsTurn({ note: '', ...output });

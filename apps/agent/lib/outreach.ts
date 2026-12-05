@@ -137,6 +137,11 @@ export type Draft = {
   // What Prose did with it and how the review settled that, written with the version. See processingOf
   // for whether a rep is shown this version at all, and copyOfDraft for which text they are then shown.
   polish?: Polish;
+  // The research run whose own turn saved this version: there only when the save was made in the session
+  // of the account's open run (saveDraft). It is how a rep who asked for research and drafts together is
+  // shown the draft that run wrote, and no other (draftOfRun in lib/outreach-delivery.ts). A version
+  // drafted from a Slack thread, the account page or an edit has none.
+  run?: string;
 };
 export type Note = {
   id: string;
@@ -745,9 +750,15 @@ const PLACEHOLDER = /\{[^{}\n]{1,40}\}|\[[A-Z][^\]\n]{0,40}\]|<[a-z][a-z _-]{1,3
 // is written once, with its answer. So there is no saved version Prose was not asked about, and no caller
 // saves one and skips it. The answer says where the version stands (standingOf): `copy` is in it only
 // when there is something a rep may be shown. `prose` is how Prose is reached, which a test replaces.
-export async function saveDraft(domain: string, input: DraftInput, deps: { knowledge: Knowledge[]; current?: CurrentKnowledge; nowMs?: number; prose?: ProseDeps }) {
+//
+// `session` is the session the save is made in, as the tool reads it from its own turn and never from
+// anything a model wrote: the top session of the turn, also when the specialist saves as a subagent. Where
+// that is the session of the account's open research run, the version is marked with that run. Nothing
+// else is decided by it.
+export async function saveDraft(domain: string, input: DraftInput, deps: { knowledge: Knowledge[]; current?: CurrentKnowledge; nowMs?: number; prose?: ProseDeps; session?: string }) {
   const account = await readAccount(domain);
   if (!researched(account)) throw new Error(NOT_RESEARCHED(domain));
+  const ownRun = deps.session && account.run.sessionId === deps.session && (account.run.status === 'running' || account.run.status === 'queued') ? account.run.id : undefined;
   const person = account.people[input.person];
   if (!person?.publishedAt) throw new Error(`“${input.person}” is not a published person. Write to someone read_brief lists, by their key.`);
 
@@ -833,7 +844,7 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
       throw new Error('This request selects a recommendation or one signal. Save with the version from its brief.');
     const version = Math.max(0, ...doc.drafts.filter((draft) => draft.person === person.key).map((draft) => draft.version)) + 1;
     const basis = { snapshot: current.baseline.snapshot, freshness: current.freshness, ...(current.checked ? { checkedAt: current.checked.at } : {}) };
-    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, ...(key ? { recommendationKey: key } : {}), at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed, ...(sourceDays.length && datedWhy ? { sourceDates: datedWhy } : {}) };
+    const made: Draft = { id: `${person.key}-v${version}`, person: person.key, version, ...(key ? { recommendationKey: key } : {}), at: now(), to: contactOf(person, domain), email, linkedin, findings: cited, ...(proof ? { proof } : {}), knowledge: basis, feedback: followed, ...(sourceDays.length && datedWhy ? { sourceDates: datedWhy } : {}), ...(ownRun ? { run: ownRun } : {}) };
     out.saved = made;
     // Written once, with what Prose answered: the version never exists without it.
     doc.drafts = [...doc.drafts, { ...made, polish }].slice(-DRAFTS_KEPT);
@@ -852,7 +863,8 @@ export async function saveDraft(domain: string, input: DraftInput, deps: { knowl
   // for the review.
   const stands = standingOf({ ...saved, polish }, cites);
   // The persisted cache key can contain an expired why-now. Only the opaque version goes to the model.
-  const { recommendationKey: _key, ...visibleDraft } = saved;
+  // Nor does the run's id: it is the server's own mark on the version, and no part of an answer.
+  const { recommendationKey: _key, run: _run, ...visibleDraft } = saved;
   return {
     saved: true,
     ...visibleDraft,

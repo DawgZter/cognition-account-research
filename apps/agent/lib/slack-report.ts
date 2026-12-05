@@ -28,13 +28,17 @@ export const accountOrigin = (env: NodeJS.ProcessEnv = process.env) => (env.ACCO
 export const accountUrl = (domain: string, env: NodeJS.ProcessEnv = process.env) => `${accountOrigin(env)}/accounts/${domain}`;
 
 // The controls the message carries. Their clicks arrive at the Slack channel's `onInteraction`.
-export const ACTION = { research: 'account_research', dismiss: 'account_dismiss', open: 'account_open' } as const;
+// `draft` starts the same research as `research` and asks for outreach drafts with it.
+export const ACTION = { research: 'account_research', draft: 'account_research_draft', dismiss: 'account_dismiss', open: 'account_open' } as const;
 
 export type Block = { type: string; [key: string]: unknown };
 export type SlackMessage = { text: string; blocks: Block[] };
 export type ReportOptions = {
   // Draws progress as lines of ordinary text, for a workspace whose Slack refuses the `plan` block.
   plain?: boolean;
+  // The rep who named the account asked for outreach drafts with the research. The card then leads with
+  // the button that starts both, and keeps the one that starts research alone beside it.
+  drafts?: boolean;
   // Why the last request to start research was refused, shown until the next one is made.
   note?: string;
   env?: NodeJS.ProcessEnv;
@@ -67,9 +71,9 @@ const section = (text: string): Block => ({ type: 'section', text: { type: 'mrkd
 const warning = (title: string, detail?: string): Block => section(`:warning: *${title}*${detail ? '\n' + detail : ''}`);
 const actions = (elements: Block[]): Block => ({ type: 'actions', block_id: 'account_actions', elements });
 const pageButton = (domain: string, env?: NodeJS.ProcessEnv): Block => ({ type: 'button', action_id: ACTION.open, text: plain('Open account'), url: accountUrl(domain, env) });
-const researchButton = (domain: string, label: string, options: { primary?: boolean; confirm?: { researched?: string } } = {}): Block => ({
+const researchButton = (domain: string, label: string, options: { primary?: boolean; drafts?: boolean; confirm?: { researched?: string } } = {}): Block => ({
   type: 'button',
-  action_id: ACTION.research,
+  action_id: options.drafts ? ACTION.draft : ACTION.research,
   value: domain,
   text: plain(clip(label, 70)),
   ...(options.primary ? { style: 'primary' } : {}),
@@ -230,14 +234,17 @@ const noteBlocks = (note: string | undefined): Block[] => (note ? [warning('Rese
 // ---------------------------------------------------------------- Messages
 // Before any record exists: the domain, and the one control that starts research. The page has nothing
 // to show yet, so no link is offered.
+//
+// When the rep asked for outreach drafts with the research, the control that leads starts both, and the
+// one that starts research alone stays beside it: the rep's own press decides which, whatever was read
+// into their message.
 export function proposal(domain: string, options: ReportOptions = {}): SlackMessage {
+  const start = options.drafts
+    ? [researchButton(domain, 'Research and draft outreach', { primary: true, drafts: true }), researchButton(domain, 'Research only')]
+    : [researchButton(domain, 'Research', { primary: true })];
   return {
-    text: `${domain} has not been researched yet. Research it?`,
-    blocks: [
-      section(`*${esc(domain)}* has not been researched yet.`),
-      ...noteBlocks(options.note),
-      actions([researchButton(domain, 'Research', { primary: true }), { type: 'button', action_id: ACTION.dismiss, value: domain, text: plain('Not now') }]),
-    ],
+    text: options.drafts ? `${domain} has not been researched yet. Research it and draft outreach?` : `${domain} has not been researched yet. Research it?`,
+    blocks: [section(`*${esc(domain)}* has not been researched yet.`), ...noteBlocks(options.note), actions([...start, { type: 'button', action_id: ACTION.dismiss, value: domain, text: plain('Not now') }])],
   };
 }
 // A card the rep turned down. Nothing was researched, and the message says who decided.
@@ -272,15 +279,16 @@ export function report(account: Account, options: ReportOptions = {}): SlackMess
   const note = !open && run.status === 'failed' && clip(options.note, 400) === clip(run.error, 400) ? undefined : options.note;
   // A company that was never identified is researched again as if for the first time. Anything else is
   // a refresh, which Slack confirms first.
-  const again = resolved
-    ? researchButton(domain, 'Refresh', { confirm: { researched: run.status === 'completed' ? shownDate((run.finishedAt ?? run.updatedAt).slice(0, 10)) : undefined } })
-    : researchButton(domain, 'Research again');
+  const researched = { researched: run.status === 'completed' ? shownDate((run.finishedAt ?? run.updatedAt).slice(0, 10)) : undefined };
+  const again = resolved ? researchButton(domain, 'Refresh', { confirm: researched }) : researchButton(domain, 'Research again');
+  // The rep asked for drafts with it, of an account that is already saved: the same run, with drafts.
+  const withDrafts = !options.drafts ? [] : [resolved ? researchButton(domain, 'Refresh and draft outreach', { drafts: true, confirm: researched }) : researchButton(domain, 'Research again and draft outreach', { drafts: true })];
   const blocks: Block[] = [
     { type: 'header', text: plain(clip(name, 140)) },
     ...(open ? progressBlocks(account, options) : outcomeBlocks(account, body.length > 0)),
     ...body,
     ...noteBlocks(note),
-    actions([pageButton(domain, options.env), ...(open ? [] : [again])]),
+    actions([pageButton(domain, options.env), ...(open ? [] : [...withDrafts, again])]),
   ];
   // What a notification or a screen reader gets: the account, how it stands, the finding, who to start
   // with, and the page.

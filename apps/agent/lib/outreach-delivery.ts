@@ -8,10 +8,11 @@
 //     (lib/outreach-accounts.ts). It is a document of its own, outreach-offers/<id>, and it names the one
 //     Slack user who may act on it. Making an offer writes to no provider and reaches nobody.
 //
-//   Only that rep's own press acts on it.  actOnOffer is called for a signed Slack click and for nothing
-//     else. It holds the click against the offer's rep and conversation, and against the records as they
-//     stand now: a newer draft, another recipient on file, another mailbox or a thread that has moved on
-//     closes the offer instead of sending what the rep did not see.
+//   Only that rep's own press acts on it.  actOnOffer is called for a signed Slack click, and for a press
+//     on the web review by the browser session that rep opened from Slack (lib/web-review.ts), and for
+//     nothing else. It holds the press against the offer's rep and the place it was shown in, and against
+//     the records as they stand now: a newer draft, another recipient on file, another mailbox or a thread
+//     that has moved on closes the offer instead of sending what the rep did not see.
 //
 //   One press writes at most once.  The offer is taken in one step with the check that it may be
 //     (compare-and-set), and it remembers every click it has taken by Slack's id for the click, so a click
@@ -35,7 +36,7 @@
 // Slack is not known here. lib/slack-outreach.ts draws an offer for its rep and turns a click into a press.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isAddress, mimeOf, type MailThread, type Written } from './gmail.ts';
-import { latestDraft, outreachContact } from './outreach.ts';
+import { latestDraft, outreachContact, outreachReadback } from './outreach.ts';
 import { linkedinSeat, mailboxOf, outreachSettings, type Actor, type Mailbox, type OutreachSettings, type Seat } from './outreach-accounts.ts';
 import { now, readDocument, updateDocument } from './store.ts';
 import { linkedinPost, linkedinSlug, profileUrl, sameName, type Post, type Relation } from './unipile.ts';
@@ -56,7 +57,8 @@ export type Offer = {
   // shows no draft and has none.
   person: string;
   draft?: string;
-  // The one Slack user who may act on it, and the conversation it was shown in.
+  // The one Slack user who may act on it, and where it was shown: a Slack conversation, or the web app,
+  // which is no conversation and is named `web`. A press from anywhere else finds the offer closed.
   actor: Actor;
   place: { channelId: string; threadTs?: string };
   // Exactly who it goes to and from, as the review shows them: an email address or a LinkedIn profile
@@ -207,7 +209,8 @@ const SEAT_WHY = {
 // conversation with the person. `kind` says what a LinkedIn offer is of, and `post` is the address of the
 // post a comment goes under. `draft` is the id of one saved version, as the save answered with it: the
 // offer is then of that version or is not made. It can pick a version and can never supply one, so the
-// words are the record's as ever.
+// words are the record's as ever. A review shown after research a rep asked drafts with names the version
+// that run saved the same way (draftOfRun below), so it is never an older draft or another request's.
 export type Ask = { domain: string; channel: Channel; person?: string; fresh?: boolean; kind?: LinkedinKind; post?: string; draft?: string };
 // A version's id is its person's key and its number, as saveDraft writes it (lib/outreach.ts).
 const VERSION_ID = /^(\S{2,80})-v(\d+)$/;
@@ -314,6 +317,63 @@ export async function prepareOffer(ask: Ask, actor: Actor, place: Offer['place']
   await updateDocument<Offer>(OFFERS + offer.id, (current) => (current ? false : offer));
   note({ step: 'offered', channel, kind, reply: Boolean(offer.thread), sandbox: Boolean(offer.sandbox) });
   return { ok: true, offer };
+}
+
+// The version a research run saved, when that run was asked for drafts and wrote one. A version says for
+// itself which run's own turn saved it (`run`, written by saveDraft in lib/outreach.ts from the session
+// the save was made in), so this is never worked out from which draft is newest or when it was saved:
+// another thread drafting for the same account while the run is open leaves no such mark, and neither
+// does a draft from before the run. It is the latest version that run saved. `latest` says whether it is
+// still the latest version for its person: where another request has saved a newer one since, no review
+// is made of either (prepareOffer), and the rep is told that instead.
+export type RunDraft = { id: string; person: string; name: string; latest: boolean };
+export async function draftOfRun(domain: string, runId: string): Promise<RunDraft | null> {
+  // The versions that may be read, the latest first.
+  const { drafts } = await outreachReadback(domain);
+  const saved = drafts.find((draft) => draft.run === runId);
+  if (!saved) return null;
+  return { id: saved.id, person: saved.person, name: saved.to.name, latest: drafts.find((draft) => draft.person === saved.person)?.id === saved.id };
+}
+
+// The review for a rep who named no channel: the one shown when the drafts they asked for with research
+// are ready. A draft is an email and a LinkedIn note, and one review shows one of them. It is the email
+// wherever an email can go. Only what is about the email itself falls through to the note: no work
+// address on file for the person, or no Gmail on this server. A rep who has yet to sign in is told to,
+// and is not handed LinkedIn instead. It is two calls to prepareOffer and nothing else, so it writes to
+// no provider either.
+export async function prepareFirst(ask: Omit<Ask, 'channel' | 'kind' | 'post'>, actor: Actor, place: Offer['place'], deps: DeliveryDeps = {}): Promise<Prepared> {
+  const email = await prepareOffer({ ...ask, channel: 'email' }, actor, place, deps);
+  if (email.ok || (email.reason !== 'no_address' && email.reason !== 'not_configured') || !settingsOf(deps).sendLinkedin) return email;
+  const linkedin = await prepareOffer({ ...ask, channel: 'linkedin' }, actor, place, deps);
+  return linkedin.ok ? linkedin : email;
+}
+// Why no review was made, said to the rep it was for. `note` on the refusal is written for the agent, and
+// names tools the rep has never heard of.
+export function whyNoReview(refused: Extract<Prepared, { ok: false }>): string {
+  const via = where(refused.channel);
+  switch (refused.reason) {
+    case 'no_person':
+    case 'no_draft':
+      return 'No draft is ready to review.';
+    case 'no_address':
+      return refused.channel === 'email' ? 'No work email is on file for the person the draft is to.' : 'No LinkedIn profile is on file for the person the draft is to.';
+    case 'no_post':
+      return 'That LinkedIn post cannot be commented on from here.';
+    case 'already':
+      return 'You are already connected with them on LinkedIn.';
+    case 'pending':
+      return 'Your invitation to them is still waiting for an answer on LinkedIn.';
+    case 'off':
+      return 'Sending on LinkedIn is not switched on here.';
+    case 'not_configured':
+      return `${via} is not set up on this server.`;
+    case 'not_connected':
+      return refused.channel === 'email' ? 'Your Gmail is not connected yet.' : 'No LinkedIn account is connected for you here.';
+    case 'not_allowed':
+      return refused.address ? `You are signed in to Gmail as ${refused.address}, which is not a mailbox this server sends from.` : 'The Gmail account you connected is not one this server sends from.';
+    case 'error':
+      return `${via} could not be reached just now.`;
+  }
 }
 
 // ---------------------------------------------------------------- The ledger

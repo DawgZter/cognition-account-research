@@ -18,5 +18,8 @@ export default defineTool({
   description: outreachTools.save_draft.description,
   inputSchema: outreachTools.save_draft.inputSchema,
   label: { start: () => 'Checking the draft and asking Prose', complete: (_input, output) => SAVED[(output as { processing?: keyof typeof SAVED } | undefined)?.processing ?? 'kept'] ?? 'Draft saved' },
-  execute: ({ domain, ...draft }, ctx) => saveDraft(domain, draft, { knowledge, prose: { signal: ctx.abortSignal } }),
+  // The session is the top one of this turn: the specialist saves as a subagent, and the account's
+  // research run is recorded under the session that started it. It lets the save mark a version as the
+  // draft a research run wrote itself (lib/outreach.ts). It comes from the turn and from no input.
+  execute: ({ domain, ...draft }, ctx) => saveDraft(domain, draft, { knowledge, prose: { signal: ctx.abortSignal }, session: ctx.session.parent?.rootSessionId ?? ctx.session.id }),
 });

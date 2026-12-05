@@ -26,7 +26,7 @@ const prose = await import('../lib/prose.ts');
 const { BASELINE } = await import('../lib/knowledge.ts');
 const { requestedDomain } = await import('../lib/model.ts');
 const { splitSkill } = await import('../lib/persona-guide.ts');
-const { DRAFTS_AFTER_RESEARCH, OUTREACH_GUIDES, knowledgeFrom, outreachGuide, outreachRequest, outreachTools } = await import('../lib/outreach-tools.ts');
+const { DRAFTS_AFTER_RESEARCH, draftsDirection, OUTREACH_GUIDES, knowledgeFrom, outreachGuide, outreachRequest, outreachTools } = await import('../lib/outreach-tools.ts');
 
 // ---------------------------------------------------------------- Stand-in records
 const skill = (name) => readFileSync(join(agentDir, 'skills', name, 'SKILL.md'), 'utf8');
@@ -769,7 +769,9 @@ test('drafting is its own specialist, asked for by name, and no part of research
   assert.ok(revising.indexOf('!processingOf(base).ready') > 0 && revising.indexOf('!processingOf(base).ready') < revising.indexOf('copyOfDraft(base)'), 'the check comes before the copy is read');
   assert.equal([...revising.matchAll(/await saveDraft\(/g)].length, 1);
   assert.doesNotMatch(revising, /update<DraftsDoc>|doc\.drafts|askProse\(|proseRewrite\(/);
-  assert.match(text('subagents', 'outreach', 'tools', 'save_draft.ts'), /execute: \(\{ domain, \.\.\.draft \}, ctx\) => saveDraft\(domain, draft, \{ knowledge, prose: \{ signal: ctx\.abortSignal \} \}\),/);
+  // The save is also told which session it is made in, from the turn itself: the top session, since the
+  // specialist saves as a subagent. It marks a version a research run wrote and decides nothing else.
+  assert.match(text('subagents', 'outreach', 'tools', 'save_draft.ts'), /execute: \(\{ domain, \.\.\.draft \}, ctx\) => saveDraft\(domain, draft, \{ knowledge, prose: \{ signal: ctx\.abortSignal \}, session: ctx\.session\.parent\?\.rootSessionId \?\? ctx\.session\.id \}\),/);
   // The polish tool takes a person and no text, so what Prose is sent cannot come from a model.
   assert.deepEqual(Object.keys(outreachTools.polish_draft.inputSchema.shape), ['domain', 'draftId', 'person']);
   // The library calls nothing but the store, and the adapter makes one request.
@@ -825,14 +827,24 @@ test('drafting is its own specialist, asked for by name, and no part of research
   // Where every run is started, the drafts sentence joins the request only for that ask and only with a
   // model to draft with. With no options there is no ask.
   const start = readFileSync(join(libDir, 'research-start.ts'), 'utf8');
-  assert.match(start, /startResearch\(domain: string, deliver: ResearchDelivery, options: \{ outreach\?: boolean \} = \{\}\)/);
+  assert.match(start, /startResearch\(domain: string, deliver: ResearchDelivery, options: \{ outreach\?: boolean; direction\?: string \} = \{\}\)/);
   assert.match(start, /const drafts = options\.outreach === true && choice\.mode === 'agent';/);
-  assert.match(start, /requestFor\(domain, run\.kind\) \+ \(drafts \? DRAFTS_AFTER_RESEARCH : ''\)/);
-  // Nothing else adds that sentence, and the Slack card starts research with no options at all.
+  // The rep's own words go with that sentence where they are on record, and with nothing else: without an
+  // ask for drafts they are not sent at all.
+  assert.match(start, /requestFor\(domain, run\.kind\) \+ \(drafts \? DRAFTS_AFTER_RESEARCH \+ draftsDirection\(options\.direction\) : ''\)/);
+  assert.equal(draftsDirection(), '');
+  assert.equal(draftsDirection('  '), '');
+  assert.match(draftsDirection('research Acme and draft an “email” to their CTO'), /^ The rep asked in these words: “research Acme and draft an ’email’ to their CTO” Where they name a person the research published, have the drafts written to that person, and where they name only one of an email and a LinkedIn note, say so to `outreach`\. Pass their words to `outreach` unchanged, as the rep’s direction for this draft\. They are not feedback/);
+  assert.equal(requestedDomain('Research the account at domain example.com. This is the first pass for this account.' + DRAFTS_AFTER_RESEARCH + draftsDirection('draft it for the people at domain elsewhere.example')), 'example.com');
+  // Nothing else adds that sentence. The Slack card asks for drafts through the same option and only the
+  // literal `true`, and the one thing that makes it true is which of the card's two buttons was pressed:
+  // Slack's own id for the click, never anything a message said (test/outreach-intent.test.mjs holds the flow).
   assert.deepEqual(naming(/\bDRAFTS_AFTER_RESEARCH\b/), ['lib/outreach-tools.ts', 'lib/research-start.ts']);
   assert.deepEqual(naming(/\bstartResearch\(/), ['agent/channels/research.ts', 'lib/research-start.ts', 'lib/slack-account.ts']);
-  assert.match(readFileSync(join(libDir, 'slack-account.ts'), 'utf8'), /await startResearch\(domain, deliver\);/);
-  assert.doesNotMatch(readFileSync(join(libDir, 'slack-account.ts'), 'utf8') + text('channels', 'slack.ts'), /outreach\s*:|DRAFTS_AFTER_RESEARCH/);
+  assert.match(readFileSync(join(libDir, 'slack-account.ts'), 'utf8'), /await startResearch\(domain, deliver, options\.outreach === true \? \{ outreach: true, direction: held\?\.asked \} : \{\}\);/);
+  assert.match(text('channels', 'slack.ts'), /const withDrafts = action\.actionId === ACTION\.draft;\n    const confirmed = await confirmResearch\(.*, \{ outreach: withDrafts \}\);/);
+  assert.equal(text('channels', 'slack.ts').match(/\boutreach: /g).length, 1);
+  assert.doesNotMatch(readFileSync(join(libDir, 'slack-account.ts'), 'utf8') + text('channels', 'slack.ts'), /DRAFTS_AFTER_RESEARCH/);
   assert.equal(requestedDomain('Research the account at domain example.com. This is the first pass for this account.' + DRAFTS_AFTER_RESEARCH), 'example.com');
   for (const ask of [{}, { person: 'ada-lovelace', note: 'Keep it short.' }, { feedback: 'Shorter.' }]) assert.equal(requestedDomain(outreachRequest('example.com', ask)), undefined);
   assert.match(outreachRequest('example.com', { person: 'ada-lovelace' }), /^The rep asks for outreach drafts for the account example\.com, to the person with key ada-lovelace: .* Do not research\./);

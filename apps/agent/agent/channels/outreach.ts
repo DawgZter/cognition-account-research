@@ -24,6 +24,14 @@
 // edit of an email, made in Slack and already saved as a version (lib/outreach-edit.ts). Its turn brings
 // that version through Prose and the review, as this session does for every version, and when the turn
 // ends the edit is settled from the record and the rep's review in Slack is redrawn (settleRevisions).
+//
+// Two more routes serve the account pages' review of a saved draft, and they start no turn and run no
+// model. `/eve/v1/outreach/rep` makes a browser a rep's and says whose it is (lib/rep-session.ts).
+// `/eve/v1/outreach/review` says how a rep's ask stands, makes the review and takes the rep's press on it
+// (lib/web-review.ts). Both take the same callers as every route here: this project's own server code.
+// That proves the request came through the web app and nothing about who is at the page, so each names a
+// session and the rep is read from this server's own record of it. No request names a rep, and a request
+// with no session, or one that has ended, reviews and sends nothing.
 import { defineChannel, GET, POST } from 'eve/channels';
 import { localDev, routeAuth, vercelOidc } from 'eve/channels/auth';
 import { failure, reply } from 'eve/events';
@@ -32,14 +40,19 @@ import { modelChoice } from '../../lib/model.ts';
 import { claimDraftRequest, closeRequests, openRequest, outreachReadback, type OutreachRequest, type RequestEnd } from '../../lib/outreach.ts';
 import { outreachRequest } from '../../lib/outreach-tools.ts';
 import { proseStatus } from '../../lib/prose.ts';
+import { endSession, linkStands, redeemLink, sessionRep } from '../../lib/rep-session.ts';
 import { recommendationKey, savedOutreach, standingOutreach, standingSignalDraft } from '../../lib/signals.ts';
 import { botCall } from '../../lib/slack-api.ts';
 import { settleRevisions } from '../../lib/slack-outreach.ts';
 import { readAccount } from '../../lib/store.ts';
+import { actOnWebReview, prepareWebReview, reviewStatus } from '../../lib/web-review.ts';
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const authenticate = (request: Request) => routeAuth(request, [vercelOidc(), localDev()]);
 const said = (value: unknown, max: number) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+// Said to a page whose browser is no rep's, or no longer is. The page says how to link it.
+const NOT_LINKED = 'This browser is not linked to you, or its link has ended. In Slack, send the app “connect web” and open the link it shows you.';
+const NO_LINK = 'That link has been used or has expired. In Slack, send the app “connect web” for a new one.';
 
 // What a session remembers between the message that carries a request and the turn that answers it: the
 // ids of the requests it was sent. A second request can join a turn that is still running, so it is a
@@ -143,6 +156,44 @@ export default defineChannel<SessionState, { state: SessionState }, DraftingTarg
         await closeRequests(domain, [asked.id], { outcome: 'failed', error: detail });
         return json({ ok: false, domain, error: detail }, 502);
       }
+    }),
+    // Whose browser this is. `check` says whether a link's code would still be taken and takes nothing.
+    // `redeem` takes it, once, and answers with the session the browser keeps. `who` says whether a
+    // session still stands, and `end` unlinks the browser. The session is the only thing that names a
+    // rep to this server from the web, so it is posted in the body and never put in an address.
+    POST('/eve/v1/outreach/rep', async (request) => {
+      const caller = await authenticate(request);
+      if (caller instanceof Response) return caller;
+      const body = (await request.json().catch(() => null)) as { step?: unknown; code?: unknown; session?: unknown } | null;
+      if (body?.step === 'check') return json({ ok: true, stands: await linkStands(body.code) });
+      if (body?.step === 'redeem') {
+        const opened = await redeemLink(body.code);
+        return opened ? json({ ok: true, session: opened.token, expiresAt: opened.expiresAt }) : json({ ok: false, error: NO_LINK }, 410);
+      }
+      if (body?.step === 'who') return json({ ok: true, linked: Boolean(await sessionRep(body.session)) });
+      if (body?.step === 'end') return json({ ok: true, ended: await endSession(body.session) });
+      return json({ ok: false, error: 'bad_request' }, 400);
+    }),
+    // The review on an account page, for the rep the session is. `status` says whether that rep asked for
+    // drafts with research of this account and whether the run has closed. `prepare` makes the review,
+    // and `act` is their press on it. `prepare` reads the rep's own mailbox or LinkedIn account for who it
+    // would go from. Only `act` can write to a provider, and only what that review showed.
+    POST('/eve/v1/outreach/review', async (request) => {
+      const caller = await authenticate(request);
+      if (caller instanceof Response) return caller;
+      const body = (await request.json().catch(() => null)) as { step?: unknown; domain?: unknown; session?: unknown; channel?: unknown; person?: unknown; fresh?: unknown; offer?: unknown; act?: unknown; click?: unknown } | null;
+      const rep = await sessionRep(body?.session);
+      if (!rep) return json({ ok: false, error: NOT_LINKED }, 401);
+      if (body?.step === 'act') return json({ ok: true, ...(await actOnWebReview(rep, { offer: body.offer, act: body.act, click: body.click })) });
+      const result = normalizeDomain(body?.domain);
+      if (!result.ok) return json({ ok: false, error: result.error }, 400);
+      if (body?.step === 'status') return json({ ok: true, ...(await reviewStatus(result.domain, rep)) });
+      if (body?.step === 'prepare') {
+        const channel = body.channel === 'email' || body.channel === 'linkedin' ? body.channel : undefined;
+        const review = await prepareWebReview(result.domain, rep, { channel, person: said(body.person, 80) || undefined, fresh: body.fresh === true });
+        return json(review.ok ? { ok: true, offer: review.offer } : { ok: false, channel: review.channel, reason: review.reason, error: review.why, ...(review.signIn ? { signIn: review.signIn } : {}) }, review.ok ? 200 : 409);
+      }
+      return json({ ok: false, error: 'bad_request' }, 400);
     }),
   ],
   // The Slack channel's way in, for a rep's own edit. It reaches this hook only from the server's own

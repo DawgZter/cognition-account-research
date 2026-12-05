@@ -904,22 +904,32 @@ test('a rep is shown how their own Gmail and LinkedIn stand, and nobody else is'
   assert.deepEqual([direct.posted, direct.silent], [true, true]);
 });
 
-test('only a signed click reaches the code that sends, and the agent’s tools carry no text and no recipient, and one link: the post a comment goes under', () => {
+test('only a rep’s own press reaches the code that sends, a signed click or their linked browser’s, and the agent’s tools carry no text and no recipient, and one link: the post a comment goes under', () => {
   const read = (...path) => readFileSync(join(agentDir, '..', ...path), 'utf8');
   const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []));
   const files = [...sources(agentDir), ...sources(libDir)];
   const naming = (pattern) => files.filter((file) => pattern.test(readFileSync(file, 'utf8'))).map((file) => file.slice(file.lastIndexOf('/apps/agent/') + 12)).sort();
   const imports = (...path) => [...read(...path).matchAll(/^import .* from '([^']+)';$/gm)].map((match) => match[1]).sort();
 
-  // One function acts on a review, one caller turns a click into a press, and one place hears the click.
-  assert.deepEqual(naming(/\bactOnOffer\(/), ['lib/outreach-delivery.ts', 'lib/slack-outreach.ts']);
+  // One function acts on a review, and two callers reach it, each with a press a rep made themselves: a
+  // signed Slack click (lib/slack-outreach.ts), and a press on the web review by the browser session that
+  // rep opened from Slack (lib/web-review.ts, held in test/outreach-intent.test.mjs). One caller turns a
+  // click into a press, and one place hears the click.
+  assert.deepEqual(naming(/\bactOnOffer\(/), ['lib/outreach-delivery.ts', 'lib/slack-outreach.ts', 'lib/web-review.ts']);
   assert.deepEqual(naming(/\boutreachClick\(/), ['agent/channels/slack.ts', 'lib/slack-outreach.ts']);
+  // The web press names its rep from a session and from nothing a request carries: the one caller of
+  // actOnWebReview reads the rep with sessionRep and refuses a request that has none.
+  assert.deepEqual(naming(/\bactOnWebReview\(/), ['agent/channels/outreach.ts', 'lib/web-review.ts']);
+  const webRoute = read('agent', 'channels', 'outreach.ts');
+  assert.match(webRoute, /const rep = await sessionRep\(body\?\.session\);\n      if \(!rep\) return json\(\{ ok: false, error: NOT_LINKED \}, 401\);\n      if \(body\?\.step === 'act'\) return json\(\{ ok: true, \.\.\.\(await actOnWebReview\(rep, \{ offer: body\.offer, act: body\.act, click: body\.click \}\)\) \}\);/);
+  assert.doesNotMatch(read('lib', 'web-review.ts'), /userId: (?!rep\.userId)|teamId: (?!rep\.teamId)/);
   // The clients that write to Gmail and LinkedIn are made in one place, for one Slack user at a time.
   assert.deepEqual(naming(/\b(gmailClient|unipileClient)\(/), ['lib/gmail.ts', 'lib/outreach-accounts.ts', 'lib/unipile.ts']);
   assert.deepEqual(naming(/\.(send|saveDraft|invite|message|comment)\((mime|seat\.accountId)/), ['lib/outreach-delivery.ts']);
   // lib/outreach-edit.ts reads and rewrites a review's record for a rep's own edit. It imports no client
-  // and calls nothing that writes to a provider: a save still goes through the press above.
-  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/linkedin-mcp.ts', 'lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/outreach-edit.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts']);
+  // and calls nothing that writes to a provider: a save still goes through the press above. Nor does
+  // lib/web-review.ts, whose press is the same one by another door.
+  assert.deepEqual(naming(/from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/), ['lib/linkedin-mcp.ts', 'lib/outreach-accounts.ts', 'lib/outreach-delivery.ts', 'lib/outreach-edit.ts', 'lib/slack-outreach.ts', 'lib/unipile.ts', 'lib/web-review.ts']);
   assert.deepEqual(read('lib', 'outreach-edit.ts').split('\n').filter((line) => /^import /.test(line)).map((line) => line.match(/from '([^']+)'/)?.[1]).sort(), ['./outreach-delivery.ts', './outreach-tools.ts', './outreach.ts', './store.ts', 'node:crypto']);
   // The network reader shares account setup helpers. Keep the sending clients outside its imports.
   const networkImports = read('lib', 'linkedin-mcp.ts').split('\n').filter((line) => /from '[./]+(lib\/)?(gmail|unipile|outreach-accounts|outreach-delivery)\.ts'/.test(line));

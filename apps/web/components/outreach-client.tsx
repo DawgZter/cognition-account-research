@@ -1,7 +1,8 @@
 'use client';
 // “Draft outreach” under the overview's recommendation: the button, and the popup it opens. The popup shows
-// an email and a LinkedIn note to the recommended person and copies either one. Nothing is sent from here
-// and no mailbox is connected: the rep pastes the text into their own client.
+// an email and a LinkedIn note to the recommended person and copies either one. Nothing is sent from this
+// popup and it connects no mailbox: the rep pastes the text into their own client. In a browser that is a
+// rep's it also offers “Review and send”, which hands over to the send review (components/review-client.tsx).
 //
 // The sample account's draft is built on the server from its fixture and handed in as `saved`. An account
 // researched from a domain has `href` instead: the route that reads the draft the agent saved for it and
@@ -15,6 +16,7 @@ import { createPortal } from 'react-dom';
 import { deckPlace, deckStart, deckStep, draftAnswers, draftAsk, draftReadHref } from '../lib/outreach-deck.ts';
 import { CopyButton, CopyValue } from './client.tsx';
 import { Line } from './icons.tsx';
+import { askForReview, repLinked } from './review-client.tsx';
 
 // `to` is where each channel reaches the person, when the account holds it. `basedOn` names the signals the
 // draft rests on, each with the address that opens it on the overview.
@@ -120,6 +122,10 @@ function DraftDialog({ person, name, title, portrait, choices = [], saved, href,
   const alive = useRef(true);
   const auto = useRef(false);
   const waiting = useRef(false);
+  // A browser that is a rep's can send the draft it shows, after the review (components/review-client.tsx).
+  // Read once the popup is in the page, since a server render knows no browser.
+  const [canSend, setCanSend] = useState(false);
+  useEffect(() => setCanSend(repLinked()), []);
 
   // A modal dialog: the browser keeps focus inside it, closes it on Escape and dims the page behind.
   useEffect(() => {
@@ -396,6 +402,19 @@ function DraftDialog({ person, name, title, portrait, choices = [], saved, href,
             {canAsk && (
               <button type="button" className="btn lg" onClick={() => void start()}>
                 Redraft
+              </button>
+            )}
+            {/* The review opens in this popup's place and shows exactly what would go, and from whom. */}
+            {canAsk && canSend && (
+              <button
+                type="button"
+                className="btn lg"
+                onClick={() => {
+                  close();
+                  askForReview(person);
+                }}
+              >
+                Review and send
               </button>
             )}
             <CopyButton key={channel} className="btn primary lg" text={channel === 'email' ? 'Subject: ' + shown.subject + '\n\n' + shown.body : shown.linkedin} done={channel === 'email' ? 'Email copied' : 'Note copied'}>
