@@ -9,10 +9,13 @@
 //                  not hold cannot arrive resolved. A finding taken off the page is staged and retired
 //                  only when the run records its outcome, so a run that stops leaves the account as it
 //                  was. A retired finding is kept whole with its reason, and is not published again from
-//                  the same sources unless its id is given. A recommendation's links follow a merge and
-//                  drop a retirement in the same write, and a reason to write now that rested on a retired
-//                  finding ends there. Publishing a finding names what else the account holds that shares
-//                  a source or a person with it, and any tool record that rests on the same source
+//                  the same sources unless its id is given. A recommendation's link follows a merge. One
+//                  that cites a retired finding is left as it was saved and withheld whole from every
+//                  reader, with its reason to write now and any draft written for it, for the recommended
+//                  contact and for one kept beside it, until one is recorded again or the finding is
+//                  published again. One that cites nothing is untouched. Publishing a finding names what
+//                  else the account holds that shares a source or a person with it, and any tool record
+//                  that rests on the same source
 //   the caller's   whether a finding changes anything for a rep, whose it is, whether two findings are the
 //                  same event, whether a team has set something aside, and which findings to retire. The
 //                  code takes each as given and looks for no word in a title or a passage
@@ -23,9 +26,9 @@
 // takes a research run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 for (const name of ['VERCEL', 'ACCOUNT_STORE', 'ACCOUNT_STORE_PREFIX', 'RESEARCH_MODEL', 'GITHUB_TOKEN', 'RESEARCH_MAX_SOURCE_READS', 'RESEARCH_MAX_GITHUB_READS']) delete process.env[name];
@@ -35,7 +38,9 @@ const { newRun, readAccount, updateAccount } = await import('../lib/store.ts');
 const research = await import('../lib/research.ts');
 const signals = await import('../lib/signals.ts');
 const { signalTools } = await import('../lib/signal-tools.ts');
-const { outreachBrief } = await import('../lib/outreach.ts');
+const outreach = await import('../lib/outreach.ts');
+const { outreachBrief } = outreach;
+const { report } = await import('../lib/slack-report.ts');
 
 // ---------------------------------------------------------------- Stand-in pages and the tools as called
 // Dates are counted from the day the tests run, so what is recent stays recent.
@@ -166,9 +171,9 @@ test('the same event is one finding: publishing names what shares a source or a 
   assert.deepEqual(c.sameEvent.findings, [{ id: a.id, title: moving.title, shares: 'a source' }]);
   await finish(G, { top: a.id, stopReason: 'Read the engineering pages and the talk.' });
 
-  // A recommendation that rests on the two that will go, with a reason to write now on the talk.
+  // A recommendation that rests on the finding that will be merged, with a reason to write now on the talk.
   const reason = 'A talk this week says each extraction is forty steps done by hand.';
-  const rests = (await recommend(G, { person: 'dana-whitfield', message: 'Dana Whitfield leads the billing extraction. Ask her how the twenty-eight extractions that are left are staffed.', whyNow: { reason, finding: b.id, source: TALK }, findings: [b.id, c.id] })).whyNowRestsOn;
+  const rests = (await recommend(G, { person: 'dana-whitfield', message: 'Dana Whitfield leads the billing extraction. Ask her how the twenty-eight extractions that are left are staffed.', whyNow: { reason, finding: b.id, source: TALK }, findings: [b.id] })).whyNowRestsOn;
   assert.deepEqual([rests.finding, rests.days], [b.id, 30]);
 
   // Consolidated: the migration is published again with the sources of both that matter, the talk's
@@ -191,11 +196,12 @@ test('the same event is one finding: publishing names what shares a source or a 
   const done = await finish(G, { top: a.id, stopReason: 'Read the engineering pages and the talk, and kept one finding for the one migration.' });
   assert.deepEqual([done.retiredNow, idsOf(done.findings), done.findings[0].sources.length, done.findings[0].strongest], [[{ id: b.id, mergedInto: a.id }, { id: c.id }], [a.id], 2, true]);
   assert.deepEqual(done.retired.findings.map((entry) => [entry.id, entry.mergedInto, entry.sources]), [[c.id, undefined, [PLAN]], [b.id, a.id, [TALK]]]);
-  // Held in code: the recommendation is settled in that same write. Its link to the merged finding moves
-  // to the one that stays and its link to the retired one is dropped. The reason to write now goes on
-  // resting on the same talk, which the surviving finding holds, and runs to the day it ran to before.
+  // Held in code: a merge is not a retirement of the claim, which the surviving finding carries. The
+  // recommendation's link moves to the finding that stays, in that same write, and it goes on standing:
+  // its note is handed on, and its reason to write now goes on resting on the same talk, which the
+  // surviving finding holds, and runs to the day it ran to before.
   const account = await readAccount(G);
-  assert.deepEqual([account.outreach.findings, account.outreach.whyNowBasis, signals.standingOutreach(account).whyNow], [[a.id], { ...rests, finding: a.id }, reason]);
+  assert.deepEqual([account.outreach.findings, account.outreach.whyNowBasis, signals.standingOutreach(account).whyNow, typeof signals.standingOutreach(account).message, signals.standingOutreach(account).retiredFindings], [[a.id], { ...rests, finding: a.id }, reason, 'string', undefined]);
   assert.deepEqual([account.signals.staged, account.signals.retired.map((entry) => entry.retired.runId)], [undefined, [account.run.id, account.run.id]]);
   await close(G);
 });
@@ -364,13 +370,14 @@ test('a refresh puts every held finding to the test: a run that stops loses noth
   assert.deepEqual([review.signals.findings.length, review.signals.retired.findings.find((entry) => entry.id === EVALUATION).reason, review.signals.retired.findings.find((entry) => entry.id === DOCS).sources], [3, reasons[EVALUATION], [PR]]);
   assert.match(review.signals.retired.note, /These are not published\..*never when the reason says the team set the matter aside/);
 
-  // Held in code: the recommendation was settled in the write that retired them. The link to the merged
-  // finding moved to the one that stays, and the links to the retired ones were dropped. The reason to
-  // write now rested on the docs follow-up, so it ended there: its words are still on the record, and
-  // it is withheld from the account agent, the brief and the page, which reads the same saved moment.
-  assert.deepEqual([account.outreach.findings, account.additionalOutreach[0].findings, account.outreach.message, account.outreach.whyNow, account.outreach.whyNowBasis.finding], [[AUTOMOGS], [AUTOMOGS], heldOutreach().message, linksReason, DOCS]);
-  assert.ok(Date.parse(account.outreach.whyNowBasis.until) <= Date.now());
-  assert.deepEqual([review.outreach.findings, review.outreach.whyNow, typeof review.outreach.whyNowWithheld, review.outreach.recordedInThisRun], [[AUTOMOGS], undefined, 'string', false]);
+  // Held in code: what rested on a retired finding does not go on standing, and nothing of it is
+  // rewritten. Both recommendations keep their words, their reason and their links to the retired
+  // findings exactly as saved. Only the link to the merged finding has moved to the one that stays.
+  assert.deepEqual([account.outreach, account.additionalOutreach], [{ ...heldOutreach(), findings: [DOCS, AUTOMOGS] }, [{ ...heldSuggestion(), findings: [EVALUATION, AUTOMOGS] }]]);
+  // Read back, each is withheld whole, though each also cites a finding that still stands: no note, no
+  // reason to write now and no version to draft from, only who it named and which findings went.
+  assert.deepEqual([review.outreach.message, review.outreach.whyNow, review.outreach.version, review.outreach.retiredFindings, review.outreach.findings, /is withheld/.test(review.outreach.messageWithheld), review.outreach.recordedInThisRun], [undefined, undefined, undefined, [DOCS], [AUTOMOGS], true, false]);
+  assert.deepEqual(review.additionalOutreach.map((entry) => [entry.person, entry.message, entry.version, entry.retiredFindings, entry.findings]), [['chris-prinz', undefined, undefined, [EVALUATION], [AUTOMOGS]]]);
   // The account agent then records it again from what is published. A retired finding cannot be cited.
   const note = 'Kenny Ning says his team had to speed up its Snowflake context and access work. Ask him which of those projects is furthest behind.';
   await assert.rejects(recommend(M, { person: 'kenny-ning', message: note, findings: [DOCS] }), new RegExp(`Not published findings: ${DOCS}`));
@@ -394,6 +401,136 @@ test('a refresh puts every held finding to the test: a run that stops loses noth
   const settled = await finish(M, { top: SNOWFLAKE, stopReason: 'Ran every lane and the survey, and put each of the twenty held findings to the test.' });
   assert.deepEqual([idsOf(settled.findings), settled.retiredNow, (await readAccount(M)).signals.retired.filter((entry) => entry.id === DOCS).length, (await readAccount(M)).signals.retired.length], [[SNOWFLAKE, AUTOMOGS, ONCALL], [{ id: DOCS }], 1, 17]);
   await close(M);
+});
+
+// ---------------------------------------------------------------- Two recipients, and what each was written from
+// An account with a recommended contact and two suggestions kept beside it, as the record holds them: the
+// first rests on one finding, the second on that finding and on another, and the third cites nothing. Each
+// has a draft that has come through Prose. Then the research retires the finding only the second needs,
+// and later the one both rest on.
+const R = 'pair.example.com';
+const COMPARED = `https://${R}/engineering/notes/three-agents-on-billing`;
+const LINKS = `https://${R}/engineering/notes/docs-links`;
+const pair = {
+  compared: 'I ran three coding agents on our billing service for two weeks. Two of them could not get through our monorepo build, and I am still fixing their pull requests by hand.',
+  links: 'The broken documentation links are fixed, and the external and dashboard links are left for a follow-up.',
+};
+web.set(COMPARED, `# Three coding agents on billing\n\nBy Priya Shah\n\n${pair.compared}`);
+web.set(LINKS, `# Documentation links\n\n${pair.links}`);
+const [PRIYA, OWEN, SAM] = ['priya-shah', 'owen-hale', 'sam-ito'];
+// The moment the second suggestion's reason runs to, fixed so the saved record can be compared with itself.
+const [LINKS_SEEN, LINKS_RUNS_TO] = [day(-3), new Date(Date.now() + 18 * 864e5).toISOString()];
+const THROUGH = { provider: 'Prose', status: 'kept', at: AT, asks: 1, parts: { email: { result: 'unchanged' }, linkedin: { result: 'unchanged' } } };
+const draftTo = (who, name, findings, key) => ({ id: `${who}-v1`, person: who, version: 1, ...(key ? { recommendationKey: key } : {}), at: AT, to: { name, title: 'Engineer' }, email: { subject: 'A question about the work', body: `${name.split(' ')[0]}, a question about what your notes describe.` }, linkedin: `${name.split(' ')[0]}, a short note about what you wrote.`, findings, feedback: [], polish: THROUGH });
+
+test('a recommendation written from a retired finding is withheld for whoever it names, with its reason and its draft, while one beside it that still stands, or cites nothing, is as it was', async () => {
+  await open(R, 'Pairwise Billing', person('Priya Shah', 'CTO'), person('Owen Hale', 'Engineer'), person('Sam Ito', 'Head of Developer Experience'));
+  const compared = await publish(R, { title: 'The CTO compared three coding agents and is still fixing their pull requests', summary: 'Priya Shah ran three coding agents on the billing service for two weeks and says two could not get through the monorepo build, and that she is still fixing their pull requests by hand.', kind: 'Tooling', strength: 'strong', state: 'open', usefulDays: 30, people: [{ name: 'Priya Shah' }], forRep: { changes: ['who', 'what'], whose: 'Priya Shah, who ran the comparison herself', action: 'Write to Priya Shah and ask what the two agents that failed could not get through.' }, sources: [cite(COMPARED, pair.compared, 'Priya Shah says two of three agents could not get through the build.', { relation: 'employee_statement', date: day(-4), author: { name: 'Priya Shah', role: 'CTO' } })] });
+  const links = await publish(R, { title: 'A documentation pull request leaves links for a follow-up', summary: 'The engineering notes say the broken documentation links are fixed and that external and dashboard links are left for later.', kind: 'Engineering work', strength: 'moderate', state: 'open', usefulDays: 21, people: [{ name: 'Owen Hale' }], forRep: { changes: ['what'], whose: 'Owen Hale', action: 'Ask which set of links to validate next.' }, sources: [cite(LINKS, pair.links, 'The engineering notes say some links are left for a follow-up.', { date: LINKS_SEEN })] });
+  await finish(R, { top: compared.id, stopReason: 'Read the engineering notes.' });
+
+  // The recommended contact, recorded by the account agent, with a reason to write now on her own note.
+  const priyaNote = 'Priya Shah compared three coding agents on the billing service herself. Ask her what the two that failed could not get through.';
+  const priyaReason = 'She wrote this week that she is still fixing their pull requests by hand.';
+  await recommend(R, { person: PRIYA, message: priyaNote, whyNow: { reason: priyaReason, finding: compared.id, source: COMPARED }, findings: [compared.id] });
+  // Beside it: one for Owen that rests on the links and on the comparison, with its own reason, and one
+  // for Sam that was written from his role alone and cites nothing.
+  const owenAdvice = { person: OWEN, message: 'Owen Hale fixed the documentation links on the service the CTO tested agents on. Ask him which set of links to validate next.', whyNow: 'The notes leave two groups of links for a follow-up.', whyNowBasis: { finding: links.id, url: LINKS, passage: pair.links, date: LINKS_SEEN, days: 21, until: LINKS_RUNS_TO }, findings: [links.id, compared.id], at: AT, runId: 'an-earlier-run' };
+  const samAdvice = { person: SAM, message: 'Sam Ito runs developer experience. Ask him which engineering work the team would hand off first.', findings: [], at: AT, runId: 'an-earlier-run' };
+  await updateAccount(R, (account) => void (account.additionalOutreach = [structuredClone(owenAdvice), structuredClone(samAdvice)]));
+  await close(R);
+  const before = await readAccount(R);
+  const keyOfAdvice = (who) => signals.recommendationKey(signals.savedOutreach(before, who));
+  // A draft for each, as saved once Prose has answered. Priya's and Owen's were written for their
+  // recommendation, and Owen's cites only the comparison. Sam's was asked for in a thread, for no
+  // recommendation in particular, and cites the links.
+  const draftsFile = join(process.env.ACCOUNT_STORE_DIR, 'outreach', R + '.json');
+  mkdirSync(dirname(draftsFile), { recursive: true });
+  writeFileSync(draftsFile, JSON.stringify({ domain: R, drafts: [draftTo(PRIYA, 'Priya Shah', [compared.id], keyOfAdvice(PRIYA)), draftTo(OWEN, 'Owen Hale', [compared.id], keyOfAdvice(OWEN)), draftTo(SAM, 'Sam Ito', [links.id])], requests: [] }, null, 2));
+  const savedDrafts = readFileSync(draftsFile, 'utf8');
+
+  // What each reader is handed, for each of the three: the account agent's readback, which a Slack thread
+  // resolves a recommendation from, and the draft a rep may send from Slack.
+  const standing = async () => {
+    const account = await readAccount(R);
+    return Object.fromEntries([PRIYA, OWEN, SAM].map((who) => [who, signals.standingOutreach(account, Date.now(), who)]));
+  };
+  const sendable = async () => Object.fromEntries(await Promise.all([PRIYA, OWEN, SAM].map(async (who) => [who, (await outreach.latestDraft(R, who)).ready])));
+  const versions = Object.fromEntries(Object.entries(await standing()).map(([who, read]) => [who, read.version]));
+  // Today all three stand, each with its note, the two reasons are handed on, and each draft may be sent.
+  let read = await standing();
+  assert.deepEqual([read[PRIYA].message, read[PRIYA].whyNow, read[OWEN].message, read[OWEN].whyNow, read[SAM].message, read[SAM].whyNow], [priyaNote, priyaReason, owenAdvice.message, owenAdvice.whyNow, samAdvice.message, undefined]);
+  assert.deepEqual([Object.values(versions).every((version) => /^[a-f0-9]{64}$/.test(version)), await sendable()], [true, { [PRIYA]: true, [OWEN]: true, [SAM]: true }]);
+
+  // ---- The research retires the finding only Owen's rests on
+  await admit(R);
+  await retire(R, { findings: [{ id: links.id, reason: 'Links a pull request left for later: ordinary work that changes nothing a rep would do.' }] });
+  await finish(R, { top: compared.id, stopReason: 'Ran every lane again and put both held findings to the test.' });
+  // Held in code: nothing on either record was rewritten. The two beside the recommended one are as they
+  // were saved, links and reason included, and so is the recommended one.
+  let account = await readAccount(R);
+  assert.deepEqual([account.outreach, account.additionalOutreach, readFileSync(draftsFile, 'utf8')], [before.outreach, [owenAdvice, samAdvice], savedDrafts]);
+  // Held in code: Owen's is withheld whole, though it also cites the comparison, which is still published.
+  // No note, no reason to write now and no version to draft from: who it named, the finding that went and
+  // the one that stays. Priya's is exactly what it was, under the same version, and so is Sam's, which
+  // cited nothing to begin with.
+  read = await standing();
+  assert.deepEqual([read[OWEN].message, read[OWEN].whyNow, read[OWEN].whyNowBasis, read[OWEN].version, read[OWEN].retiredFindings, read[OWEN].findings], [undefined, undefined, undefined, undefined, [links.id], [compared.id]]);
+  assert.match(read[OWEN].messageWithheld, /^A recommendation was saved for this person and is withheld\. It was written from a finding the research has since taken off the page/);
+  assert.deepEqual([read[PRIYA].message, read[PRIYA].whyNow, read[PRIYA].version, read[PRIYA].retiredFindings, read[SAM].message, read[SAM].version, read[SAM].findings], [priyaNote, priyaReason, versions[PRIYA], undefined, samAdvice.message, versions[SAM], []]);
+  // The account agent is shown all three, so it knows which to record again, and the Slack card still
+  // opens on the recommended contact with her reason.
+  let review = await research.reviewAccount(R);
+  assert.deepEqual([review.outreach.message, review.additionalOutreach.map((entry) => [entry.person, entry.message, entry.retiredFindings])], [priyaNote, [[OWEN, undefined, [links.id]], [SAM, samAdvice.message, undefined]]]);
+  let card = JSON.stringify(report(account));
+  assert.deepEqual([card.includes('Ask her what the two that failed could not get through'), card.includes('Why now'), card.includes('Owen Hale')], [true, true, false]);
+  // Held in code: the drafts agree with that, in Slack as on the page. Priya's may still be sent. Owen's
+  // cites only a published finding, and is not sent, because the recommendation it was written for is
+  // withheld. Sam's cites the retired finding and is read as no draft at all. Neither is deleted.
+  assert.deepEqual(await sendable(), { [PRIYA]: true, [OWEN]: false, [SAM]: false });
+  assert.match((await outreach.latestDraft(R, OWEN)).note, /^The latest draft to Owen Hale is not sent\. It was written for a recommendation that has since changed or been withdrawn\./);
+  assert.match((await outreach.latestDraft(R, SAM)).note, /^No draft is saved for “sam-ito”/);
+  // And a draft cannot be written for the withheld recommendation, by the version a page or a thread held.
+  const [owenBrief, priyaBrief] = [await outreachBrief(R, OWEN, Date.now(), versions[OWEN]), await outreachBrief(R, PRIYA, Date.now(), versions[PRIYA])];
+  assert.deepEqual([owenBrief.ready, /changed or was withdrawn/.test(owenBrief.note), priyaBrief.ready, priyaBrief.recommended.message], [false, true, true, priyaNote]);
+
+  // ---- Then the finding both rest on goes too, and no finding is left
+  await retire(R, { findings: [{ id: compared.id, reason: 'Retired here to show what a recommendation is read as once nothing it cites is published.' }] });
+  const none = await finish(R, { stopReason: 'Nothing the sources show is left that changes who a rep would contact, what they would bring up or when.' });
+  assert.deepEqual(none.findings, []);
+  account = await readAccount(R);
+  assert.deepEqual([account.outreach, account.additionalOutreach], [before.outreach, [owenAdvice, samAdvice]]);
+  // Held in code: the rep is shown no note and no reason to write now for either, anywhere. The reason
+  // saved for each is still on the record with the day it ran to, which is ahead, and is not handed on.
+  read = await standing();
+  assert.deepEqual([read[PRIYA].message, read[PRIYA].whyNow, read[PRIYA].retiredFindings, read[OWEN].whyNow, read[OWEN].retiredFindings, read[OWEN].findings], [undefined, undefined, [compared.id], undefined, [links.id, compared.id], []]);
+  assert.ok(Date.parse(account.outreach.whyNowBasis.until) > Date.now() && Date.parse(account.additionalOutreach[0].whyNowBasis.until) > Date.now());
+  card = JSON.stringify(report(account));
+  assert.deepEqual([card.includes('could not get through'), card.includes('Why now'), card.includes('Start with')], [false, false, false]);
+  assert.deepEqual(await sendable(), { [PRIYA]: false, [OWEN]: false, [SAM]: false });
+  // The one that cited nothing is still a recommendation, as it was written.
+  assert.deepEqual([read[SAM].message, read[SAM].version, read[SAM].messageWithheld], [samAdvice.message, versions[SAM], undefined]);
+  review = await research.reviewAccount(R);
+  assert.deepEqual([review.outreach.message, review.outreach.retiredFindings, review.additionalOutreach.map((entry) => [entry.person, typeof entry.message])], [undefined, [compared.id], [[OWEN, 'undefined'], [SAM, 'string']]]);
+
+  // ---- A finding published again, and a recommendation recorded again
+  // The comparison comes back on purpose, from the same note. Held in code: Priya's recommendation stands
+  // again exactly as it was saved, under the same version, with its reason and its draft. Owen's still
+  // rests on the links, which stay retired, so it stays withheld.
+  await publish(R, { id: compared.id, title: 'The CTO compared three coding agents and is still fixing their pull requests', summary: 'Priya Shah ran three coding agents on the billing service for two weeks and says two could not get through the monorepo build, and that she is still fixing their pull requests by hand.', kind: 'Tooling', strength: 'strong', state: 'open', usefulDays: 30, people: [{ name: 'Priya Shah' }], forRep: { changes: ['who', 'what'], whose: 'Priya Shah, who ran the comparison herself', action: 'Write to Priya Shah and ask what the two agents that failed could not get through.' }, sources: [cite(COMPARED, pair.compared, 'Priya Shah says two of three agents could not get through the build.', { relation: 'employee_statement', date: day(-4), author: { name: 'Priya Shah', role: 'CTO' } })] });
+  await finish(R, { top: compared.id, stopReason: 'Published the comparison again from the note it rests on.' });
+  read = await standing();
+  assert.deepEqual([read[PRIYA].message, read[PRIYA].whyNow, read[PRIYA].version, read[OWEN].message, read[OWEN].retiredFindings, await sendable()], [priyaNote, priyaReason, versions[PRIYA], undefined, [links.id], { [PRIYA]: true, [OWEN]: false, [SAM]: false }]);
+  // The account agent records a recommendation for Owen again, from what is published now. It replaces
+  // the recommended one, and it stands: a rep is shown what the parent wrote today.
+  const owenNow = 'Owen Hale works on the billing service the CTO tested three coding agents on. Ask him which of their pull requests he is still fixing.';
+  await recommend(R, { person: OWEN, message: owenNow, findings: [compared.id] });
+  account = await readAccount(R);
+  assert.deepEqual([signals.standingOutreach(account).message, signals.standingOutreach(account).retiredFindings, JSON.stringify(report(account)).includes('which of their pull requests he is still fixing')], [owenNow, undefined, true]);
+  // The draft written for the recommendation Owen had before is not this one's, so it is still not sent.
+  assert.equal((await outreach.latestDraft(R, OWEN)).ready, false);
+  assert.equal(readFileSync(draftsFile, 'utf8'), savedDrafts);
+  await close(R);
 });
 
 // ---------------------------------------------------------------- None is a complete answer
@@ -426,11 +563,13 @@ test('none is a complete answer: a pass can finish with no finding, and a refres
   await retire(Z, { findings: [{ id: bench.id, reason: 'A benchmark of the company’s own product, with no work left for anyone to carry.' }, { id: deploy.id, reason: 'A description of how the company deploys, which changes nothing a rep would do.' }] });
   const done = await finish(Z, { stopReason: 'Ran every lane again. Nothing the sources show changes who a rep would contact, what they would bring up or when.' });
   assert.deepEqual([done.status, done.findings, done.retiredNow, idsOf(done.retired.findings), done.notJudgedInThisRun, done.topNote], ['available', [], [{ id: bench.id }, { id: deploy.id }], [deploy.id, bench.id], undefined, undefined]);
-  // Held in code: nothing leads and nothing is named to, the two are kept, and the recommendation keeps
-  // its words and cites nothing. Its reason rested on a retired finding and is withheld.
-  let account = await readAccount(Z);
+  // Held in code: nothing leads and nothing is named to, and the two are kept. The recommendation is on
+  // the record as it was saved, and is withheld whole: with every finding it was written from retired,
+  // a rep is shown no note and no reason to write now.
+  const account = await readAccount(Z);
   assert.deepEqual([account.signals.status, account.signals.findings, account.signals.top, signals.leadFinding(account.signals), account.signals.retired.length], ['available', [], undefined, undefined, 2]);
-  assert.deepEqual([account.outreach.message, account.outreach.findings, signals.standingOutreach(account).whyNow, typeof signals.standingOutreach(account).whyNowWithheld], [message, [], undefined, 'string']);
+  const stale = signals.standingOutreach(account);
+  assert.deepEqual([account.outreach.message, account.outreach.findings, stale.message, stale.whyNow, stale.retiredFindings, stale.findings, /is withheld/.test(stale.messageWithheld)], [message, [bench.id, deploy.id], undefined, undefined, [bench.id, deploy.id], [], true]);
   // The account agent still names a person and a question, with nothing to cite.
   assert.deepEqual(await recommend(Z, { person: 'lena-ortiz', message: 'Lena Ortiz leads engineering. Ask her which engineering work the team would hand off first.' }), { recorded: true, person: 'lena-ortiz', findings: [] });
   await close(Z);
@@ -497,8 +636,30 @@ test('the specialist is told to research widely and publish what changes who, wh
   assert.match(root, /`review_account` lists under `signals\.retired` what the research took off the page/);
   assert.match(root, /when its reason says the team set the matter aside, do not have the rep raise it/);
   assert.match(root, /Do not ask `signals` for more findings, and do not treat a short list as a gap/);
-  assert.match(root, /Record it again from what is published now, and do not restore a link or a reason that was dropped/);
   assert.match(root, /If `signals` failed or stopped before it finished, nothing was retired and the account holds what it held/);
+  // What was written from a retired finding is withheld until the account agent records it again, for
+  // either recipient, and neither agent rebuilds it. One that cited nothing is left alone.
+  assert.match(guide, /A saved recommendation that cites a finding you retire is withheld from the rep from that moment, whole and as it was saved/);
+  assert.match(root, /is withheld from that moment, for the first contact and for one kept beside it alike/);
+  assert.match(root, /Do not repeat it, and do not rebuild it from the findings that are left/);
+  assert.match(root, /one that cites no finding is untouched/);
+  assert.match(root, /A recommendation that `review_account` lists with `messageWithheld` has no version and is not drafted from or sent from/);
+
+  // Which of two current findings leads is a comparison of the two, for Signals and for the recommended
+  // outreach alike: five things weighed together, with no kind of source and no word ranked above another.
+  const five = (who) => new RegExp(`set them side by side on five things: how specific each is, whether the person says it in their own words about their own work, how recent it is, whether it names friction that is still unresolved, and whether its owner is someone ${who} can reach`);
+  assert.match(guide, /When two current findings could each lead, /);
+  assert.match(guide, five('a rep'));
+  assert.match(root, /When two current findings could each carry the recommendation, /);
+  assert.match(root, five('the rep'));
+  for (const text of [guide, root]) {
+    assert.match(text, /A leader who compared tools at first hand and then described what got in the way is usually a better conversation, with that leader, than a general engineering announcement/);
+    assert.match(text, /A deadline with a day on it, or a pain a whole team says it has, can still (lead|be the one to raise)/);
+    assert.match(text, /no kind of source and no word in a title puts one above the other/);
+  }
+  const top = signalTools.finish_signals.inputSchema.shape.top.description;
+  assert.match(top, /compare how specific each is, whether it is first-person evidence, how recent it is, whether it names friction still unresolved, and whether its owner can be reached/);
+  assert.match(top, /No kind of source and no word in a title ranks one above the other/);
 
   // The rule is the same for every account. None is named in what an agent is told or in the code that
   // holds it: the fixture above is in this file alone.

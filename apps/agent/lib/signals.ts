@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalizeDomain, sameSite } from './domain.ts';
 // When a finding stops standing and which one leads: the rule the page reads a saved finding by too.
-import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, reasonStands, span, stands, statesDate as wordsState } from './finding-end.ts';
+import { DAY_MS, MONTHS, MOST_DAYS, UNJUDGED_DAYS, daysOf, endFromDates, leadOf, reasonStands, retiredSupport, span, stands, statesDate as wordsState } from './finding-end.ts';
 // Which GitHub accounts stand as the company's own. A link from the company's site is not enough alone.
 import { carriesCompanyName, companyOf, linkedAccounts, orgStanding, ownedOrgs } from './github-orgs.ts';
 import { now, readAccount, startStep, updateAccount, type Account, type AgenticTool, type Finding, type GithubOrg, type Outreach, type PersonPost, type PostLeftOut, type RepBearing, type RetiredFinding, type Signals, type SignalPerson, type SignalSource, type SourceReceipt, type SourceRelation, type StagedRetirement, type WhyNowBasis } from './store.ts';
@@ -897,10 +897,16 @@ function bearingOf(input: RepInput | undefined | null, named: boolean): RepBeari
 //     it on later runs, so what was judged once is not published again by rediscovery, and it comes back
 //     when it is published again.
 //
-//   What rested on it is settled in the same write.  A recommendation's link to a finding that was merged
-//     moves to the one it was merged into. A link to a finding retired outright is dropped. A reason to
-//     write now that rested on one moves with a merge when the surviving finding holds the same source,
-//     and otherwise ends at that moment: its words stay on the record, as they do whenever a reason ends.
+//   What rested on it is not left standing.  A recommendation that cites a finding retired outright was
+//     written from a claim the account no longer publishes. It is not rewritten: its words, its links and
+//     its reason stay on the record as they were saved. Every reader withholds it whole from that moment,
+//     by the one rule the page holds too (retiredSupport in lib/finding-end.ts): the account agent, the
+//     Slack card, the drafting brief and the page, also when other findings it cites are still published.
+//     It stands again if the finding is published again, and is replaced when the account agent records
+//     one again. A recommendation that cites nothing was written without a finding and is untouched. A
+//     merge is not a retirement of the claim, which the surviving finding carries: there the link moves
+//     to the finding that stays, and a reason to write now moves with it when that finding holds the
+//     source the reason was recorded on, and otherwise ends at that moment.
 //
 // A finding whose source could not be read again in a run is not retired by that. Nothing here retires
 // anything the research did not name.
@@ -947,14 +953,17 @@ export async function retireFindings(domain: string, entries: RetireInput[]) {
     note: out.staged.length ? STAGED_NOTE : 'Nothing is staged to be retired.',
   };
 }
-// Settles one saved recommendation against the findings that have just been retired (`gone`: each id, and
-// the finding it was merged into when there is one). See the third rule above.
+// Moves one saved recommendation's links from findings that have just been merged to the findings they
+// were merged into (`gone`: each retired id, and the finding it was merged into when there is one). A
+// link to a finding retired outright is left exactly as it was saved, with the reason beside it: that
+// recommendation is withheld on read, and nothing of it is rewritten. See the third rule above.
 function relink(a: Account, saved: Outreach, gone: Map<string, string | undefined>, held: Finding[]) {
   const cited = Array.isArray(saved.findings) ? saved.findings : [];
   const basis = saved.whyNowBasis;
-  if (!cited.some((id) => gone.has(id)) && !(basis && gone.has(basis.finding))) return;
-  saved.findings = [...new Set(cited.flatMap((id) => (gone.has(id) ? (gone.get(id) ? [gone.get(id)!] : []) : [id])))];
-  if (!basis || !gone.has(basis.finding)) return;
+  const merged = (id: string) => gone.get(id) !== undefined;
+  if (!cited.some(merged) && !(basis && merged(basis.finding))) return;
+  saved.findings = [...new Set(cited.map((id) => gone.get(id) ?? id))];
+  if (!basis || !merged(basis.finding)) return;
   const survivor = held.find((finding) => finding.id === gone.get(basis.finding));
   if (survivor && !resolved(survivor) && survivor.sources.some((source) => source.url === basis.url)) {
     saved.whyNowBasis = { ...basis, finding: survivor.id };
@@ -1736,6 +1745,20 @@ const REASON_WITHHELD =
 // One thing withholds the whole recommendation, and not only its reason: a finding it cites is itself
 // withheld (standingSignals). Its sentences were written from that finding, so only who it named is
 // handed on, with the findings it cites that still stand.
+//
+// And one more does the same: a finding it cites, or rests its reason on, has been retired since
+// (retiredSupport in lib/finding-end.ts, which the page reads by too). The recommendation was written
+// from a claim the account no longer publishes, so nothing of its wording is handed on, whatever else it
+// cites: no message, no reason to write now, and no version to draft from. It is handed on again if the
+// finding is published again, and it is replaced when the account agent records one. A recommendation
+// that cites nothing is never withheld by this.
+const SUPPORT_RETIRED =
+  'A recommendation was saved for this person and is withheld. It was written from a finding the research has since taken off the page (`retiredFindings`), so its sentences and any reason to write now no longer rest on what the account publishes, also where it cites other findings that still stand. Do not use it, restate it or draft from it. Nothing of it was deleted. Record a recommendation again from what is published now, or say that none stands.';
+// The findings the account has retired and does not publish, by id.
+export const retiredIds = (account: Account): string[] => {
+  const published = new Set((account.signals?.findings ?? []).map((finding) => finding.id));
+  return (account.signals?.retired ?? []).map((finding) => finding.id).filter((id) => !published.has(id));
+};
 export function savedOutreach(account: Account, person?: string) {
   return !person || account.outreach?.person === person
     ? account.outreach
@@ -1751,12 +1774,16 @@ type StandingOutreach = Pick<Outreach, 'person' | 'findings'> & Partial<Pick<Out
   version?: string;
   messageWithheld?: string;
   whyNowWithheld?: string;
+  // The findings it was written from that have been retired since, when that is why it is withheld.
+  retiredFindings?: string[];
 };
 export function standingOutreach(account: Account, nowMs = Date.now(), person?: string): StandingOutreach | undefined {
   const saved = savedOutreach(account, person);
   if (!saved) return undefined;
   const withheld = withheldSignals(account);
   if (outreachWithheld(saved, withheld)) return { person: saved.person, messageWithheld: OUTREACH_WITHHELD, findings: saved.findings.filter((id) => !withheld.findings.includes(id)) };
+  const lost = retiredSupport(saved, account.signals?.findings, account.signals?.retired);
+  if (lost.length) return { person: saved.person, messageWithheld: SUPPORT_RETIRED, retiredFindings: lost, findings: (saved.findings ?? []).filter((id) => !lost.includes(id)) };
   const basis = saved.whyNowBasis;
   const closed = Boolean(basis && account.signals?.findings.some((finding) => finding.id === basis.finding && resolved(finding)));
   const stands = Boolean(saved.whyNow && reasonStands(basis, nowMs) && !closed);

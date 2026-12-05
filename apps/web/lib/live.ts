@@ -88,7 +88,9 @@ export type AgenticTool = { id: string; name: string; vendor?: string; category:
 // One post a published person wrote about their own work, kept for their page. The agent keeps it only as
 // that person's own words (apps/agent/lib/signals.ts). It is neither a finding nor a tool.
 export type PersonPost = { id: string; person: { name: string; key: string }; source: SignalSource; recordedAt: string; confirmedAt: string; runId: string };
-export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; tools: AgenticTool[]; posts?: PersonPost[]; top?: string; stopReason?: string };
+// `retired` are findings the research took off the page and kept, with why. None is drawn. They are read
+// for one thing: a recommendation written from one is no longer shown (retiredSupport in lib/finding-end.ts).
+export type Signals = { status: 'pending' | 'available' | 'error'; runId: string; startedAt: string; finishedAt?: string; detail?: string; findings: Finding[]; retired?: { id: string }[]; tools: AgenticTool[]; posts?: PersonPost[]; top?: string; stopReason?: string };
 // Who to write to and what about, as the account agent put it together. `findings` are the ones it rests on.
 // `whyNowBasis` is the one source the reason was recorded on, and `until` the moment that basis runs to:
 // `days` after the source's date, a number chosen for that reason, or the end of the `event` it states.

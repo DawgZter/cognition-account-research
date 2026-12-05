@@ -25,6 +25,11 @@
 // a source dated to a month counts from the end of that month. A year alone does not say when in it, so a
 // source dated only to a year, like one with no date, shows nothing about when the finding was true. Such
 // a finding has no moment at all. It stays on the account to be read, and it does not lead.
+//
+// One more thing is read here, for the same reason: whether a saved recommendation still has the findings
+// it was written from (retiredSupport, at the end). The research can take a finding off the page, and
+// keeps it among the retired. A recommendation that cites such a finding was written from a claim the
+// account no longer publishes, so the agent and the page both withhold it until one is recorded again.
 export const UNJUDGED_DAYS = 30;
 export const MOST_DAYS = 92;
 export const DAY_MS = 864e5;
@@ -180,4 +185,27 @@ export const listedDate = (finding: Dated): string => finding.date ?? finding.so
 export function leadOf<T extends Dated>(findings: T[], top: string | undefined, nowMs: number): T | undefined {
   const standing = findings.filter((finding) => stands(finding, nowMs));
   return (top === undefined ? undefined : standing.find((finding) => finding.id === top)) ?? [...standing].sort((a, b) => (RANK[a.strength ?? ''] ?? 3) - (RANK[b.strength ?? ''] ?? 3) || listedDate(b).localeCompare(listedDate(a)))[0];
+}
+// What the rule reads of a saved recommendation: the findings it cites, and the one its reason to write
+// now was recorded on.
+export type Advice = { findings?: unknown; whyNowBasis?: { finding?: unknown } | null };
+// The findings a saved recommendation was written from that the research has since taken off the page:
+// each one it cites, or rests its reason to write now on, that is among the retired and not among the
+// published. `published` and `retired` are the two lists of the saved signals, read as they come.
+//
+// A recommendation with any such finding is stale. Its sentences were written from all the findings it
+// cites together, so it is withheld whole, with its reason, also when other findings it cites are still
+// published. Nothing on the record is changed for that: the recommendation stays as it was saved, and it
+// is read again if the finding is published again, or replaced when one is recorded again.
+//
+// Only a finding the record holds as retired counts. A recommendation that cites nothing was written
+// without one and is never stale by this. An id the record holds nowhere says nothing either way, and is
+// read as it was before findings could be retired.
+export function retiredSupport(advice: Advice | undefined | null, published: unknown, retired: unknown): string[] {
+  const ids = (list: unknown): string[] => (Array.isArray(list) ? list.map((entry) => (entry && typeof entry === 'object' ? (entry as { id?: unknown }).id : undefined)).filter((id): id is string => typeof id === 'string') : []);
+  const off = ids(retired);
+  if (!advice || !off.length) return [];
+  const on = ids(published);
+  const cited = [...(Array.isArray(advice.findings) ? advice.findings : []), advice.whyNowBasis ? advice.whyNowBasis.finding : undefined].filter((id): id is string => typeof id === 'string');
+  return [...new Set(cited)].filter((id) => off.includes(id) && !on.includes(id));
 }

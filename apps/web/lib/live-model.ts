@@ -49,7 +49,7 @@ import {
 } from './live.ts';
 // When a finding stops standing, which one leads, and whether a saved reason to write now is still
 // carried by what it was recorded on: the agent's own rule, word for word.
-import { leadOf, reasonStands } from './finding-end.ts';
+import { leadOf, reasonStands, retiredSupport } from './finding-end.ts';
 import { holderKey, independent, outreachWithheld, readableSignals, unconfirmedPost, withheldRecords } from './x-authorship.ts';
 // How a saved run's failures read to a rep: what was unavailable in that run, never the setting to change.
 import { plainOutcome, withoutSetup } from './run-copy.ts';
@@ -437,8 +437,16 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
   // its person has to be published, it is withheld when a finding it rests on is, and its reason to write
   // now is shown only while its own basis stands. The recommended one and any beside it go through here,
   // so a second suggestion is held to everything the first is.
+  //
+  // One written from a finding the research has since retired is not drawn either, whatever else it
+  // cites: its note and its reason were written from a claim the account no longer publishes. That is the
+  // agent's rule too (retiredSupport in lib/finding-end.ts). The saved record is untouched, so it is drawn
+  // again if the finding is published again, and replaced when the agent records one. A suggestion that
+  // cites no finding was written without one and is drawn as it always was. With no suggestion drawn for a
+  // person, the page offers no draft to them.
   const shownOutreach = (saved: Outreach | undefined | null) => {
     if (!saved || !published.has(saved.person) || outreachWithheld(saved, withheld)) return null;
+    if (retiredSupport(saved, account.signals?.findings, account.signals?.retired).length) return null;
     const basis = saved.whyNowBasis;
     const closed = Boolean(basis && held?.findings.some((finding) => finding.id === basis.finding && isResolved(finding)));
     const whyNow = !closed && reasonStands(basis, nowMs) ? saved.whyNow : undefined;

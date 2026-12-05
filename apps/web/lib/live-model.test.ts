@@ -749,6 +749,60 @@ test('a second suggestion is for somebody else, and is read on its own by every 
   assert.deepEqual(bare.outreaches()[1], { person: 'annie', text: 'Ask Annie.', whyNow: undefined, signals: [] });
 });
 
+test('a suggestion written from a finding the research has since retired is not drawn, for the recommended one or the second, and one that cites nothing still is', () => {
+  const first = { person: 'mae', text: 'Mae leads engineering and wrote that the last twelve services are the hard ones. Ask how they are staffed.', whyNow: undefined, signals: ['java-8'] };
+  const second = (over: object = {}) => ({ person: 'annie', message: 'Annie runs tool evaluations for the group whose review queue tripled. Ask what a trial would have to show.', findings: ['queue'], at: '2026-12-07T10:04:56.000Z', runId: 'run-2', ...over });
+  const also = { person: 'annie', text: second().message, whyNow: undefined, signals: ['queue'] };
+  const beside = (advice: object) => (account: any) => void (account.additionalOutreach = [advice]);
+  // The record as the agent leaves it when the research retires a finding (apps/agent/lib/signals.ts): the
+  // finding is moved whole from the published ones to `retired`, with why. No recommendation is rewritten.
+  const retire = (...ids: string[]) => (account: any) => {
+    for (const id of ids) {
+      const [gone] = account.signals.findings.splice(account.signals.findings.findIndex((finding: any) => finding.id === id), 1);
+      account.signals.retired = [...(account.signals.retired ?? []), { ...gone, retired: { at: '2026-12-08T09:00:00.000Z', runId: 'run-3', reason: 'Ordinary work that changes nothing a rep would do.' } }];
+    }
+  };
+  // Read on 19 June 2026, while a reason recorded on a post of 5 June still stands.
+  const JUNE = Date.UTC(2026, 5, 19);
+  const drawn = (...changes: ((account: any) => void)[]) => researched((account) => void changes.forEach((change) => change(account)), JUNE);
+  assert.deepEqual(drawn(beside(second())).outreaches(), [first, also]);
+
+  // The finding only the second rests on is retired. The second is not drawn, the signal is off the page,
+  // and the recommended one, which never cited it, is drawn exactly as it was.
+  const queueGone = drawn(beside(second()), retire('queue'));
+  assert.deepEqual([queueGone.outreaches(), queueGone.outreach(), queueGone.signalKeys().includes('queue')], [[first], first, false]);
+  // Mixed support: the second cites the retired finding and one that is still published. Its note was
+  // written from both, so it is not drawn with the one link it has left.
+  const mixed = second({ findings: ['queue', 'java-8'] });
+  assert.deepEqual([drawn(beside(mixed)).outreaches(), drawn(beside(mixed), retire('queue')).outreaches()], [[first, { ...also, signals: ['queue', 'java-8'] }], [first]]);
+  // The other way round: the recommended one's finding is retired and the second's is not. The second is
+  // drawn alone, as it is when the recommended one is withheld for any other reason.
+  const javaGone = drawn(beside(second()), retire('java-8'));
+  assert.deepEqual([javaGone.outreach(), javaGone.outreaches()], [null, [also]]);
+
+  // No reason to write now outlives the finding it was recorded on. Here both have one that still stands
+  // by its own day. With every finding retired, neither suggestion is drawn, so neither reason is.
+  const [june30, queued] = ['The retirement date is June 30.', 'The queue tripled this year.'];
+  const timed = (account: any) => void (account.outreach.whyNowBasis = { finding: 'java-8', url: xPost.url, passage: xPost.passage, date: '2026-06-05', days: 90, until: '2026-09-04T00:00:00.000Z' });
+  const queuedOn = { finding: 'queue', url: talk.url, passage: talk.passage, date: '2026-06-05', days: 14, until: '2026-06-20T00:00:00.000Z' };
+  const reasoned = second({ whyNow: queued, whyNowBasis: queuedOn });
+  assert.deepEqual(drawn(timed, beside(reasoned)).outreaches().map((o) => o.whyNow), [june30, queued]);
+  const nothingLeft = drawn(timed, beside(reasoned), retire('queue', 'java-8', 'agents'));
+  assert.deepEqual([nothingLeft.outreaches(), nothingLeft.outreach(), nothingLeft.signalKeys()], [[], null, []]);
+  // A reason counts as support too: a suggestion that lists no finding and rests its reason on a retired
+  // one is not drawn either.
+  const reasonOnly = second({ findings: [], whyNow: queued, whyNowBasis: queuedOn });
+  assert.deepEqual([drawn(beside(reasonOnly)).outreaches()[1], drawn(beside(reasonOnly), retire('queue')).outreaches()], [{ ...also, whyNow: queued, signals: [] }, [first]]);
+
+  // A suggestion that cites nothing was written without a finding, so nothing retired can take it down.
+  const bare = { person: 'annie', message: 'Ask Annie.', at: '2026-12-07T10:04:56.000Z', runId: 'run-2' };
+  assert.deepEqual(drawn(beside(bare), retire('queue', 'java-8', 'agents')).outreaches(), [{ person: 'annie', text: 'Ask Annie.', whyNow: undefined, signals: [] }]);
+  // And one whose finding is published again is drawn again: only a finding that is retired and not
+  // published counts, and an id the record holds nowhere, as the recommended one cites, never did.
+  const backAgain = (account: any) => void (account.signals.retired = [{ id: 'queue', retired: { at: '2026-12-08T09:00:00.000Z', runId: 'run-3', reason: 'Retired, and then published again.' } }]);
+  assert.deepEqual(drawn(beside(second()), backAgain).outreaches(), [first, also]);
+});
+
 test('a signal or a tool that rests on a post attributed on a provider’s profile alone is not drawn, and is drawn again once a public page confirms the handle', () => {
   // The agent's record of whose an X handle is, as it saves one (apps/agent/lib/x-signals.ts). Mae's post
   // is on @maej, which the record ties to her.
