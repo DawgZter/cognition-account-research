@@ -114,6 +114,11 @@ export type SearchEntry = {
   href?: string;
   source?: string;
 };
+// One agentic tool as the tab and the overview list it: once, whatever number of teams and people it was
+// seen at. `records` are its observations, each a record with an address of its own, the one known most
+// firmly first. `key` is the one its tile opens. `signal` is how firmly the product is known anywhere, and
+// `where` the teams or people that is known of. `category` is the card it is listed in.
+export type ToolProduct = { key: string; name: string; records: string[]; signal: string; where?: string; category: string };
 // A chart for an account with no reporting lines: people in rows by group and band, with nothing connecting
 // them. `person` is set on a card for someone in the account's people, whose inspector the card opens.
 export type TierCard = { id: string; name: string; title: string; photo?: string; tag?: string; person?: string };
@@ -230,6 +235,43 @@ export function createModel(data: Dataset) {
     if (s.label) return s.label;
     if (s.author && (s.source === 'X' || s.source === 'LinkedIn')) return people[s.author].name + ' on ' + s.source;
     return s.source;
+  }
+  // The page a source was read from, where the record holds its address. The sample's sources are saved
+  // snapshots, and a record can be saved without an address that may be made a link. Such a source has
+  // only its own record to open: no address is ever made up for it from its path.
+  const sourceUrl = (k: string): string | undefined => {
+    const url = has(evidence, k) ? evidence[k].url : undefined;
+    return typeof url === 'string' && /^https:\/\/\S+$/.test(url) ? url : undefined;
+  };
+  // Where “Open source” leads for one source: straight to the page it was read from, which opens in a
+  // new tab, or, with no such page on record, to the source's own record at `record`, where it always
+  // led. A record that rests on several sources opens the first, the one its excerpt quotes, and never
+  // another source's page in its place. The rest are listed on the record, each with its own.
+  const sourceOpen = (k: string, record: string): { href: string; external: boolean } => {
+    const url = sourceUrl(k);
+    return url ? { href: url, external: true } : { href: record, external: false };
+  };
+  // The account a post on X is on. Its own address names it (x.com/<account>/status/<id>), and that is
+  // the account X shows the post on. An address that names none (x.com/i/status/…), a profile and a
+  // saved snapshot fall back to the handle the account holds for the author, and then to none.
+  const X_POST = /^x\.com\/([A-Za-z0-9_]{1,15})\/status\/\d+/i;
+  function sourceHandle(k: string): string | undefined {
+    if (sourceKind(k) !== 'x') return undefined;
+    const s = evidence[k];
+    const named = X_POST.exec(String(s.path ?? ''))?.[1];
+    if (named && named.toLowerCase() !== 'i') return '@' + named;
+    return (s.author && has(people, s.author) && people[s.author].handle) || undefined;
+  }
+  // Where a source was published, as the Source row of a record says it: whether its mark is drawn, and
+  // the words beside it. X's mark is its name, so the name is not written again beside it: the row is
+  // the mark and the account the post is on. With no account to give there is no mark, and the row is
+  // the word alone. Every other source reads as it did, its mark and its name.
+  function sourceWhere(k: string): { icon: boolean; text: string } {
+    const s = evidence[k];
+    if (sourceKind(k) !== 'x') return { icon: true, text: s.source };
+    const rest = String(s.source).replace(/^X\b[\s·:-]*/u, '');
+    const text = [rest && rest[0].toUpperCase() + rest.slice(1), sourceHandle(k)].filter(Boolean).join(' · ');
+    return text ? { icon: true, text } : { icon: false, text: 'X' };
   }
   // Ages count back from the snapshot date. The sample never reads the clock.
   const today = parseDate(account.snapshot).time;
@@ -401,21 +443,59 @@ export function createModel(data: Dataset) {
       .sort(([a], [b]) => rank(a) - rank(b));
   // Tools seen at the account that no research category confirms, such as a key name in a CI workflow.
   const unverifiedTools = () => Object.entries(toolsUsed).filter(([, t]) => !categories.some((c) => c.name === t.category));
-  // One card per research category, plus findings outside them and vendor lookups when searching.
+  const inCategory = (name: string) => categories.some((c) => c.name === name);
+  // Every record in the order the tab lists tools in. An account's own order comes first, and the rest keep
+  // the order they were saved in, which for a researched account is the one known most firmly first.
+  const listedTools = () => Object.entries(toolsUsed).sort(([a], [b]) => rank(a) - rank(b));
+  // Two records are the same product when they carry the same name, whatever its case and spacing. A
+  // product with another name is another product, however alike the two names are.
+  const toolName = (name: string) => name.trim().toLowerCase().replace(/\s+/g, ' ');
+  const sameTool = (a: string, b: string) => toolName(a) === toolName(b);
+  const placed = (t: Rec) => Boolean(t.location) && t.location !== 'Not stated';
+  // The tab and the overview list a product once, however many teams and people it was seen at. Each of
+  // those is still a record of its own, an observation, and the product's record lists them all.
+  // `match` narrows the list to the products with an observation that passes it, and each then opens on
+  // the first that does. What a tile says is about the whole product either way.
+  function toolProducts(match: (t: Rec) => boolean = () => true): ToolProduct[] {
+    const byName = new Map<string, [string, Rec][]>();
+    for (const entry of listedTools()) byName.set(toolName(entry[1].name), [...(byName.get(toolName(entry[1].name)) ?? []), entry]);
+    return [...byName.values()].flatMap((group) => {
+      const open = group.find(([, t]) => match(t));
+      if (!open) return [];
+      const lead = group[0][1];
+      // How firmly the product is known is said of the teams or people it is known that firmly of, never
+      // of the company: the one place by name, or how many there are. A product seen once says what its
+      // one record says.
+      const firmest = group.filter(([, t]) => t.signal === lead.signal && placed(t));
+      const people = firmest.filter(([, t]) => t.personal).length,
+        teams = firmest.length - people;
+      const where =
+        group.length < 2 || !firmest.length
+          ? undefined
+          : firmest.length === 1
+            ? (firmest[0][1].location as string)
+            : [teams && plural(teams, 'team'), people && (people === 1 ? '1 person' : people + ' people')].filter(Boolean).join(', ');
+      // Its card is the research category most of its observations name, the earlier one on a tie. A
+      // product none of them files under a research category keeps its own, and is listed as unverified.
+      const votes = group.map(([, t]) => t.category as string).filter(inCategory);
+      const count = (name: string) => votes.filter((vote) => vote === name).length;
+      const category: string = [...votes].sort((a, b) => count(b) - count(a))[0] ?? lead.category;
+      return [{ key: open[0], name: lead.name, records: group.map(([key]) => key), signal: lead.signal, where, category }];
+    });
+  }
+  // One card per research category, plus products outside them and vendor lookups when searching.
   function toolResults(term: string) {
     const needle = term.trim().toLowerCase();
-    const matches = Object.entries(toolsUsed)
-      .filter(([, t]) => [t.name, t.location, t.team, t.category, t.mode, t.status].join(' ').toLowerCase().includes(needle))
-      .sort(([a], [b]) => rank(a) - rank(b));
+    const found = toolProducts((t) => [t.name, t.location, t.team, t.category, t.mode, t.status].join(' ').toLowerCase().includes(needle));
     const cards = categories.flatMap(({ name, checked = [] }) => {
-      const findings = matches.filter(([, t]) => t.category === name);
+      const findings = found.filter((tool) => tool.category === name);
       const known = name.toLowerCase().includes(needle);
       const checkedVendors = checked.filter((key: string) => known || vendors[key].name.toLowerCase().includes(needle));
       if (!known && !findings.length && !checkedVendors.length) return [];
       const labels = [...new Set(confirmedTools().filter(([, t]) => t.category === name).map(([, t]) => t.signal))];
       return [{ name, findings, checkedVendors, labels: labels.length ? labels : ['Unknown'] }];
     });
-    const loose = matches.filter(([, t]) => !categories.some((c) => c.name === t.category));
+    const loose = found.filter((tool) => !inCategory(tool.category));
     const vendorMatches = needle
       ? Object.entries(vendors).filter(([, v]) => [v.name, v.summary].join(' ').toLowerCase().includes(needle))
       : [];
@@ -426,17 +506,16 @@ export function createModel(data: Dataset) {
   // The mark is the product's logo, or the first letter of its name (lib/tool-logos.ts).
   const toolMark = (k: string): ToolMark => markFor(toolsUsed[k].name, toolsUsed[k].vendor);
   const vendorMark = (k: string): ToolMark => markFor(vendors[k].name);
-  const sameTool = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-  // The same tool at two teams is two records. Only then does a record say where it was seen, so the two
-  // can be told apart. A record whose sources name no team has nothing to say here.
-  const toolPlace = (k: string): string | undefined => {
-    const t = toolsUsed[k];
-    const twin = Object.entries(toolsUsed).some(([key, other]) => key !== k && sameTool(other.name, t.name));
-    return twin && t.location && t.location !== 'Not stated' ? t.location : undefined;
-  };
-  // The overview shows each confirmed tool once, however many teams it is recorded at: the first of its
-  // records in the tab's order, which is the one known most firmly.
-  const overviewTools = () => confirmedTools().filter(([, t], i, all) => all.findIndex(([, other]) => sameTool(other.name, t.name)) === i);
+  // Every observation of the product a record belongs to, in the tab's order, the record itself among them.
+  const toolObservations = (k: string): string[] =>
+    listedTools()
+      .filter(([, t]) => sameTool(t.name, toolsUsed[k].name))
+      .map(([key]) => key);
+  // Where an observation was made, among the others of its product: the team, or the person whose own use
+  // it is. A product seen once has nothing to tell apart, and neither has a record whose sources name no team.
+  const toolPlace = (k: string): string | undefined => (toolObservations(k).length > 1 && placed(toolsUsed[k]) ? toolsUsed[k].location : undefined);
+  // The overview shows the products a research category confirms, each once, as the tab does.
+  const overviewTools = () => toolProducts().filter((tool) => inCategory(tool.category));
 
   // ---------------------------------------------------------------- Records
   const recordSets = (): Rec => ({
@@ -641,6 +720,10 @@ export function createModel(data: Dataset) {
     to,
     sourceKind,
     sourceName,
+    sourceUrl,
+    sourceOpen,
+    sourceHandle,
+    sourceWhere,
     daysAgo,
     age,
     reportsOf,
@@ -681,6 +764,8 @@ export function createModel(data: Dataset) {
     coveredCategories,
     toolMark,
     vendorMark,
+    toolProducts,
+    toolObservations,
     toolPlace,
     overviewTools,
     hasRecord,

@@ -395,8 +395,10 @@ export function fromLive(account: LiveAccount, nowMs = Date.now()): Dataset {
       // The team leads the line, since the same tool at another team is another record. For one person's
       // own use that person leads it.
       summary: [personal ? owner : scoped ? tool.team : '', tool.use].filter(Boolean).join(' · '),
-      // What tells two records of one tool apart on their tiles: the team, or the person whose use it is.
+      // What tells one observation of a tool from another: the team, or the person whose use it is.
+      // `personal` says which of the two it is, so a product's tile counts teams and people apart.
       location: personal ? (owner ?? 'Not stated') : tool.team,
+      ...(personal ? { personal: true } : {}),
       team: tool.team,
       mode: '',
       details: [

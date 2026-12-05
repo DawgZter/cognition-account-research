@@ -121,6 +121,22 @@ test('Intent leads with the strongest signal and lists five others, latest date 
   for (const key of signalKeys()) assert.ok(sourceName(signals[key].evidence[0]));
 });
 
+test('“Open source” on a snapshot opens its own record, and a Source row names X once', () => {
+  const { sourceHandle, sourceKind, sourceOpen, sourceUrl, sourceWhere } = sample;
+  // Every source of the sample is a saved snapshot with no page behind it. None is given an address made
+  // from its path, so the button leads to the source's own record, as it always did.
+  for (const key of Object.keys(evidence)) assert.equal(sourceUrl(key), undefined, key);
+  const first = signals[topKey()].evidence[0];
+  const record = sheetHref({ signal: topKey(), evidence: first });
+  assert.deepEqual(sourceOpen(first, record), { href: record, external: false });
+  // X's mark is its name, so the row is the mark and the account, and what else the source is called.
+  assert.deepEqual([sourceWhere('dates'), sourceWhere('x-marcus'), sourceHandle('review')], [{ icon: true, text: '@priyaraman' }, { icon: true, text: 'Profile · @marcusoye' }, '@tomasarrieta']);
+  // No row draws X's mark and then writes X beside it.
+  for (const key of Object.keys(evidence)) assert.ok(!(sourceKind(key) === 'x' && sourceWhere(key).icon && /^X\b/.test(sourceWhere(key).text)), key);
+  // Every other source reads as it did: its mark and its name.
+  assert.deepEqual([sourceWhere('blog'), sourceWhere('metric'), sourceWhere('queue'), sourceHandle('metric')], [{ icon: true, text: 'Engineering blog' }, { icon: true, text: 'LinkedIn' }, { icon: true, text: 'GitHub' }, undefined]);
+});
+
 test('ages count back from the snapshot, never from the clock', () => {
   assert.equal(account.snapshot, '3 Dec 2026');
   assert.equal(age('27 Nov 2026'), '6 days');
@@ -135,13 +151,25 @@ test('Agentic tools groups findings by category and keeps unknowns', () => {
   const { cards, loose, vendorMatches } = toolResults('');
   assert.deepEqual(cards.map((card) => card.name), categories.map((c) => c.name));
   assert.equal(coveredCategories(), 3);
-  assert.deepEqual(cards[0].findings.map(([k]) => k), ['devin', 'factory']);
+  assert.deepEqual(cards[0].findings.map((tool) => tool.key), ['devin', 'factory']);
   assert.deepEqual(cards[0].checkedVendors, ['capy']);
   assert.deepEqual(cards[3].labels, ['Unknown']);
   assert.equal(cards[3].findings.length, 0);
-  assert.deepEqual(loose.map(([k]) => k), ['gateway']);
+  assert.deepEqual(loose.map((tool) => tool.key), ['gateway']);
   assert.equal(vendorMatches.length, 0);
-  assert.deepEqual(toolResults('OpenRouter').loose.map(([k]) => k), ['gateway']);
+  assert.deepEqual(toolResults('OpenRouter').loose.map((tool) => tool.key), ['gateway']);
+  // The sample saw each of its tools once. Each is a tile for its one record, which says what that record
+  // says and counts nothing, and every record is on the page under its own key.
+  const listed = [...cards.flatMap((card) => card.findings), ...loose];
+  assert.deepEqual(listed.map((tool) => tool.key).sort(), Object.keys(toolsUsed).sort());
+  for (const tool of listed) {
+    assert.deepEqual([tool.records, tool.name, tool.signal, tool.where, tool.category], [[tool.key], toolsUsed[tool.key].name, toolsUsed[tool.key].signal, undefined, toolsUsed[tool.key].category], tool.key);
+    assert.deepEqual(sample.toolObservations(tool.key), [tool.key]);
+  }
+  // Searching by a team, a status or a category finds the tool seen there, in the card it is always in.
+  assert.deepEqual(toolResults('carrier app').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Cloud agent', ['devin']]]);
+  assert.deepEqual(toolResults('in evaluation').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Cloud agent', ['factory']]]);
+  assert.deepEqual(toolResults('code review').cards.map((card) => [card.name, card.findings.map((tool) => tool.key)]), [['Code review', ['rabbit', 'greptile']]]);
   assert.equal(toolResults('cApY').vendorMatches[0][0], 'capy');
   const none = toolResults('absent');
   assert.equal(none.cards.length + none.loose.length + none.vendorMatches.length, 0);
@@ -187,7 +215,8 @@ test('a tool is drawn with its product’s logo, and with its letter when the pr
   }
   // The overview shows each confirmed tool once. The sample records each of its tools at one team, so its
   // tiles are its confirmed tools, and none has to name a team to be told from another.
-  assert.deepEqual(sample.overviewTools().map(([k]) => k), ['devin', 'factory', 'claude', 'rabbit', 'greptile']);
+  assert.deepEqual(sample.overviewTools().map((tool) => tool.key), ['devin', 'factory', 'claude', 'rabbit', 'greptile']);
+  assert.ok(sample.overviewTools().every((tool) => tool.records.length === 1 && tool.where === undefined));
   assert.deepEqual(Object.keys(toolsUsed).map((k) => sample.toolPlace(k)).filter(Boolean), []);
 });
 

@@ -1098,14 +1098,24 @@ export function RowTools({ href, swap, source, sourceLabel = 'Open source', jump
           {copied ? 'Copied' : 'Copy link'}
         </span>
       </button>
-      {source && (
-        <Link className="tool" href={source} scroll={false} prefetch={false} aria-label={sourceLabel}>
-          <Line name="out" />
-          <span className="tip" aria-hidden="true">
-            {sourceLabel}
-          </span>
-        </Link>
-      )}
+      {/* A source given by the address of its own page opens that page in a new tab. One given by an
+          address in this app is its record, which opens beside the list. */}
+      {source &&
+        (/^https:\/\//.test(source) ? (
+          <a className="tool" href={source} target="_blank" rel="noreferrer" aria-label={sourceLabel}>
+            <Line name="out" />
+            <span className="tip" aria-hidden="true">
+              {sourceLabel}
+            </span>
+          </a>
+        ) : (
+          <Link className="tool" href={source} scroll={false} prefetch={false} aria-label={sourceLabel}>
+            <Line name="out" />
+            <span className="tip" aria-hidden="true">
+              {sourceLabel}
+            </span>
+          </Link>
+        ))}
     </span>
   );
 }

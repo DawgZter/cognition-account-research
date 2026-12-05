@@ -1,7 +1,7 @@
 // Rows for each kind of record, and the inspector that opens them.
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type Suggestion, type TierBand, type TierCard, type TierChart } from '../lib/model.ts';
+import { draftLabel, firstSentence, found, has, kindTone, section, sheetStack, shortDate, tabLabel, type DraftOrigin, type ReportingTree as TreeData, type SheetState, type Suggestion, type TierBand, type TierCard, type TierChart, type ToolProduct } from '../lib/model.ts';
 import { model } from '../lib/scope.ts';
 import { CloseLink, CopyButton, CopyValue, OrgChart, Overlay, Questions, ReportingTree, RowTools, SheetResizer, type OrgNode, type TreeNode } from './client.tsx';
 import { OutreachDraft, type DraftCopy } from './outreach-client.tsx';
@@ -317,7 +317,7 @@ export function TierOrg({ selected, dept, groupOnly, keep }: { selected?: string
 // `jump` is set where the signal lives on another page, such as a person's own page.
 // A deadline's date reads "Due 30 Jun". Every other signal shows the plain date it happened.
 export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx & { k: string; selected?: string; jump?: boolean; brief?: boolean; owner?: boolean }) {
-  const { people, sheetHref, signalWhen, signals, sourceName, to, topKey } = model();
+  const { people, sheetHref, signalWhen, signals, sourceName, sourceOpen, to, topKey } = model();
   const s = signals[k];
   const href = sheet ? sheetHref({ signal: k }) : to('intent', k);
   return (
@@ -364,7 +364,8 @@ export function SignalRow({ k, selected, keep, sheet, jump, brief, owner }: Ctx 
           </span>
         )}
       </span>
-      <RowTools href={href} swap={Boolean(selected)} source={srcHref(s.evidence[0], keep)} jump={jump} />
+      {/* The row's “Open source” leads where the signal's own does: to the page, or to the source's record. */}
+      <RowTools href={href} swap={Boolean(selected)} source={sourceOpen(s.evidence[0], srcHref(s.evidence[0], keep)).href} jump={jump} />
     </li>
   );
 }
@@ -384,13 +385,17 @@ export const NoTools = () => <p className="blank">{model().unsupported('tools') 
 export const NoPosts = () => <p className="blank">{model().unsupported('posts') ?? 'No posts recorded.'}</p>;
 
 // ---------------------------------------------------------------- Posts
+// Where a post appeared. On X that is the account it is on, which the post's own address names where the
+// account holds no handle for its author (sourceHandle in lib/model.ts). With no account to give, the
+// narrow layout's label is the word alone.
 export const Via = ({ k }: { k: string }) => {
-  const { evidence, people, sourceKind } = model();
+  const { evidence, sourceHandle, sourceKind } = model();
+  const handle = sourceHandle(k);
   return (
     <span className="via">
       <SourceIcon k={k} />
-      {sourceKind(k) === 'x' && <span className="via-label">X · </span>}
-      {sourceKind(k) === 'x' ? people[evidence[k].author].handle : evidence[k].source}
+      {sourceKind(k) === 'x' && <span className="via-label">{handle ? 'X · ' : 'X'}</span>}
+      {sourceKind(k) === 'x' ? handle : evidence[k].source}
     </span>
   );
 };
@@ -405,7 +410,7 @@ const PostTag = ({ k }: { k: string }) => {
 };
 // The Posts tab has room for who is speaking and what the post bears on. The overview's compact row has neither.
 export function PostRow({ k, compact, selected, keep, sheet }: Ctx & { k: string; compact?: boolean; selected?: string }) {
-  const { evidence, people, sheetHref, to } = model();
+  const { evidence, people, sheetHref, sourceOpen, to } = model();
   const s = evidence[k];
   const href = sheet ? sheetHref({ post: k }) : to('posts', k, keep);
   const byline = (
@@ -423,7 +428,7 @@ export function PostRow({ k, compact, selected, keep, sheet }: Ctx & { k: string
       {s.quote}
     </Stay>
   );
-  const tools = <RowTools href={href} swap={Boolean(selected)} source={srcHref(k, keep)} />;
+  const tools = <RowTools href={href} swap={Boolean(selected)} source={sourceOpen(k, srcHref(k, keep)).href} />;
   return compact ? (
     <li className={'row rowlink post compact' + (selected === k ? ' selected' : '')}>
       <div className="byline">
@@ -446,7 +451,7 @@ export function PostRow({ k, compact, selected, keep, sheet }: Ctx & { k: string
 }
 // On a person's own page the author is already named, so the row leads with where it was posted.
 export const OwnPostRow = ({ k, keep }: Ctx & { k: string }) => {
-  const { evidence, to } = model();
+  const { evidence, sourceOpen, to } = model();
   return (
     <li className="row rowlink post compact">
       <div className="byline">
@@ -457,7 +462,7 @@ export const OwnPostRow = ({ k, keep }: Ctx & { k: string }) => {
       <Link className="stretch post-text" href={to('posts', k)} prefetch={false}>
         {evidence[k].quote}
       </Link>
-      <RowTools href={to('posts', k)} source={srcHref(k, keep)} jump />
+      <RowTools href={to('posts', k)} source={sourceOpen(k, srcHref(k, keep)).href} jump />
     </li>
   );
 };
@@ -641,8 +646,8 @@ export function DraftLinks({ k, small, stay, keep, from }: Ctx & { k: string; sm
 
 // ---------------------------------------------------------------- Agentic tools
 // A tool is a tile wherever it is listed, on the overview and on its tab: its logo, its name, and how
-// firmly its use is known. Nothing else is written on it. What was seen, by whom and on which sources is
-// the tool's record, which the tile opens.
+// firmly its use is known. Nothing else is written on it. What was seen, at which teams and by whom, and
+// on which sources, is the tool's record, which the tile opens.
 export const ToolTiles = ({ children }: { children: ReactNode }) => <ul className="tool-tiles">{children}</ul>;
 // How firmly, in the word the record's own pill carries. `signal` sets the dot: solid for a tool in use,
 // amber for a pilot, hollow for one only named, reported or not confirmed.
@@ -652,31 +657,43 @@ const ToolState = ({ signal, children }: { signal: string; children: ReactNode }
     <span>{children}</span>
   </span>
 );
-// A tool observed at the account. `jump` is the overview's tile: the record is on the tab, which opens
-// from the top like any page change. The same tool at two teams is two tiles on the tab, and only then
-// does each name its team.
-export function ToolTile({ k, selected, keep, jump }: Ctx & { k: string; selected?: string; jump?: boolean }) {
-  const { to, toolMark, toolPlace, toolsUsed } = model();
-  const t = toolsUsed[k];
-  const href = to('tools', k, keep);
-  const on = selected === k;
-  const place = jump ? undefined : toolPlace(k);
+// A tool observed at the account, as one tile however many teams and people it was seen at. The count
+// beside its name is how many observations its record lists, and what it says of how firmly it is known
+// names the teams or people that holds for. A tool seen once shows neither. `selected` is the record open
+// in the inspector, and any observation of the tool marks its tile. `jump` is the overview's tile: the
+// record is on the tab, which opens from the top like any page change.
+export function ToolTile({ tool, selected, keep, jump }: Ctx & { tool: ToolProduct; selected?: string; jump?: boolean }) {
+  const { to, toolMark } = model();
+  const href = to('tools', tool.key, keep);
+  const on = selected != null && tool.records.includes(selected);
+  const n = tool.records.length;
+  const label = n > 1 ? `${tool.name}, ${n} observations` : undefined;
+  const name = jump ? (
+    <Link className="stretch name" href={href} prefetch={false} aria-label={label}>
+      {tool.name}
+    </Link>
+  ) : (
+    <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={on ? 'true' : undefined} aria-label={label}>
+      {tool.name}
+    </Stay>
+  );
   return (
     <li className={'tool-tile rowlink' + (on ? ' selected' : '')}>
-      <ToolLogo mark={toolMark(k)} />
+      <ToolLogo mark={toolMark(tool.key)} />
       <span className="tool-tile-body">
-        {jump ? (
-          <Link className="stretch name" href={href} prefetch={false}>
-            {t.name}
-          </Link>
+        {n > 1 ? (
+          <span className="tool-tile-name">
+            {name}
+            <span className="count" aria-hidden="true">
+              {n}
+            </span>
+          </span>
         ) : (
-          <Stay className="stretch name" href={href} swap={Boolean(selected)} aria-current={on ? 'true' : undefined} aria-label={place ? t.name + ' · ' + place : undefined}>
-            {t.name}
-          </Stay>
+          name
         )}
-        <ToolState signal={t.signal}>
-          {t.signal}
-          {place && ' · ' + place}
+        <ToolState signal={tool.signal}>
+          {tool.signal}
+          {tool.where && ' · ' + tool.where}
         </ToolState>
       </span>
     </li>
@@ -779,18 +796,65 @@ const SheetWho = ({ k, href, note, page }: { k: string; href: string; note?: str
     {note && <span className="quiet">{note}</span>}
   </span>
 );
+// A link to one source from a signal's sheet. It goes straight to the page that source was read from, in a
+// new tab, when the record holds its address, and each source to its own page: the second citation as the
+// first (sourceOpen in lib/model.ts). A source with no such address, as every source of the sample is,
+// opens at `href`, the record beside the list it opened before.
+const ToSource = ({ k, href, className, children }: { k: string; href: string; className: string; children: ReactNode }) => {
+  const open = model().sourceOpen(k, href);
+  return open.external ? (
+    <a className={className} href={open.href} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  ) : (
+    <Stay className={className} href={open.href} swap>
+      {children}
+    </Stay>
+  );
+};
 const SourceLink = ({ k, href }: { k: string; href: string }) => (
-  <Stay className="link" href={href} swap>
+  <ToSource className="link" k={k} href={href}>
     {model().sourceName(k)}
     <Line name="out" size={12} />
-  </Stay>
+  </ToSource>
 );
-const OpenSource = ({ href }: { href: string }) => (
-  <Stay className="btn primary lg" href={href} swap>
-    Open source
-    <Line name="out" size={14} />
-  </Stay>
-);
+// “Open source” on a signal or a post goes straight to the page the source was read from, in a new tab,
+// when the record holds its address (sourceOpen in lib/model.ts). A source with no such address, as every
+// source of the sample is, opens its own record beside the list, where the button always led. `href` is
+// that record. Without `k` the button opens the record, as it does on the other sheets.
+const OpenSource = ({ href, k }: { href: string; k?: string }) => {
+  const open = k ? model().sourceOpen(k, href) : { href, external: false };
+  return open.external ? (
+    <a className="btn primary lg" href={open.href} target="_blank" rel="noreferrer">
+      Open source
+      <Line name="out" size={14} />
+    </a>
+  ) : (
+    <Stay className="btn primary lg" href={open.href} swap>
+      Open source
+      <Line name="out" size={14} />
+    </Stay>
+  );
+};
+// Where a source was published, for a record's Source row: its mark and the words beside it, with the
+// network never said twice (sourceWhere in lib/model.ts). With `href` the row opens the source's own
+// record, which is how that record is reached from a sheet whose “Open source” leaves for the page itself.
+const SourceWhere = ({ k, size, href }: { k: string; size: number; href?: string }) => {
+  const { icon, text } = model().sourceWhere(k);
+  const where = (
+    <span className="with-icon">
+      {icon && <SourceIcon k={k} size={size} />}
+      {text}
+    </span>
+  );
+  return href ? (
+    <Stay className="link" href={href} swap>
+      {where}
+    </Stay>
+  ) : (
+    where
+  );
+};
 const CopyLink = () => (
   <CopyButton className="btn lg" done="Link copied">
     Copy link
@@ -798,8 +862,9 @@ const CopyLink = () => (
 );
 const Unknown = ({ children = 'Unknown' }: { children?: string }) => <span className="unknown">{children}</span>;
 const TopTag = () => <Pill tone="blue">Top signal</Pill>;
-// Sources as a list of cards. Each opens as the next layer of the inspector.
-const SourceCards = ({ keys, href }: { keys: string[]; href: (key: string) => string }) => {
+// Sources as a list of cards. Each opens as the next layer of the inspector. `direct` is a signal's sheet,
+// where a card opens its own source's page when the record holds its address, and that layer otherwise.
+const SourceCards = ({ keys, href, direct }: { keys: string[]; href: (key: string) => string; direct?: boolean }) => {
   const { evidence, sourceName, sourceWhen } = model();
   return (
     <ul className="sheet-card">
@@ -807,9 +872,15 @@ const SourceCards = ({ keys, href }: { keys: string[]; href: (key: string) => st
         <li className="rel rowlink" key={key}>
           <div className="byline">
             <SourceIcon k={key} size={14} />
-            <Stay className="stretch name" href={href(key)} swap>
-              {sourceName(key)}
-            </Stay>
+            {direct ? (
+              <ToSource className="stretch name" k={key} href={href(key)}>
+                {sourceName(key)}
+              </ToSource>
+            ) : (
+              <Stay className="stretch name" href={href(key)} swap>
+                {sourceName(key)}
+              </Stay>
+            )}
             <span className="grow" />
             <When date={evidence[key].date} label={sourceWhen(key)} />
           </div>
@@ -887,7 +958,7 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
           {s.qualifier && <span className="quiet"> {s.qualifier}</span>}
         </h2>
         <div className="sheet-actions">
-          <OpenSource href={nav.source(k, first)} />
+          <OpenSource k={first} href={nav.source(k, first)} />
           {s.person && hasDraft(s.person) && (
             <Link className="btn lg" href={draftHref(s.person, { signal: k })}>
               {draftLabel[draftChannel(s.person)]}
@@ -937,7 +1008,7 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
       {/* A signal that rests on several sources lists them all here when it has no Related view to list them in. */}
       {!onRelated && n === 0 && s.evidence.length > 1 && (
         <SheetSec title="Sources" n={s.evidence.length}>
-          <SourceCards keys={s.evidence} href={(key) => nav.source(k, key)} />
+          <SourceCards keys={s.evidence} href={(key) => nav.source(k, key)} direct />
         </SheetSec>
       )}
       {n > 0 && (
@@ -975,9 +1046,11 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
                   <span className="grow" />
                   <When date={evidence[key].date} />
                 </div>
-                <Stay className="stretch post-text" href={nav.post ? nav.post(k, key) : nav.source(k, key)} swap>
+                {/* A post the signal cites beyond its first source opens the post itself. One saved with no
+                    address opens where it did: the post on the overview, its source record on Signals. */}
+                <ToSource className="stretch post-text" k={key} href={nav.post ? nav.post(k, key) : nav.source(k, key)}>
                   {evidence[key].quote}
-                </Stay>
+                </ToSource>
               </li>
             ))}
           </ul>
@@ -985,7 +1058,7 @@ function SignalInspector({ k, view, nav }: { k: string; view?: string; nav: Sign
       )}
       {onRelated && (
         <SheetSec title="Sources" n={s.evidence.length}>
-          <SourceCards keys={s.evidence} href={(key) => nav.source(k, key)} />
+          <SourceCards keys={s.evidence} href={(key) => nav.source(k, key)} direct />
         </SheetSec>
       )}
     </Sheet>
@@ -1183,7 +1256,7 @@ export function PersonSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: st
 // ------------------------------------------------ Post
 type PostNav = { source: string; author: string; signal: (key: string) => string; leaves?: boolean };
 function PostBody({ k, nav, more }: { k: string; nav: PostNav; more?: ReactNode }) {
-  const { account, age, draftChannel, draftHref, evidence, hasDraft, people, postTool, signalKeys, signals, sourceKind, to } = model();
+  const { account, age, draftChannel, draftHref, evidence, hasDraft, people, postTool, signalKeys, signals, sourceUrl, to } = model();
   const s = evidence[k],
     p = people[s.author],
     tool = postTool(k);
@@ -1207,7 +1280,7 @@ function PostBody({ k, nav, more }: { k: string; nav: PostNav; more?: ReactNode 
         </div>
         <p className="sheet-quote">{s.quote}</p>
         <div className="sheet-actions">
-          <OpenSource href={nav.source} />
+          <OpenSource k={k} href={nav.source} />
           {hasDraft(s.author) && (
             <Link className="btn lg" href={draftHref(s.author, { post: k }, channel)}>
               {draftLabel[channel]}
@@ -1219,7 +1292,8 @@ function PostBody({ k, nav, more }: { k: string; nav: PostNav; more?: ReactNode 
       <SheetFields
         rows={[
           ['Author', <SheetWho k={s.author} href={nav.author} page={nav.leaves} note={firstSentence(p.short)} key="a" />],
-          ['Source', <span className="with-icon" key="s"><SourceIcon k={k} size={13} />{sourceKind(k) === 'x' ? 'X · ' + p.handle : s.source}</span>],
+          // Where “Open source” leaves for the post itself, this row is the way to the source's own record.
+          ['Source', <SourceWhere k={k} size={13} href={sourceUrl(k) ? nav.source : undefined} key="s" />],
           ['Posted', <span key="d">{s.date} <span className="quiet">· {age(s.date)} before the snapshot</span></span>],
           tool && ['Tool', <Link className="link" href={to('tools', tool[0])} key="t">{tool[1].name}</Link>],
           linked.length > 0 && [
@@ -1309,7 +1383,7 @@ function SourceBody({ k, author, uses }: { k: string; author: ReactNode; uses: U
         rows={[
           // An author on the account opens their record. Anyone else is named as the source names them.
           s.author ? ['Author', author] : s.byline && ['Author', s.byline],
-          ['Source', <span className="with-icon" key="s"><SourceIcon k={k} size={14} />{s.source}</span>],
+          ['Source', <SourceWhere k={k} size={14} key="s" />],
           // A source that states no date says so. It is never given the day it was read.
           ['Date', s.dateText ?? s.date],
           s.url
@@ -1392,16 +1466,27 @@ export function SourceSheet({ k, closeHref, back }: { k: string; closeHref: stri
 
 // ------------------------------------------------ Tools, workflows and vendors
 const toolTone = (k: string) => (model().toolsUsed[k].signal === 'Pilot' ? 'amber' : k === 'devin' ? 'blue' : '');
+// The record of one observation of a tool: what was seen at one team, or of one person's own use, and the
+// sources for it. A tool seen more than once lists every observation above that, each with where it was
+// made and how firmly it is known there, and the open one marked. Choosing another swaps the record in
+// place and leaves the keyboard on the list. `keys` are the tools the tab lists, each by the record its
+// tile opens, so the stepper moves from tool to tool whichever observation is open.
 export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: string[] }) {
-  const { evidence, hasRecord, people, to, toolMark, toolsUsed, workflows } = model();
+  const { evidence, hasRecord, people, to, toolMark, toolObservations, toolPlace, toolsUsed, workflows } = model();
   const t = toolsUsed[k],
     first = t.evidence[0],
     post = t.feedbackPost && evidence[t.feedbackPost];
   const at = (key: string) => to('tools', key, keep);
   const source = (key: string) => to('tools', k, { ...keep, evidence: key });
   const used = Object.entries(workflows).filter(([, w]) => w.tools.includes(k));
+  const seen = toolObservations(k);
   return (
-    <Sheet closeHref={to('tools', null, keep)} focusKey={'tool:' + k} kind={t.category} steps={<SheetStepper keys={keys} k={k} href={at} />}>
+    <Sheet
+      closeHref={to('tools', null, keep)}
+      focusKey={'tool:' + seen[0]}
+      kind={t.category}
+      steps={<SheetStepper keys={keys} k={keys.find((key) => seen.includes(key)) ?? k} href={at} />}
+    >
       <div className="sheet-head">
         {/* The record opens on the mark its tile carries. What the tile leaves out starts under it. */}
         <div className="sheet-id">
@@ -1417,6 +1502,20 @@ export function ToolSheet({ k, keep, keys = [] }: Ctx & { k: string; keys?: stri
           <CopyLink />
         </div>
       </div>
+      {seen.length > 1 && (
+        <SheetSec title="Observations" n={seen.length}>
+          <ul className="sheet-card">
+            {seen.map((key) => (
+              <li className={'rel rowlink use' + (key === k ? ' selected' : '')} key={key}>
+                <Stay className="stretch rel-title" href={at(key)} swap aria-current={key === k ? 'true' : undefined}>
+                  {toolPlace(key) ?? 'Team not stated'}
+                </Stay>
+                <ToolState signal={toolsUsed[key].signal}>{toolsUsed[key].signal}</ToolState>
+              </li>
+            ))}
+          </ul>
+        </SheetSec>
+      )}
       <SheetFields
         rows={[
           ...t.details.map(([label, value]: [string, any]): Row => [

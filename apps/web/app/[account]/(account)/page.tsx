@@ -30,7 +30,8 @@ async function readSheet(searchParams: Search): Promise<SheetState> {
 // under that a second suggestion for somebody else when the account holds one.
 const PREVIEW = 3;
 // Agentic tools are tiles, not rows: a logo, a name and how firmly the tool is known. Each tool is shown
-// once, and a tile opens its record on the tab. Tiles are small, so the block has room for two rows of them.
+// once, as on the tab, and a tile opens its record there. Tiles are small, so the block has room for two
+// rows of them.
 const TOOL_PREVIEW = 8;
 // The buying group is listed whole while it is the handful the sample has. A longer one shows its head.
 const GROUP_PREVIEW = 8;
@@ -65,8 +66,8 @@ export default async function Overview({ params, searchParams }: { params: Accou
           <Panel title="Agentic tools" kind="tools" n={counted('tools', shownTools.length)} action={<More href={to('tools')}>All tools</More>}>
             {shownTools.length ? (
               <ToolTiles>
-                {shownTools.slice(0, TOOL_PREVIEW).map(([k]) => (
-                  <ToolTile k={k} jump key={k} />
+                {shownTools.slice(0, TOOL_PREVIEW).map((tool) => (
+                  <ToolTile tool={tool} jump key={tool.key} />
                 ))}
               </ToolTiles>
             ) : (

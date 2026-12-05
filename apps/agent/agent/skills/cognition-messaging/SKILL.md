@@ -27,7 +27,7 @@ metadata:
 | **Economics** | Value guaranteed; spend governed | Guarantee up to $10M; Citi 30% vendor spend; hierarchical budgets | CFO, procurement, vendor consolidation |
 
 ## 3. Message construction rules (based on Cognition’s sales roles)
-1. **Lead with the account's evidence, not Cognition's news.** The first line references something specific and verifiable about THEM, with a source and date (job post, eng blog, earnings quote, incident, migration announcement).
+1. **Lead with the account's evidence, not Cognition's news.** The first line references something specific and verifiable about THEM (job post, eng blog, earnings quote, incident, migration announcement). Refer to it the way a person would, by what it says: "your post on the build queue", not "your post on November 2". The source and its date go to the user with the draft, as the receipt. A date goes in the message itself only when the recipient acts on it (a deadline, a day still ahead, the end of an offer) or the user asks for it.
 2. **One use case, one proof point, one ask.** Pick the closest peer customer (same industry, region or scale). No feature lists.
 3. **Evidence must be relevant and current.** If there is no real evidence that the account could use Devin today, say so to the user and don't force it.
 4. **Persona-fit:** CIO/CTO hear outcomes and economics. VP Eng/Platform hear throughput and workflow. CISO hears find/validate/fix. SRE hears MTTR and pages. See `cognition-icp-personas`.
@@ -55,7 +55,7 @@ metadata:
 | Databricks migrations | 2026-11-19 |
 | AWS Transform integration | 2026-12-02 |
 
-8. **Every number in a draft must trace to a source in this knowledge base,** with its date. If a number is older than 12 months, include the year ("in 2024, Nubank…").
+8. **Every number in a draft must trace to a source in this knowledge base,** with its date. That date is for checking the number and stays out of the message, with one exception: if a number is older than 12 months, include the year ("in 2024, Nubank…").
 9. **Never:**
    - Invent customers or metrics.
    - Imply a logo endorsement without a public source.
@@ -71,7 +71,7 @@ metadata:
 **Email: modernization (CIO / Head of Architecture)**
 ```
 Subject: {legacy system} → {target}, faster
-{Name}, saw {specific evidence + date, e.g. "your Oct 14 posting for 6 COBOL engineers on the core-banking team"}.
+{Name}, saw {specific evidence, named by what it says, e.g. "your posting for 6 COBOL engineers on the core-banking team"}.
 {Peer} used Devin to {metric, scoped} ({year}). Cognition pairs Devin with forward-deployed engineers who own the rollout.
 Worth 20 minutes to see whether {their program} fits the same pattern?
 ```
@@ -94,7 +94,7 @@ Worth seeing what a Bot would pick up first in {repo/area}?
 
 **LinkedIn note (≤300 chars)**
 ```
-{Name}, your {post/talk/announcement on X, date} on {topic} stood out. We're seeing {peer} use Devin for {use case} ({metric}). Would value connecting.
+{Name}, your {post/talk/announcement} on {topic} stood out. We're seeing {peer} use Devin for {use case} ({metric}). Would value connecting.
 ```
 
 ## 5. Tone
