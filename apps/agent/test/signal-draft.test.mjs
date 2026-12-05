@@ -374,11 +374,14 @@ test('a draft from a signal never starts from a draft written for the person in 
   await outreach.reviewDraft(domain, GRACE, { email: { decision: 'reject', reason: 'It opens on a general pitch and not on the post.' }, linkedin: { decision: 'approve', reason: CHECKED } }, today, first.id);
   const rejectedBrief = await outreach.outreachBrief(domain, GRACE, today, undefined, { finding: HARNESS, version: bound.version });
   assert.deepEqual([rejectedBrief.lastDraft.id, rejectedBrief.lastDraft.processing, rejectedBrief.lastDraft.shown], [first.id, 'rejected', undefined]);
-  // Why the review set a text aside is told to Prose again only for the same signal, and the text is not.
+  // That the review set a text aside is told to Prose only for the same signal, in a sentence that names
+  // nothing of it: neither the text nor the review's reason is handed on. The brief is then the signal's
+  // own passage, as her words, with neither its title nor its summary.
   const again = standIn();
   await write(domain, { finding: HARNESS, findingVersion: bound.version }, texts(), again);
-  assert.match(again.sent[0].brief, /AN EARLIER VERSION DID NOT PASS ITS CHECK\n[^\n]+\n- It opens on a general pitch and not on the post\.$/);
-  assert.doesNotMatch(again.sent[0].brief, /A TEXT THAT WAS NOT USED|THE TEXT THE REP HAS NOW|What does reviewing/);
+  assert.match(again.sent[0].brief, /\n\nAN EARLIER VERSION DID NOT PASS ITS CHECK\n[^\n]+ Write a new message from the passages alone, and do not try to mend that one\.$/);
+  assert.ok(again.sent[0].brief.includes('Passage: “' + harness.sources[0].passage + '”'));
+  assert.doesNotMatch(again.sent[0].brief, /A TEXT THAT WAS NOT USED|THE TEXT THE REP HAS NOW|What does reviewing|It opens on a general pitch and not on the post|Grace built an internal harness|A post describes an internal harness/);
   assert.equal(saved(domain).drafts.at(-1).written.given.unused, first.id);
 });
 

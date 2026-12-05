@@ -5,12 +5,16 @@
 // count, an issue number and a second ask that no passage stated. The review holds a text to the passages,
 // so it rejected what the brief had asked for. The next brief then handed Prose the rejected text, which
 // came back with its claims and its layout, and the request that ended that way was recorded as drafted.
+// Handing on the review's reasons in its place did no better: a reason names the claim it found no source
+// for, and a claim that is named is written again.
 //
 // These tests hold what the write promises instead, whatever Prose writes:
 //   the rep's choice settles who the message is to, which work it is about and what is asked, and the
 //     note is otherwise the research's reading, which Prose is told to leave out where no passage states it
 //   who wrote a source is not who did the work, and each finding says how the record ties it to the person
-//   a rejected version's text is in no later brief, its review's reasons are, and they launder no name
+//   after a rejection the brief is the evidence alone: the passages and what the rep gave, with none of
+//     the rejected text, none of the review's reasons and none of the research's readings, so none of
+//     them makes a name one a text may use. The reasons stay on the rejected version, for the rep
 //   a comparison is held to a text only where a passage names the tool
 //   a request whose every version was rejected ends as one with no draft
 //   and every factual check is where it was: a figure, a name and the review
@@ -107,7 +111,19 @@ function standIn(texts = GROUNDED) {
 const write = (domain, over = {}, asked = standIn()) => outreach.writeDraft(domain, { person: MIRA, capabilities: [WHAT], ...over }, { knowledge, nowMs: today, prose: asked.prose });
 const CHECKED = 'Each statement is one the pull request’s passage states, as her words.';
 const settle = (domain, id, over = {}) => outreach.reviewDraft(domain, MIRA, { findings: [BUILDS], email: { decision: 'approve', reason: CHECKED }, linkedin: { decision: 'approve', reason: CHECKED }, ...over }, today, id);
+// All a later brief says of a version the review rejected: one section, the same for every account, that
+// names nothing the version said and nothing the review said of it.
 const EARLIER = 'AN EARLIER VERSION DID NOT PASS ITS CHECK';
+const NOTHING_OF_IT =
+  'It was checked against the sources and not used: it stated, or a question in it took for granted, what no passage says. None of its text is given here, and none of what the check said of it, since a claim that is named again is written again. That is why this brief holds passages and no reading of them. Write a new message from the passages alone, and do not try to mend that one.';
+const AFTER_REJECTION = '\n\n' + EARLIER + '\n' + NOTHING_OF_IT;
+// What a brief says of a source that is the person's own words, and what the evidence alone says of a
+// finding none of whose sources is theirs, whoever the research names in it.
+const WROTE = 'a source below is their own words. That says what they wrote, and not that they did the work, measured it, decided it, own it or lead it: say that of them only where a passage does.';
+const UNSOURCED = 'no source below is their own words. Write that they did the work, own it or lead it only where a passage says so of them, and otherwise ask nothing that assumes they do.';
+// What the evidence alone says of a recommendation the rep chose: the choice stands, and its note is not given.
+const CHOSEN_EVIDENCE =
+  'The rep chose a recommendation recorded on these findings. Its note is the research’s reading and is not given here. The choice settles who the message is to and which work it is about, so the message opens on one of these findings, also where it has aged, and what it asks is yours to choose from what the passages say.';
 
 test('a recommendation the rep chose settles who, which work and what to ask: Prose is told to leave out what the note names and no passage states, and the figure check is where it was', async () => {
   const domain = 'grounding.example';
@@ -165,11 +181,18 @@ test('a recommendation the rep chose settles who, which work and what to ask: Pr
   assert.ok(!unanswered.sent[0].brief.includes('WHAT THE ACCOUNT RESEARCH RECOMMENDS RAISING'));
 });
 
-test('a version that follows a rejected one is written from a clean brief: the review’s reasons and none of the rejected text, and neither makes a name one the brief holds', async () => {
+test('a version that follows a rejected one is written from the evidence alone: the passages and what the rep asked, with none of the rejected text, the review’s reasons or the research’s readings, and the reasons stay on the version they were given for', async () => {
   const domain = 'retry.example';
   const { version } = await researched(domain);
-  const selected = { recommendationVersion: version };
+  // What the rep asked of the draft, in their own words. It is theirs, so every brief holds it.
+  const DIRECTION = 'Keep it to one short question about her own pull request.';
+  const ASKED = 'WHAT THE REP ASKED FOR\nIn the rep’s own words. It shapes this message and is not a fact about the account.\n- “' + DIRECTION + '”';
+  const selected = { recommendationVersion: version, direction: DIRECTION };
   const briefOf = (asked) => asked.sent[0].brief;
+  const kept = (id) => saved(domain).drafts.find((draft) => draft.id === id);
+  // The research's readings, which a first brief holds: the note, the finding's title and summary, and
+  // what the account is said to be. Every claim the review rejects below comes from one of them.
+  const READINGS = [NOTE, 'WHAT THE ACCOUNT RESEARCH RECOMMENDS RAISING', builds.title, 'The research’s summary: ' + builds.summary, 'THEIR COMPANY', 'Industry: Software.'];
 
   // The first version brings in a name at the start of a sentence, where its capital says nothing, and
   // says she measured the builds herself. The server's checks cannot see either, so it is saved, and the
@@ -177,48 +200,83 @@ test('a version that follows a rejected one is written from a clean brief: the r
   const drifted = standIn({ ...GROUNDED, email: SUBJECT + '\n\n' + OPENING + ' Wayfair did the same.\n\nYou measured them yourself, I take it?' });
   const first = await write(domain, selected, drifted);
   assert.deepEqual([first.written, first.id, first.processing], [true, 'mira-okafor-v1', 'waiting']);
+  // That first brief held the readings beside the passage, and what the rep asked.
+  for (const held of [...READINGS, ASKED, `   Passage: “${PASSAGE}”`]) assert.ok(briefOf(drifted).includes(held), held);
+  assert.ok(!briefOf(drifted).includes(EARLIER));
   const FIRST_WHY = 'No source names Wayfair, and the passage does not say that Mira measured the builds herself.';
   const rejected = await settle(domain, first.id, { email: { decision: 'reject', reason: FIRST_WHY } });
   assert.deepEqual([rejected.processing, rejected.copy], ['rejected', undefined]);
-  assert.match(rejected.note, /Call write_draft once more: Prose is handed your reasons and none of this text, and writes a new message from the sources\./);
+  assert.match(rejected.note, /Call write_draft once more: Prose is handed neither this text nor your reasons, and writes a new message from the passages alone, with the recommendation’s note and each finding’s title and summary left out of its brief\./);
+  // The reason is kept on the version it was given for, each part's own, where the rep is told it.
+  assert.deepEqual(
+    [kept(first.id).written.review.email, kept(first.id).written.review.linkedin, outreach.processingOf(kept(first.id)).state, outreach.processingOf(kept(first.id)).note.endsWith(' ' + FIRST_WHY)],
+    [{ decision: 'reject', reason: FIRST_WHY }, { decision: 'approve', reason: CHECKED }, 'rejected', true],
+  );
 
-  // The next brief is the one the records make, with what the check found last. None of the rejected
-  // text is in it. The reason names Wayfair, and that does not make Wayfair a name the brief holds: a
-  // text that brings it in again, now inside a sentence, is not kept.
+  // The next brief is the evidence alone. It holds the person, the same finding by its source and its
+  // passage, as her own words, Cognition's passage and what the rep asked, and it says in one fixed
+  // sentence that an earlier version did not pass.
   const repeated = standIn({ ...GROUNDED, email: SUBJECT + '\n\nMira, your pull request says all four builds were measured back to back in one session, and I hear Wayfair did the same.\n\nHow do you compare them today?' });
   const again = await write(domain, selected, repeated);
-  assert.ok(briefOf(repeated).endsWith('\n\n' + EARLIER + '\nIt was checked against the sources above and not used. None of its text is given here: write a new message from the sources, and do not try to mend that one. What follows is what the check found, in its own words. It says what to leave out or put right. It is no source: take no name, no figure and no fact from it.\n- ' + FIRST_WHY));
-  for (const gone of ['Wayfair did the same', 'You measured them yourself', 'Subject: ', 'LinkedIn: ', 'A TEXT THAT WAS NOT USED']) assert.ok(!briefOf(repeated).includes(gone), gone);
+  const retry = briefOf(repeated);
+  assert.ok(retry.endsWith(AFTER_REJECTION));
+  assert.equal(retry.split(EARLIER).length, 2);
+  for (const held of [
+    // Nothing stands between who it is to and the sources: no team, no part in a purchase, no company, no group, no note.
+    'WHO IT IS TO\nMira Okafor, Staff Engineer at Example Systems. Address them as Mira.\n\nWHAT THE SOURCES SAY, IN THEIR OWN WORDS\n',
+    // The rep's choice still says which findings the message is from. Its note is not given.
+    CHOSEN_EVIDENCE,
+    // Whose words the passage is, and that this does not say whose work it describes.
+    '   How it ties to the person you are writing to: ' + WROTE,
+    '   Source: github.com, the company’s own repository. Written by Mira Okafor, who is the person you are writing to.',
+    `   Passage: “${PASSAGE}”`,
+    `“${WHAT}”`,
+    ASKED,
+  ])
+    assert.ok(retry.includes(held), held);
+  // A finding is given by how it stands and its sources, under no title.
+  assert.match(retry, /\n1\. How it stands today: [^\n]+\n   How it ties to the person you are writing to: /);
+  // None of the research's readings is in it, none of the rejected text, and nothing the review said.
+  for (const gone of [...READINGS, 'issue #490', 'regression tests', 'Jon Bell', 'Wayfair', 'You measured them yourself', FIRST_WHY, 'measured the builds herself', 'Subject: ', 'LinkedIn: ', 'A TEXT THAT WAS NOT USED', 'THE TEXT THE REP HAS NOW'])
+    assert.ok(!retry.includes(gone), gone);
+  // So the review's reason, which names Wayfair, makes it no name a text may use: one that brings it in
+  // again, now inside a sentence, is not kept.
+  assert.equal(outreach.knownWords(retry).has('wayfair'), false);
   assert.deepEqual([again.written, again.processing, again.parts], [false, 'refused', { email: 'refused', linkedin: 'written' }]);
   assert.match(again.detail, /^The email could not be kept\. It names what nothing it rests on names: Wayfair\.$/);
   assert.equal(saved(domain).drafts.length, 1);
 
-  // A second version is written and rejected in its turn, for something else.
+  // A second version is written from that same brief, and rejected in its turn, for something else.
   const presumed = standIn({ ...GROUNDED, linkedin: OPENING + ' Which builds are still measured by hand?' });
   const second = await write(domain, selected, presumed);
   assert.deepEqual([second.written, second.id, saved(domain).drafts.at(-1).written.given.unused], [true, 'mira-okafor-v2', first.id]);
+  assert.equal(briefOf(presumed), retry);
   const SECOND_WHY = 'The note asks which builds are still measured by hand, and no passage says that any are.';
   await settle(domain, second.id, { linkedin: { decision: 'reject', reason: SECOND_WHY } });
+  // Each rejected version keeps its own reason.
+  assert.deepEqual([kept(first.id).written.review.email.reason, kept(second.id).written.review.linkedin.reason], [FIRST_WHY, SECOND_WHY]);
 
-  // The third is told what both got wrong, the latest first, so that it does not go back to the first.
+  // The third is told of neither. Its brief after two rejections is the brief after one, word for word:
+  // what the review found is in no brief, so no claim it named is there to be written again.
   const third = standIn();
   const written = await write(domain, selected, third);
   assert.equal(written.written, true, written.detail);
-  assert.ok(briefOf(third).endsWith('\n- ' + SECOND_WHY + '\n- ' + FIRST_WHY));
-  assert.equal(briefOf(third).split(EARLIER).length, 2);
-  assert.ok(!briefOf(third).includes('Which builds are still measured by hand?'));
+  for (const gone of [SECOND_WHY, FIRST_WHY, 'Which builds are still measured by hand?', 'still measured by hand', 'Wayfair']) assert.ok(!briefOf(third).includes(gone), gone);
+  assert.equal(briefOf(third), retry);
+  // The version it follows is the one rejected last.
   assert.equal(saved(domain).drafts.at(-1).written.given.unused, second.id);
-  // What both parts of that brief shared but the reasons is the brief a first draft gets.
-  assert.equal(briefOf(third).slice(0, briefOf(third).indexOf('\n\n' + EARLIER)), briefOf(drifted));
   assert.equal((await settle(domain, written.id)).processing, 'reviewed');
 
-  // Once a version has come through, what was wrong with the ones before it is told to nobody.
+  // Once a version has come through, the next one follows no rejection: its brief is the first one again,
+  // readings and all, and says nothing of an earlier version.
   const later = standIn();
   assert.equal((await write(domain, selected, later)).written, true);
   assert.ok(!briefOf(later).includes(EARLIER));
+  assert.equal(briefOf(later), briefOf(drifted));
+  assert.equal(saved(domain).drafts.at(-1).written.given.unused, undefined);
 });
 
-test('the brief gives a rejected version’s reasons under their own name and leaves them out of what a name is looked up in, and says how each finding ties to the person', () => {
+test('after a rejection the brief is the evidence alone, with what the rep gave and one fixed sentence: it takes no rejected text and no reason, a name only a reading holds is no longer looked up in it, and each finding says how it ties to the person', () => {
   const said = (over = {}) => ({ where: 'github.com', relation: 'own_repository', author: 'Mira Okafor', authorIs: 'recipient', passage: PASSAGE, ...over });
   const input = (over = {}, finding = {}) => ({
     today: '2026-12-09',
@@ -235,21 +293,98 @@ test('the brief gives a rejected version’s reasons under their own name and le
   const plain = proseBrief(input(), 24_000);
   assert.deepEqual([plain.placed, plain.text === plain.basis, plain.text.includes(EARLIER)], [1, true, false]);
 
-  // The reasons come last, one to a line, with anything shaped like an address taken out as in any text.
-  const told = proseBrief(input({ rejected: ['  No source names   Wayfair. ', 'It was sent to mira@example.com in the text.', ''] }), 24_000);
-  assert.equal(told.basis, plain.text);
-  assert.ok(told.text.startsWith(plain.text + '\n\n' + EARLIER + '\nIt was checked against the sources above and not used. None of its text is given here: '));
-  assert.ok(told.text.endsWith('It is no source: take no name, no figure and no fact from it.\n- No source names Wayfair.\n- It was sent to (an email address) in the text.'));
-  assert.deepEqual([outreach.knownWords(told.text).has('wayfair'), outreach.knownWords(told.basis).has('wayfair')], [true, false]);
-  // With no reason to give there is no such section, and no field takes a rejected text.
-  assert.equal(proseBrief(input({ rejected: ['', '  '] }), 24_000).text, plain.text);
-  assert.equal(proseBrief(input({ unused: { subject: 'An old subject', body: 'An old body.', linkedin: 'An old note.', why: 'An old reason.' } }), 24_000).text, plain.text);
+  // An account as the research reads it, with what the rep gave: a selected recommendation whose note
+  // names an issue and a company no passage does, a finding with its title, summary and what is not
+  // known, the person's team and part in a purchase, the company, the buying group and two tools.
+  const tool = (name, use, passage) => ({ name, category: 'Workflow automation', team: 'Editor', adoption: 'mentioned', use, people: [], sources: [{ where: 'example.com', relation: 'company_engineering', passage }] });
+  const read = input(
+    {
+      recipient: { name: 'Mira Okafor', firstName: 'Mira', title: 'Staff Engineer', team: 'Editor', role: 'Champion', roleBasis: 'title', roleWhy: 'Leads the store rewrite.', relevance: 'Owns the benchmarks.' },
+      company: { name: 'Example Systems', industry: 'Software', headcount: 1200, does: 'Makes a whiteboard.' },
+      group: [{ name: 'Jon Bell', title: 'Head of Operations', team: 'Operations', role: 'Economic buyer' }],
+      recommended: { message: 'Ask about issue #490 and what Wayfair did.', whyNow: 'The freeze lifts on Friday.', selected: true },
+      tools: [tool('Orbit', 'Review automation', 'We run Orbit on every pull request.'), tool('Relay', 'Opens small fixes', 'Small fixes are opened by an agent.')],
+      asked: ['Keep it to one question.'],
+      preferences: ['No exclamation marks.'],
+      correspondence: 'Mira wrote that she is happy to talk after the release.',
+      previous: { subject: 'The subject I have', body: 'Mira, the body I have.', linkedin: 'The note I have.' },
+    },
+    { kind: 'Engineering work', strength: 'moderate', team: 'Editor', unknown: 'Whether it shipped.' },
+  );
+  const full = proseBrief(read, 24_000);
+  const bare = proseBrief({ ...read, afterRejection: true, compare: ['Orbit'] }, 24_000);
+  // Every reading of the research is in the brief a first version is written from, and in none that follows a rejection.
+  for (const reading of [
+    'Team: Editor.',
+    'Part in a purchase, as the research reads it: Champion',
+    'Why they matter here, as the research reads it: Owns the benchmarks.',
+    'THEIR COMPANY',
+    'Industry: Software.',
+    'About 1200 people.',
+    'What it does: Makes a whiteboard.',
+    'OTHERS IN THE BUYING GROUP',
+    'Jon Bell',
+    'WHAT THE ACCOUNT RESEARCH RECOMMENDS RAISING',
+    'issue #490',
+    'Wayfair',
+    'A reason to write now, which still stands today: The freeze lifts on Friday.',
+    'A title that says more than its passage',
+    'Kind: Engineering work.',
+    'Strength of the evidence: moderate.',
+    'People named: Mira Okafor.',
+    'The research’s summary: A summary.',
+    'Not known: Whether it shipped.',
+    'AGENTIC TOOLS THE ACCOUNT IS RECORDED WITH',
+    'Review automation',
+    'Relay',
+  ]) {
+    assert.ok(full.text.includes(reading), reading);
+    assert.ok(!bare.text.includes(reading), reading);
+  }
+  // The evidence and what the rep gave are in both: the source with whose words it is, its passage,
+  // Cognition's passage, the rep's words, their feedback, the earlier messages and the copy to change.
+  for (const given of [
+    '   Source: github.com, the company’s own repository. Written by Mira Okafor, who is the person you are writing to. It carries no date.',
+    `   Passage: “${PASSAGE}”`,
+    `1. “${WHAT}” (Cognition’s messaging guide)`,
+    'WHAT THE REP ASKED FOR\nIn the rep’s own words. It shapes this message and is not a fact about the account.\n- “Keep it to one question.”',
+    'THE REP’S STANDING PREFERENCES',
+    '- “No exclamation marks.”',
+    'EARLIER MESSAGES WITH THIS PERSON',
+    'Mira wrote that she is happy to talk after the release.',
+    'THE TEXT THE REP HAS NOW',
+    'Subject: The subject I have\nMira, the body I have.\nLinkedIn: The note I have.',
+  ]) {
+    assert.ok(full.text.includes(given), given);
+    assert.ok(bare.text.includes(given), given);
+  }
+  // The evidence alone goes from who it is to straight to the sources. The rep's choice still says which
+  // findings the message is from, and a finding is given under no title, by how it stands and its sources.
+  assert.ok(bare.text.includes('WHO IT IS TO\nMira Okafor, Staff Engineer at Example Systems. Address them as Mira.\n\nWHAT THE SOURCES SAY, IN THEIR OWN WORDS\n'));
+  assert.ok(bare.text.includes(CHOSEN_EVIDENCE));
+  assert.match(bare.text, /\n1\. How it stands today: current\. It can be raised as it stands\.\n   How it ties to the person you are writing to: [^\n]+\n   Source: github\.com, /);
+  // A tool is in it only where the rep's choice asks to compare with it, by its own passage and with
+  // none of the research's account of what it is used for. Asked for no comparison, it holds no tool.
+  assert.ok(bare.text.includes('A COMPARISON THE REP’S CHOICE ASKS FOR\nThe recommendation the rep chose asks to compare with Orbit, which a passage names.'));
+  assert.ok(bare.text.includes('- Orbit. How far the sources go: named, with no statement of use.\n  Source: example.com, the company’s own engineering writing. It carries no date.\n  Passage: “We run Orbit on every pull request.”'));
+  assert.doesNotMatch(proseBrief({ ...read, afterRejection: true }, 24_000).text, /Orbit|A COMPARISON THE REP’S CHOICE ASKS FOR/);
+
+  // That an earlier version did not pass is said last, in the one sentence every account gets, and it is
+  // left out of what a name is looked up in. A name that only the note held is then in neither.
+  assert.deepEqual([bare.placed, bare.text === bare.basis + AFTER_REJECTION, bare.basis.includes(EARLIER), bare.text.split(EARLIER).length], [1, true, false, 2]);
+  assert.ok(proseBrief(input({ afterRejection: true }), 24_000).text.endsWith(AFTER_REJECTION));
+  assert.deepEqual([outreach.knownWords(full.basis).has('wayfair'), outreach.knownWords(bare.basis).has('wayfair'), outreach.knownWords(bare.text).has('wayfair')], [true, false, false]);
+  // No field takes a rejected version's text or what the review said of it: handed either, the brief is
+  // the one it was, before a rejection and after it, and the name a reason gives is still not in it.
+  const handed = { rejected: ['No source names Wayfair.'], unused: { subject: 'An old subject', body: 'An old body.', linkedin: 'An old note.', why: 'Wayfair is named by no source.' } };
+  assert.equal(proseBrief(input(handed), 24_000).text, plain.text);
+  assert.equal(proseBrief({ ...read, ...handed, afterRejection: true, compare: ['Orbit'] }, 24_000).text, bare.text);
 
   // How a finding ties to the person written to: a source of theirs, the research naming them, or neither.
   const TIE = '   How it ties to the person you are writing to: ';
   const tie = (finding, over = {}) => proseBrief(input(over, finding), 24_000).text.split('\n').filter((line) => line.startsWith(TIE)).map((line) => line.slice(TIE.length));
   const other = [said({ author: 'Sam Reyes', authorIs: 'other' })];
-  assert.deepEqual(tie({}), ['a source below is their own words. That says what they wrote, and not that they did the work, measured it, decided it, own it or lead it: say that of them only where a passage does.']);
+  assert.deepEqual(tie({}), [WROTE]);
   assert.deepEqual(tie({ named: false }), tie({}), 'a source of theirs is theirs, whether or not the research names them');
   assert.deepEqual(tie({ sources: other, named: true }), ['the research names them in it, and no source below is their own words. Say that they did the work, own it or lead it only where a passage says so of them.']);
   assert.deepEqual(tie({ sources: other, named: false }), ['the record does not name them in it, and no source below is theirs. It is something at their company: do not write that they said it, own it, lead it or work on it, and ask nothing that assumes they do.']);
@@ -282,17 +417,22 @@ test('Prose is told what is a fact and what is a reading, that a question is hel
   // What every request shares names no channel: a test's stand-in tells the two parts apart by it.
   assert.doesNotMatch(told('email') + told('email', { email: 'reply' }), /LinkedIn/);
 
-  // The review is told what Prose is handed after a rejection, and what its reason is then for.
+  // The review is told that after a rejection Prose's brief is the evidence alone: what the rep gave and
+  // the passages, with none of the rejected text, none of its reasons and none of the research's readings.
   const guide = text('../agent/subagents/outreach/instructions.md');
-  assert.match(guide, /After a rejection it holds your reasons and none of the rejected text\./);
-  assert.match(guide, /Then call `write_draft` once more: Prose is handed your reasons and none of the rejected text, and writes a new message from the sources\./);
-  assert.match(guide, /When you reject, that sentence is all Prose is told of the version it follows, so name each statement no source supports/);
+  assert.match(guide, /After a rejection it is the evidence alone: the passages of the same findings and linked posts with whose words each is, the passages you offered, and what the rep gave, which is their words, their feedback, the earlier messages and the copy a revision starts from\./);
+  assert.match(guide, /It then holds none of the rejected text, none of your reasons, and none of the research’s readings: no recommendation note, no title or summary of a finding, no team, no part in a purchase and no buying group\./);
+  assert.match(guide, /Then call `write_draft` once more: Prose is handed neither the rejected text nor your reasons, and writes a new message from the passages alone\./);
+  // Its reason is for the rep, on the version it rejects, and is never shown to Prose.
+  assert.match(guide, /When you reject, that sentence is kept on the version and is what the rep is told of it, so name each statement no source supports/);
+  assert.match(guide, /Prose is not shown it: a reason names the claim, and a claim Prose is shown comes back\./);
   assert.match(guide, /Prose is told what the rep’s choice settles, which is who the message is to, which work it is about and what to ask, and that the note is otherwise the research’s reading/);
   assert.match(guide, /Who wrote a passage is not who did what it describes/);
   // The review's own rule is where it was.
   assert.match(guide, /`reject` when the text says what no source says and no small correction mends it, or when in doubt/);
-  assert.match(outreachTools.review_draft.description, /the next write_draft hands Prose your reasons and none of this text, so name in each reason the statement no source supports\./);
-  assert.doesNotMatch(guide + outreachTools.review_draft.description, /handed the rejected text with your reasons|hands Prose this text/);
+  assert.match(outreachTools.review_draft.description, /the next write_draft hands Prose neither this text nor your reasons, and has it write from the passages alone\. Your reason is kept on the version and is what the rep is told, so name in it the statement no source supports\./);
+  // Nothing tells the review that its reasons, or the rejected text, reach the writer.
+  assert.doesNotMatch(guide + outreachTools.review_draft.description, /handed the rejected text with your reasons|hands Prose this text|Prose is handed your reasons|hands Prose your reasons|holds your reasons|is all Prose is told of the version/);
 
   // Nothing about one account is written into what the writer, the brief or the review is told.
   for (const path of ['../lib/prose.ts', '../lib/prose-brief.ts', '../lib/outreach.ts', '../lib/outreach-tools.ts', '../agent/subagents/outreach/instructions.md'])

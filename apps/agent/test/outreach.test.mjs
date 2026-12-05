@@ -576,15 +576,17 @@ test('a text with the right names and figures that says what no source says is r
   assert.deepEqual([unsent.ready, /the outreach agent’s review found that it says what the sources do not/.test(unsent.note)], [false, true]);
   await assert.rejects(settle({ email: { decision: 'approve', reason: CHECKED } }), /No text is waiting for review/);
 
-  // The next write tells Prose what the review found, last and under its own name, and hands it none of
-  // the rejected text: not the subject, not the sentence that drifted and not the note beside it. A text
-  // that failed its check is no evidence and no draft to mend.
+  // The next write tells Prose that an earlier version did not pass, last and in a sentence that names
+  // nothing of it. It is handed none of the rejected text: not the subject, not the sentence that drifted
+  // and not the note beside it. Nor is it handed the review's reason, which names the claim. The brief is
+  // then the evidence alone: the passage, and neither the finding's title nor its summary.
   const ASK = 'With regard to the Atlas migration, are the 12 services on the agenda for Monday?';
   const again = standIn({ email: subject + '\n\n' + opening + '\n\n' + ASK, linkedin: note });
   const second = await outreach.writeDraft(domain, { person: 'ada-lovelace', capabilities: [WHAT] }, { knowledge, prose: again.prose });
   assert.deepEqual([second.id, second.processing, stored().written.given.unused], ['ada-lovelace-v2', 'waiting', 'ada-lovelace-v1']);
-  assert.match(again.sent[0].brief, /\n\nAN EARLIER VERSION DID NOT PASS ITS CHECK\n[^\n]+ None of its text is given here: [^\n]+ It is no source: take no name, no figure and no fact from it\.\n- Monday is when progress is reviewed\. The text puts the migration itself on Monday, which no source says\.$/);
-  for (const gone of [DRIFT, subject, 'stood out', 'Subject: ', 'A TEXT THAT WAS NOT USED']) assert.ok(!again.sent[0].brief.includes(gone), gone);
+  assert.match(again.sent[0].brief, /\n\nAN EARLIER VERSION DID NOT PASS ITS CHECK\n[^\n]+ None of its text is given here, and none of what the check said of it, [^\n]+ Write a new message from the passages alone, and do not try to mend that one\.$/);
+  assert.ok(again.sent[0].brief.includes('Passage: “The Atlas migration covers 12 services. We review progress at Monday planning.”'));
+  for (const gone of [DRIFT, subject, 'stood out', 'Subject: ', 'A TEXT THAT WAS NOT USED', moved, 'puts the migration itself on Monday', atlas.summary, 'The research’s summary']) assert.ok(!again.sent[0].brief.includes(gone), gone);
   const approved = await settle({ email: { decision: 'approve', reason: 'Monday is the planning agenda, as the passage has it.' } });
   assert.deepEqual([approved.processing, approved.copy.body], ['reviewed', opening + '\n\n' + ASK]);
 

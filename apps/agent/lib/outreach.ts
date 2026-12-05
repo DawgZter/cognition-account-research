@@ -1001,7 +1001,7 @@ const UNWRITTEN = {
 // A draft asked for from one signal names the finding and the version its brief gave. It is written from
 // that finding as the account holds it now, whether or not it leads and whatever the account recommends:
 // the brief holds that one finding with its own sources, and neither the recommendation nor any other
-// finding. The version is saved under the signal's own key, so the copy the rep had and the reasons a
+// finding. The version is saved under the signal's own key, so the copy the rep had and the rejection a
 // version was rejected for are only ever that signal's to that person: nothing written for the person in
 // general, for a recommendation or for another signal is handed on to it. Where the record ties the
 // person to none of the finding, the rep chose them, and the brief says so.
