@@ -1356,11 +1356,31 @@ test('a selected practitioner comparison keeps its dated signal, product angle a
   await assert.rejects(outreach.reviewDraft(domain, who, review(), today, written.id), /Not findings this text was written from: platform-is-retiring/);
   const settled = await outreach.reviewDraft(domain, who, review({ findings: ['benchmark'] }), today, written.id);
   assert.deepEqual([settled.processing, typeof settled.timingNote, saved(domain).drafts.at(-1).findings], ['reviewed', 'string', ['benchmark']]);
+  // Read back, the approved version has the copy a rep uses, and nothing says it was replaced.
+  const readback = async () => (await outreach.outreachReadback(domain)).drafts.find((entry) => entry.id === written.id);
+  const approved = { subject: written.email.subject, body: written.email.body, linkedin: written.linkedin };
+  const shown = await readback();
+  assert.deepEqual([shown.processing.state, shown.copy, shown.replaced], ['reviewed', approved, undefined]);
 
   await store.updateAccount(domain, (account) => { account.additionalOutreach[0].message = 'Ask about an entirely different workflow.'; });
   assert.equal((await outreach.outreachBrief(domain, who, today, version)).ready, false);
   await assert.rejects(writeCopy(), /changed or was withdrawn/);
   await assert.rejects(outreach.reviewDraft(domain, who, review({ findings: ['benchmark'] }), today, written.id), /The recommendation changed/);
+  // The recommendation it was written for is no longer the account's. The version stays on record with
+  // how its review stood, and is read back with no copy: a caller that shows `copy` shows nothing of it,
+  // and is told why. Its approval does not make it something a rep uses for another recommendation.
+  const stale = await readback();
+  assert.deepEqual(['copy' in stale, stale.replaced, stale.processing.state, stale.findings], [false, 'It was written for a recommendation that has since changed or been withdrawn.', 'reviewed', ['benchmark']]);
+  const unsent = await outreach.latestDraft(domain, who);
+  assert.deepEqual([unsent.ready, /^The latest draft to Grace Hopper is not sent\. It was written for a recommendation that has since changed or been withdrawn\./.test(unsent.note)], [false, true]);
+  // Nothing was deleted or rewritten for that. Where the account holds that very recommendation again,
+  // the same version reads as copy again, and once it has changed it does not.
+  assert.equal(saved(domain).drafts.at(-1).email.body, approved.body);
+  await store.updateAccount(domain, (account) => { account.additionalOutreach[0].message = rec.message; });
+  const again = await readback();
+  assert.deepEqual([again.copy, again.replaced], [approved, undefined]);
+  await store.updateAccount(domain, (account) => { account.additionalOutreach[0].message = 'Ask about an entirely different workflow.'; });
+  assert.deepEqual(['copy' in (await readback()), typeof (await readback()).replaced], [false, 'string']);
   const changed = (await research.reviewAccount(domain)).additionalOutreach[0];
   const nextKey = recommendationKey({ ...rec, message: changed.message });
   const next = await outreach.claimDraftRequest(domain, who, today, nextKey);
