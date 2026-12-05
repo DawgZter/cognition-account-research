@@ -10,7 +10,7 @@ import test from 'node:test';
 // An empty local store, so an address for a researched account names nothing here.
 process.env.ACCOUNT_STORE_DIR = mkdtempSync(join(tmpdir(), 'semantic-test-'));
 for (const name of ['GTM_HOSTED_SNAPSHOT', 'ACCOUNT_STORE', 'VERCEL', 'SUBQ_API_KEY']) delete process.env[name];
-const { entryId, holdsContact, searchOrder, semanticOrder, semanticQuery, withoutContacts } = await import('./search.ts');
+const { entryId, holdsContact, searchOrder, semanticDeadline, semanticOrder, semanticQuery, withoutContacts } = await import('./search.ts');
 const semantic = await import('./semantic.ts');
 const { sample } = await import('./model.ts');
 const { caps } = semantic;
@@ -488,6 +488,79 @@ test('cancelling the request cancels the call to the model', async () => {
   // The place it held is free again, and nothing was kept.
   for (let n = 1; n < caps.inFlight; n++) guard.enter();
   assert.equal(guard.admit('a', '/acme'), 0);
+});
+
+// ---------------------------------------------------------------- Time
+test('the server, the browser and the platform give a search times that fit inside one another', async () => {
+  const route = await import('../app/[account]/search/route.ts');
+  const live = await import('../app/accounts/[domain]/search/route.ts');
+  // The server's time for a request is the one the browser's wait was set against.
+  assert.equal(semantic.limits.timeoutMs, semanticDeadline.serverMs);
+  // The browser waits longer than the server may take, by enough for the request to travel and a server to start.
+  // A wait as long as the server's time, or shorter, gives up on answers the server was about to give.
+  assert.ok(semanticDeadline.browserMs >= semanticDeadline.serverMs + 2000);
+  for (const file of [route, live]) {
+    // The platform ends a request at `maxDuration`. The route has to have said "out of time" itself before then.
+    assert.ok(file.maxDuration * 1000 >= semanticDeadline.serverMs + 2000, String(file.maxDuration));
+    // And the dialog is not left waiting on a request the platform has already ended.
+    assert.ok(file.maxDuration * 1000 >= semanticDeadline.browserMs, String(file.maxDuration));
+  }
+  // The model is asked while most of the time is still left, and told to stop only when little is.
+  assert.ok(semantic.limits.leastMs > 0 && semantic.limits.leastMs <= semanticDeadline.serverMs / 2);
+  assert.ok(semantic.limits.restSeconds * 1000 > semanticDeadline.browserMs);
+});
+
+test('a search the model does not answer in time is told so and how long to wait, and is not kept', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const call: { signal?: AbortSignal } = {};
+  const hanging = ((_url: any, init: any) =>
+    new Promise((_resolve, reject) => {
+      call.signal = init.signal;
+      init.signal.addEventListener('abort', () => reject(init.signal.reason));
+    })) as unknown as typeof fetch;
+  const guard = semantic.createGuard();
+  const began = Date.now();
+  const response = await semantic.answerSearch(post({ q: 'who signs the budget' }), load, { key: 'test-key', fetcher: hanging, guard, deadlineMs: 200 });
+  // The model had the request's time and no more, and the call to it was ended, not left running.
+  assert.ok(Date.now() - began >= 150);
+  assert.equal(call.signal?.aborted, true);
+  assert.equal((call.signal?.reason as Error)?.name, 'TimeoutError');
+  assert.deepEqual([response.status, await response.json()], [504, { error: 'timeout' }]);
+  // The dialog rests on `retry-after`, so it does not ask again at once for what would run out again.
+  assert.equal(response.headers.get('retry-after'), String(semantic.limits.restSeconds));
+  // Nothing was kept as the answer and the place it held is free: asked again, the search is answered.
+  const working = subq(danaFirst);
+  const again = await semantic.answerSearch(post({ q: 'who signs the budget' }), load, { key: 'test-key', fetcher: working.fetcher, guard });
+  assert.deepEqual(await again.json(), { ids: ['people:dana', 'signals:renewal'] });
+  assert.equal(working.calls.length, 1);
+  for (let n = 0; n < caps.inFlight - 1; n++) guard.enter();
+  assert.equal(guard.admit('a', '/acme'), 0);
+  const lines = logged.mock.calls.map((made) => made.arguments.join(' ')).join('\n');
+  assert.match(lines, /did not answer in time/);
+  assert.doesNotMatch(lines, /test-key|who signs|budget/);
+});
+
+test('reading the account comes out of the same time, and the model is not asked with too little of it left', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const model = subq(danaFirst);
+  // A clock the check moves by hand: reading the account takes as long as it is told to, and no real time.
+  let clock = 0;
+  const reading = (ms: number) => async () => {
+    clock += ms;
+    return index;
+  };
+  const deps = () => ({ key: 'test-key', fetcher: model.fetcher, guard: semantic.createGuard(), now: () => clock });
+  const { serverMs } = semanticDeadline;
+  const { leastMs, restSeconds } = semantic.limits;
+  // Too little is left: the model is not called, since the call would be ended before it could answer.
+  const spent = await semantic.answerSearch(post({ q: 'who signs the budget' }), reading(serverMs - leastMs + 1), deps());
+  assert.deepEqual([spent.status, await spent.json(), spent.headers.get('retry-after')], [504, { error: 'timeout' }, String(restSeconds)]);
+  assert.equal(model.calls.length, 0);
+  // Enough is left: it is asked, and answers.
+  const inTime = await semantic.answerSearch(post({ q: 'who signs the budget' }), reading(serverMs - leastMs), deps());
+  assert.deepEqual([inTime.status, await inTime.json()], [200, { ids: ['people:dana', 'signals:renewal'] }]);
+  assert.equal(model.calls.length, 1);
+  assert.equal(model.calls[0].init.signal.aborted, false);
 });
 
 test('the route answers for the account its address names, the sample or a researched one', async (t) => {

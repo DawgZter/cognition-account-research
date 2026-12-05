@@ -6,7 +6,9 @@
 import type { AccountParams } from '../../../lib/scope.ts';
 import { accountIndex, answerSearch } from '../../../lib/semantic.ts';
 
-export const maxDuration = 10;
+// Above the time lib/search.ts gives the server for one search, so a search that runs out of time is told
+// so by this route and is not cut off by the platform. A check holds the two together.
+export const maxDuration = 30;
 
 export async function POST(request: Request, { params }: { params: AccountParams }) {
   const named = await params;
