@@ -1,10 +1,14 @@
 // Semantic account search, on the server. Server only: the search route imports this, client components never do.
 //
 // The dialog finds records that hold the text typed. This finds the ones that mean it: "who signs the
-// contract" has no word in common with the person it should find. One call to SubQ Snap does the reading.
+// contract" has no word in common with the person it should find. SubQ Snap does the reading.
 // Its Decisions endpoint takes a state and a question with named options, and answers with a probability
 // for each option. The state is the search, the options are the account's own search results, and the
 // probabilities rank them.
+//
+// An account with more options than one small question holds is asked about in several questions at once,
+// and then in one more that compares what stood out in each. Every option is still read by the model for
+// every search: nothing is left out for holding none of the words typed. See "Asking in parts".
 //
 // What keeps this from being a model anyone can talk to:
 //   - A request carries a search and nothing else. The model, the question and the options are fixed here,
@@ -54,14 +58,58 @@ export async function accountIndex({ account, domain }: { account?: string; doma
 // `timeoutMs` is all the time one request has, from when it arrives: lib/search.ts sets it together with
 // how long the browser waits. `leastMs` is the least of it that must be left for the model to be asked at
 // all, and `restSeconds` how long the dialog is told to leave the server alone after a search ran out of time.
-export const limits = { options: 2500, optionChars: 240, passages: 20, passageShare: 0.2, inputChars: 200_000, results: 12, bodyBytes: 1024, timeoutMs: semanticDeadline.serverMs, leastMs: 1500, restSeconds: 60 };
+// `firstShare` is the part of the time left that the questions asked at once may take, when a search is
+// asked in parts. The rest is the comparison's.
+export const limits = { options: 2500, optionChars: 240, passages: 20, passageShare: 0.2, inputChars: 200_000, results: 12, bodyBytes: 1024, timeoutMs: semanticDeadline.serverMs, leastMs: 1500, restSeconds: 60, firstShare: 2 / 3 };
 // Which options count as results. Probabilities are shared between the options, so the bar follows how many
 // there are: a record has to beat an even split several times over, and stand within reach of the best one.
 // Nothing is a result when half the belief or more sits on "no record".
 // These are set by reasoning, not yet by measurement against the live model.
 export const bar = { none: 0.5, floor: 0.1, chance: 4, ofTop: 0.25 };
-// Ceilings on calls to the model, counted in this server instance's memory.
+// Ceilings on searches that reach the model, counted in this server instance's memory. A search is counted
+// once however many questions it is asked in: `tuning` bounds those.
 export const caps = { windowMs: 60_000, perClient: 40, perAccount: 120, overall: 240, inFlight: 8, cacheMs: 10 * 60_000, cached: 500 };
+
+// How a search of a large account is asked. The model's time for one question grows much faster than the
+// number of options in it: on 9 Dec 2026 one question of 123 options took 16 to 18 seconds, and the same
+// 123 options asked as four questions at once, then one comparison of the two that stood out most in each,
+// took 0.7 to 1.1 seconds in all and put the expected record first on four different searches.
+//   - `partOptions` is how many options one question holds. An account with no more than that is asked in
+//     one question, as it always was. Set as large as `limits.options`, every account is.
+//   - `parts` is the most questions one search is asked in at once, so a search is never more calls to the
+//     model than that and the comparison. An account with more options than that many questions of
+//     `partOptions` hold is still read whole: its questions are wider, and slower, and none of its options
+//     is left out. How slow a wider question is has not been measured.
+//   - `advance` is how many records each question sends on to the comparison whatever it holds for them.
+//     `advanceMost` is how many it may send when more than that would be results by its own answer, so a
+//     search several records answer does not lose the ones that happened to share a question.
+//   - `finalOptions` is the most options the comparison holds. 0 asks no comparison: the answer is then
+//     what the questions each found on their own.
+//   - `atOnce` is how many questions of one search wait on the model together.
+// Each can be set in the server's environment, by the name beside it in `KNOBS`, without a change here.
+export const tuning = { partOptions: 32, parts: 8, advance: 2, advanceMost: 4, finalOptions: 32, atOnce: 8 };
+export type Tuning = typeof tuning;
+const KNOBS: Record<keyof Tuning, [variable: string, least: number, most: number]> = {
+  partOptions: ['SEMANTIC_PART_OPTIONS', 2, limits.options - 1],
+  parts: ['SEMANTIC_PARTS', 1, 64],
+  advance: ['SEMANTIC_ADVANCE', 1, limits.results],
+  advanceMost: ['SEMANTIC_ADVANCE_MOST', 1, limits.results],
+  finalOptions: ['SEMANTIC_FINAL_OPTIONS', 0, limits.options - 1],
+  atOnce: ['SEMANTIC_AT_ONCE', 1, 64],
+};
+// The settings in force: `tuning`, then what the environment sets, then `over`. A value that is not a whole
+// number is not a setting, and one outside a knob's range is brought to its nearest end.
+export function tuned(env: Record<string, string | undefined> = process.env, over: Partial<Tuning> = {}): Tuning {
+  const set = { ...tuning };
+  for (const name of Object.keys(KNOBS) as (keyof Tuning)[]) {
+    const [variable, least, most] = KNOBS[name];
+    const written = (env[variable] ?? '').trim();
+    const given = over[name] ?? (/^\d{1,6}$/.test(written) ? Number(written) : undefined);
+    if (given != null && Number.isInteger(given)) set[name] = Math.min(most, Math.max(least, given));
+  }
+  set.advanceMost = Math.max(set.advance, set.advanceMost);
+  return set;
+}
 
 const QUESTION = 'match';
 const NONE = 'none';
@@ -187,25 +235,111 @@ export function decisionBody(index: Indexed, query: string, options: Record<stri
 // even split says nothing however many options a record holds. Its place is by what all of its options
 // hold together, since belief in a record is shared between the passages that speak for it.
 export function readAnswer(reply: unknown, ids: string[]): string[] | null {
+  const read = beliefs(reply, ids);
+  return read && standing(read);
+}
+// What one answer holds: the belief in "no record", and each record asked about with the belief all of its
+// options hold together (`p`), the most any one of them holds (`peak`) and which option that is (`at`),
+// the likeliest record first. Null when the answer is not the shape the endpoint documents.
+type Belief = { id: string; p: number; peak: number; at: number };
+type Read = { none: number; asked: number; rows: Belief[] };
+function beliefs(reply: unknown, ids: string[]): Read | null {
   const probabilities = (reply as any)?.answers?.[QUESTION]?.probabilities;
   if (!probabilities || typeof probabilities !== 'object' || Array.isArray(probabilities)) return null;
   const share = (name: string) => {
     const p = Object.hasOwn(probabilities, name) ? probabilities[name] : 0;
     return typeof p === 'number' && Number.isFinite(p) && p > 0 ? Math.min(p, 1) : 0;
   };
-  if (share(NONE) >= bar.none) return [];
-  const records = new Map<string, { id: string; p: number; peak: number }>();
+  const records = new Map<string, Belief>();
   ids.forEach((id, n) => {
     const p = share('r' + n);
     const held = records.get(id);
-    if (!held) return void records.set(id, { id, p, peak: p });
+    if (!held) return void records.set(id, { id, p, peak: p, at: n });
     held.p += p;
-    held.peak = Math.max(held.peak, p);
+    if (p > held.peak) [held.peak, held.at] = [p, n];
   });
-  const least = Math.min(bar.floor, bar.chance / (ids.length + 1));
-  const scored = [...records.values()].filter((row) => row.peak > 0 && row.peak >= least).sort((a, b) => b.p - a.p);
+  return { none: share(NONE), asked: ids.length, rows: [...records.values()].sort((a, b) => b.p - a.p) };
+}
+// The records of one answer that are results, by the rule above.
+function standing({ none, asked, rows }: Read): string[] {
+  if (none >= bar.none) return [];
+  const least = Math.min(bar.floor, bar.chance / (asked + 1));
+  const scored = rows.filter((row) => row.peak > 0 && row.peak >= least);
   if (!scored.length) return [];
   return scored.filter((row) => row.p >= bar.ofTop * scored[0].p).slice(0, limits.results).map((row) => row.id);
+}
+
+// ---------------------------------------------------------------- Asking in parts
+// One question's time grows much faster than its options, so a question of many options is asked as
+// several small ones at once, and what stood out in each is then compared in one more small question.
+// Two short waits take a small part of the time of one long one (`tuning` has the measurement).
+//
+// What this keeps:
+//   - Every option of `candidates` is in exactly one of the questions, so the model reads all of the
+//     account for every search: each post and reply, each passage of a long source or an archived job
+//     posting. No option is chosen or dropped by the words typed, so a paraphrase is found as before.
+//   - The options are dealt in turn, the first to the first question, the second to the second, so each
+//     question holds a like mix of scopes and none holds all of one. A long record's passages are spread
+//     the same way, and it can stand out in whichever question holds the passage that answers.
+//   - A record is one result however many questions and options spoke for it. It goes to the comparison
+//     once, as the option that held the most belief, which for a long record is the passage that answers.
+//   - The comparison is one question of the same shape, so the answer is read by the same rule: the same
+//     bar, "no record" and all, and the same dozen results. A question on its own can only say what stands
+//     out among its own options, and the comparison is where records from different ones are weighed.
+//   - An option still only ever names a place in a list this server built.
+export type Part = { options: Record<string, string>; ids: string[]; at: number[] };
+// The questions one search is asked in. `at` is the place each option holds in the whole question.
+// One part, when the options fit in one, is the whole question as `candidates` built it. There are never
+// more than `atMost` parts: past that many of `most` options each, the parts grow and still hold every option.
+export function partsOf(whole: { options: Record<string, string>; ids: string[] }, most = tuning.partOptions, atMost = tuning.parts): Part[] {
+  const count = Math.max(1, Math.min(atMost, Math.ceil(whole.ids.length / Math.max(1, most))));
+  const parts: Part[] = Array.from({ length: count }, () => ({ options: {}, ids: [], at: [] }));
+  whole.ids.forEach((id, n) => {
+    const part = parts[n % count];
+    part.options['r' + part.ids.length] = whole.options['r' + n];
+    part.ids.push(id);
+    part.at.push(n);
+  });
+  return parts;
+}
+// The records the questions send on, the likeliest first. Each question sends its likeliest `advance`
+// whatever it holds for them: a question none of whose options answer the search still says which came
+// nearest, and whether that is near enough is for the comparison to say. It sends more, up to
+// `advanceMost`, where they are results by its own answer. A record that stood out in several questions
+// is named once, by the option and the belief of the question that held the most for it. Beliefs of
+// different questions are not summed: each question shares its own belief out among its own options.
+type Finalist = { id: string; p: number; text: string; at: number; own: boolean };
+function finalists(read: { part: Part; answer: Read }[], set: Tuning): Finalist[] {
+  const best = new Map<string, Finalist>();
+  for (const { part, answer } of read) {
+    const own = new Set(standing(answer));
+    const sent = answer.rows.filter((row, n) => row.p > 0 && (n < set.advance || own.has(row.id))).slice(0, set.advanceMost);
+    for (const row of sent) {
+      const held = best.get(row.id);
+      const here = { id: row.id, p: row.p, text: part.options['r' + row.at], at: part.at[row.at], own: own.has(row.id) };
+      best.set(row.id, held ? { ...(here.p > held.p ? here : held), own: held.own || here.own } : here);
+    }
+  }
+  return [...best.values()].sort((a, b) => b.p - a.p || a.at - b.at);
+}
+// The answer without a comparison: the records that were results by their own question's answer, the
+// likeliest first. It is the answer of a search set to ask no comparison (`finalOptions` 0).
+function uncompared(sent: Finalist[]): string[] {
+  const own = sent.filter((row) => row.own);
+  return own.filter((row) => row.p >= bar.ofTop * own[0].p).slice(0, limits.results).map((row) => row.id);
+}
+// Does `work` for every item, no more than `atOnce` of them at a time, and keeps the items' order.
+async function inTurn<T, R>(items: T[], atOnce: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const done: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const n = next++;
+      done[n] = await work(items[n]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, atOnce), items.length) }, worker));
+  return done;
 }
 
 // ---------------------------------------------------------------- Ceilings
@@ -299,10 +433,54 @@ async function searchIn(request: Request): Promise<string | null> {
 }
 
 // `deadlineMs` and `now` stand in for the request's time and the clock, for a check that cannot wait seconds.
-export type SearchDeps = { key?: string; fetcher?: typeof fetch; guard?: Guard; deadlineMs?: number; now?: () => number };
+// `tuning` sets how a large account is asked, over `tuning` above and the environment: a measurement sets it.
+export type SearchDeps = { key?: string; fetcher?: typeof fetch; guard?: Guard; deadlineMs?: number; now?: () => number; tuning?: Partial<Tuning> };
 // A search that ran out of time. The dialog is told how long to leave the server alone: the next search of
 // the same records would take as long, and each one that runs out is a call paid for and thrown away.
 const outOfTime = () => reply({ error: 'timeout' }, 504, { 'retry-after': String(limits.restSeconds) });
+
+// Why a question went unanswered, and the line for the log. The line is fixed text and a status: never the
+// key, the search or the records.
+type Failure = { failed: 'cancelled' | 'busy' | 'timeout' | 'upstream'; line?: string };
+const refusal = ({ failed }: Failure) =>
+  failed === 'cancelled'
+    ? reply({ error: 'cancelled' }, 499)
+    : failed === 'timeout'
+      ? outOfTime()
+      : failed === 'busy'
+        ? reply({ error: 'busy' }, 429, { 'retry-after': '30' })
+        : reply({ error: 'upstream' }, 502);
+// One question put to the model: what it holds for each record asked about, or why it has no answer.
+// It never throws. A question whose time is already up, or whose request was cancelled, is not sent.
+type Asking = { index: Indexed; query: string; key: string; fetcher: typeof fetch; request: Request };
+async function ask(asking: Asking, question: { options: Record<string, string>; ids: string[] }, signal: AbortSignal): Promise<{ answer: Read } | Failure> {
+  const { request } = asking;
+  const cancelled: Failure = { failed: 'cancelled' };
+  const late: Failure = { failed: 'timeout', line: 'Semantic search: SubQ did not answer in time' };
+  if (request.signal.aborted) return cancelled;
+  if (signal.aborted) return late;
+  try {
+    const response = await asking.fetcher(SUBQ_URL, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + asking.key, 'content-type': 'application/json' },
+      body: JSON.stringify(decisionBody(asking.index, asking.query, question.options)),
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
+    });
+    if (!response.ok) return { failed: response.status === 429 ? 'busy' : 'upstream', line: 'Semantic search: SubQ answered ' + response.status };
+    const answer = beliefs(await response.json().catch(() => null), question.ids);
+    return answer ? { answer } : { failed: 'upstream', line: 'Semantic search: SubQ answered in a shape this does not read' };
+  } catch (error) {
+    if (request.signal.aborted) return cancelled;
+    const timedOut = (error as Error)?.name === 'TimeoutError' || (signal.aborted && (signal.reason as Error)?.name === 'TimeoutError');
+    return timedOut ? late : { failed: 'upstream', line: 'Semantic search: SubQ could not be reached' };
+  }
+}
+// Each kind of failure is logged once for a search, however many of its questions it ended.
+const logged = (failures: Failure[]) => {
+  for (const line of new Set(failures.map((failure) => failure.line))) if (line) console.error(line);
+};
 // Answers POST <account>/search with `{ ids }`: the names of the account's own results that answer the
 // search, the closest first. `load` reads the account the address names, or null when it names none.
 // Every failure is a status and a word. The dialog falls back to the matches on the text typed.
@@ -321,9 +499,14 @@ export async function answerSearch(request: Request, load: () => Promise<Indexed
   const { options, ids } = candidates(index);
   if (!ids.length) return reply({ ids: [] });
 
-  // The same search of the same records has one answer for a while, whoever asks.
+  // The same search of the same records has one answer for a while, whoever asks. Asked in parts, it is
+  // the answer of the settings it was asked with: one question is one question whatever they are.
   const guard = deps.guard ?? shared;
-  const cacheKey = createHash('sha256').update(JSON.stringify([index.base, query.toLowerCase(), options])).digest('hex');
+  const set = tuned(process.env, deps.tuning);
+  const parts = partsOf({ options, ids }, set.partOptions, set.parts);
+  const cacheKey = createHash('sha256')
+    .update(JSON.stringify(parts.length > 1 ? [index.base, query.toLowerCase(), options, set] : [index.base, query.toLowerCase(), options]))
+    .digest('hex');
   const held = guard.recall(cacheKey);
   if (held) return reply({ ids: held });
   // The model has what is left of the request's time once the account has been read. With too little left
@@ -340,32 +523,57 @@ export async function answerSearch(request: Request, load: () => Promise<Indexed
 
   const leave = guard.enter();
   try {
-    // Closing the dialog or typing on cancels the request, and that cancels the call to the model.
-    const response = await (deps.fetcher ?? fetch)(SUBQ_URL, {
-      method: 'POST',
-      headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
-      body: JSON.stringify(decisionBody(index, query, options)),
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.any([request.signal, AbortSignal.timeout(left)]),
-    });
-    if (!response.ok) {
-      // The status is all that is logged: never the key, the search or the records.
-      console.error('Semantic search: SubQ answered ' + response.status);
-      return response.status === 429 ? reply({ error: 'busy' }, 429, { 'retry-after': '30' }) : reply({ error: 'upstream' }, 502);
+    const asking: Asking = { index, query, key, fetcher: deps.fetcher ?? fetch, request };
+    // Closing the dialog or typing on cancels the request, and that cancels every call to the model
+    // made for it. So does the end of the time a call was given.
+    const within = (ms: number) => AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, Math.floor(ms)))]);
+
+    // An account that fits one question is asked in one, and its answer is the search's.
+    if (parts.length === 1) {
+      const only = await ask(asking, parts[0], within(left));
+      if ('failed' in only) {
+        logged([only]);
+        return refusal(only);
+      }
+      const found = standing(only.answer);
+      guard.keep(cacheKey, found);
+      return reply({ ids: found });
     }
-    const found = readAnswer(await response.json().catch(() => null), ids);
-    if (!found) {
-      console.error('Semantic search: SubQ answered in a shape this does not read');
-      return reply({ error: 'upstream' }, 502);
+
+    // A larger one is asked in parts at once. They share one stretch of time, and a part not yet sent
+    // when it ends is not sent.
+    const began = now();
+    const first = within(left * limits.firstShare);
+    const asked = await inTurn(parts, set.atOnce, (part) => ask(asking, part, first));
+    if (request.signal.aborted) return refusal({ failed: 'cancelled' });
+    const failures = asked.filter((one): one is Failure => 'failed' in one);
+    const read = asked.flatMap((one, n) => ('failed' in one ? [] : [{ part: parts[n], answer: one.answer }]));
+    // A search is answered only when every part was read. An answer from some of the account would look
+    // whole to the dialog, which keeps what it is given for a search. A failure leaves it with the matches
+    // on the text typed, and the search can be asked again. The dialog is told why, the plainest reason first.
+    if (failures.length) {
+      logged(failures);
+      return refusal(failures.find((one) => one.failed === 'busy') ?? failures.find((one) => one.failed === 'timeout') ?? { failed: 'upstream' });
     }
-    guard.keep(cacheKey, found);
-    return reply({ ids: found });
-  } catch (error) {
-    if (request.signal.aborted) return reply({ error: 'cancelled' }, 499);
-    const timedOut = (error as Error)?.name === 'TimeoutError';
-    console.error('Semantic search: ' + (timedOut ? 'SubQ did not answer in time' : 'SubQ could not be reached'));
-    return timedOut ? outOfTime() : reply({ error: 'upstream' }, 502);
+    const answered = (found: string[]) => {
+      guard.keep(cacheKey, found);
+      return reply({ ids: found });
+    };
+
+    const sent = finalists(read, set);
+    if (!sent.length) return answered([]);
+    if (!set.finalOptions) return answered(uncompared(sent));
+    // The comparison: the likeliest of what was sent on, each as the option that spoke for it, in the
+    // order the whole question had them, so no question's belief is handed to the model as a hint.
+    const compared = sent.slice(0, set.finalOptions).sort((a, b) => a.at - b.at);
+    const comparison = { options: Object.fromEntries(compared.map((row, n): [string, string] => ['r' + n, row.text])), ids: compared.map((row) => row.id) };
+    const last = await ask(asking, comparison, within(left - (now() - began)));
+    // Without the comparison there is no answer either: what each part found on its own is not the search's.
+    if ('failed' in last) {
+      logged([last]);
+      return refusal(last);
+    }
+    return answered(standing(last.answer));
   } finally {
     leave();
   }
