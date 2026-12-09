@@ -802,11 +802,14 @@ test('cancelling a search asked in parts cancels every part, and parts that run 
   const queued = await semantic.answerSearch(post({ q: 'which figure matters most' }), async () => dozen, { key: 'test-key', fetcher: hanging, guard, tuning: { ...fours, atOnce: 1 }, deadlineMs: 300 });
   assert.deepEqual([queued.status, signals.length], [504, 1]);
   // The comparison has what the parts left of the search's time. When that ends the search has no answer.
+  // Here the three parts answer and the comparison, the fourth question, is the one left waiting.
   const stalled = reader(worth({ 0: 0.8 }));
-  const stalling = ((url: any, init: any) => (signals.push(init.signal) <= 3 ? stalled.fetcher(url, init) : hanging(url, init))) as typeof fetch;
+  let sent = 0;
+  const stalling = ((url: any, init: any) => (++sent <= 3 ? stalled.fetcher(url, init) : hanging(url, init))) as typeof fetch;
   signals.length = 0;
   const uncompared = await semantic.answerSearch(post({ q: 'which figure matters most' }), async () => dozen, { key: 'test-key', fetcher: stalling, guard, tuning: fours, deadlineMs: 300 });
-  assert.deepEqual([uncompared.status, await uncompared.json(), signals.length], [504, { error: 'timeout' }, 5]);
+  assert.deepEqual([uncompared.status, await uncompared.json(), sent, signals.length], [504, { error: 'timeout' }, 4, 1]);
+  assert.equal((signals[0].reason as Error)?.name, 'TimeoutError');
   // Nothing was kept and the places are free. The record holds more than "no record" does, so it is the answer.
   const working = reader(worth({ 0: 0.8 }));
   assert.deepEqual(await (await asksDozen(working, fours, guard)).json(), { ids: ['facts:F0'] });
@@ -823,7 +826,7 @@ test('the largest account is asked in no more questions than a search may be, an
   const parts = semantic.partsOf(whole);
   assert.deepEqual([whole.ids.length, parts.length], [limits.options - 1, tuning.parts]);
   const model = reader(byWords({ 'Owns the build farm': 0.8 }));
-  const asks = (fetcher: typeof fetch, over: Record<string, number> = {}) =>
+  const asks = (fetcher: typeof fetch, over: Partial<typeof tuning> = {}) =>
     semantic.answerSearch(post({ q: 'who runs continuous integration hardware' }), async () => big, { key: 'test-key', fetcher, guard: semantic.createGuard(), tuning: over });
   const response = await asks(model.fetcher);
   assert.deepEqual([response.status, await response.json()], [200, { ids: ['org:p1234'] }]);
